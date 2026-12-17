@@ -1,0 +1,5 @@
+# Rust std::f32
+# Rust source library/std/src/num/f32.rs
+# https://doc.rust-lang.org/std/f32/
+
+pub mod consts

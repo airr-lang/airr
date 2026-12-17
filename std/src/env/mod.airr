@@ -1,0 +1,25 @@
+# Rust std::env
+# Rust source library/std/src/env.rs
+# https://doc.rust-lang.org/std/env/
+
+pub mod consts
+
+pub fn args() raises Utf8Error -> std::slice::Iter<String> {
+    std::slice::iter(process_args())
+}
+
+use std::ffi::OsString
+
+pub struct ArgsOs { inner: std::slice::Iter<(Vec<u8>,)> }
+
+pub fn args_os() -> ArgsOs { ArgsOs(inner = std::slice::iter(process_args_os())) }
+
+impl Iterator for ArgsOs {
+    type Item = OsString
+    fn next(mut self) -> Option<OsString> {
+        match self$inner.next() {
+            Some(arg) => Some(OsString(bytes = arg.0))
+            None => None
+        }
+    }
+}

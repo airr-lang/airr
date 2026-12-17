@@ -1,0 +1,215 @@
+# Postfix instructions keep expressions independent of the selected engine.
+use std::ops::{Add, Mul, Div}
+use std::table::Named
+use super::Column
+
+pub enum Selector {
+    Names(Vec<String>), Positions(Vec<i64>), Match(String, String), Combine(String), Invalid
+}
+pub enum Node {
+    Column(String), Selection(Vec<Selector>), Each, Values(Column),
+    Integer(i64), Float(f64), Text(String), Boolean(bool),
+    Binary(String), Count, Summary(String, bool), AsFloat, IsNa, Valid, Desc,
+    Unary(String), Cast(String, bool), Alias(String), Choose(bool), Replace(bool),
+    Horizontal(Vec<Selector>, String, bool), Window(Vec<Selector>, bool), Shift(i64, bool),
+    Round(i64, bool), ClipInt(i64, i64), ClipFloat(f64, f64), Quantile(f64, bool),
+    Pair(String, bool), Error(String)
+}
+pub struct Expr { pub nodes: Vec<Node> }
+
+fn leaf(node: Node) -> Expr { Expr(nodes = c(node)) }
+pub fn col(name: String) -> Expr { Expr::col(name) }
+pub fn cols(names: Vec<String>) -> Expr { leaf(Node::Selection(c(Selector::Names(names)))) }
+pub fn positions(indices: Vec<i64>) -> Expr { leaf(Node::Selection(c(Selector::Positions(indices)))) }
+fn matching(kind: String, value: String) -> Expr {
+    leaf(Node::Selection(c(Selector::Match(kind, value))))
+}
+pub fn starts_with(prefix: String) -> Expr { matching("prefix", prefix) }
+pub fn ends_with(suffix: String) -> Expr { matching("suffix", suffix) }
+pub fn matches(pattern: String) -> Expr { matching("regex", pattern) }
+pub fn of_type(dtype: String) -> Expr { matching("type", dtype) }
+pub fn numeric_cols() -> Expr { of_type("numeric") }
+pub fn all_cols() -> Expr { starts_with("") }
+pub fn each() -> Expr { leaf(Node::Each) }
+pub fn selector(e: Expr) -> Vec<Selector> {
+    if (length(e$nodes) == 1) {
+        match e$nodes[0] {
+            Node::Column(name) => return c(Selector::Names(c(name))),
+            Node::Selection(items) => return items,
+            _ => {}
+        }
+    }
+    c(Selector::Invalid)
+}
+fn combine(a: Expr, b: Expr, op: String) -> Expr {
+    items := selector(a)
+    items.extend_from_slice(selector(b))
+    items.push(Selector::Combine(op))
+    leaf(Node::Selection(items))
+}
+pub fn exclude(a: Expr, b: Expr) -> Expr { combine(a, b, "difference") }
+pub fn union_cols(a: Expr, b: Expr) -> Expr { combine(a, b, "union") }
+pub fn intersect_cols(a: Expr, b: Expr) -> Expr { combine(a, b, "intersection") }
+fn horizontal(e: Expr, op: String, remove: bool) -> Expr {
+    leaf(Node::Horizontal(selector(e), op, remove))
+}
+pub fn row_sum(e: Expr, na_rm: bool) -> Expr { horizontal(e, "sum", na_rm) }
+pub fn row_mean(e: Expr, na_rm: bool) -> Expr { horizontal(e, "mean", na_rm) }
+pub fn row_min(e: Expr, na_rm: bool) -> Expr { horizontal(e, "min", na_rm) }
+pub fn row_max(e: Expr, na_rm: bool) -> Expr { horizontal(e, "max", na_rm) }
+pub fn row_any(e: Expr) -> Expr { horizontal(e, "any", false) }
+pub fn row_all(e: Expr) -> Expr { horizontal(e, "all", false) }
+pub fn coalesce_cols(e: Expr) -> Expr { horizontal(e, "coalesce", true) }
+pub fn is_duplicated(keys: Expr) -> Expr { horizontal(keys, "duplicated", false) }
+pub fn n() -> Expr { leaf(Node::Count) }
+fn unary(e: Expr, node: Node) -> Expr {
+    nodes := e$nodes
+    nodes.push(node)
+    Expr(nodes = nodes)
+}
+pub fn as_f64(e: Expr) -> Expr { unary(e, Node::AsFloat) }
+pub fn as_double(e: Expr) -> Expr { as_f64(e) }
+pub fn is_na(e: Expr) -> Expr { unary(e, Node::IsNa) }
+pub fn n_valid(e: Expr) -> Expr { unary(e, Node::Valid) }
+pub fn desc(e: Expr) -> Expr { unary(e, Node::Desc) }
+pub fn lag(e: Expr, n: i64) -> Expr { unary(e, Node::Shift(n, false)) }
+pub fn lead(e: Expr, n: i64) -> Expr { unary(e, Node::Shift(n, true)) }
+pub fn over(e: Expr, by: Expr, options: Named<Expr>) -> Expr {
+    nodes := e$nodes
+    for (pair in options$items) {
+        if (pair.0 != "order_by") { return leaf(Node::Error(paste0("unknown over option ", pair.0))) }
+        nodes.extend_from_slice(pair.1$nodes)
+    }
+    nodes.push(Node::Window(selector(by), length(options$items) > 0))
+    Expr(nodes = nodes)
+}
+pub fn coalesce<T: Into<Expr>>(e: Expr, fallback: T) -> Expr {
+    e.binary(Expr::lit(fallback), "coalesce")
+}
+pub fn replace_na<T: Into<Expr>>(e: Expr, value: T) -> Expr { coalesce(e, value) }
+pub fn alias(e: Expr, name: String) -> Expr { unary(e, Node::Alias(name)) }
+pub fn cast(e: Expr, dtype: String) -> Expr { unary(e, Node::Cast(dtype, true)) }
+pub fn try_cast(e: Expr, dtype: String) -> Expr { unary(e, Node::Cast(dtype, false)) }
+pub fn is_nan_col(e: Expr) -> Expr { unary(e, Node::Unary("nan")) }
+pub fn is_finite_col(e: Expr) -> Expr { unary(e, Node::Unary("finite")) }
+pub fn is_infinite_col(e: Expr) -> Expr { unary(e, Node::Unary("infinite")) }
+pub fn abs_col(e: Expr) -> Expr { unary(e, Node::Unary("abs")) }
+pub fn sqrt_col(e: Expr) -> Expr { unary(e, Node::Unary("sqrt")) }
+pub fn log_col(e: Expr) -> Expr { unary(e, Node::Unary("log")) }
+pub fn pow_col<T: Into<Expr>>(e: Expr, exponent: T) -> Expr { e.binary(Expr::lit(exponent), "pow") }
+pub fn round_col(e: Expr, digits: i64) -> Expr { unary(e, Node::Round(digits, false)) }
+pub fn trunc_col(e: Expr, digits: i64) -> Expr { unary(e, Node::Round(digits, true)) }
+pub fn clip_col<T: Into<Expr>>(e: Expr, lower: T, upper: T) -> Expr {
+    lo := Expr::lit(lower)
+    hi := Expr::lit(upper)
+    if (length(lo$nodes) == 1 && length(hi$nodes) == 1) {
+        match lo$nodes[0] {
+            Node::Integer(a) => match hi$nodes[0] {
+                Node::Integer(b) => if (a <= b) { return unary(e, Node::ClipInt(a, b)) },
+                _ => {}
+            },
+            Node::Float(a) => match hi$nodes[0] {
+                Node::Float(b) => if (a <= b) { return unary(e, Node::ClipFloat(a, b)) },
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    leaf(Node::Error("clip_col requires ordered numeric scalar bounds of the same type"))
+}
+pub fn not(e: Expr) -> Expr { unary(e, Node::Unary("not")) }
+pub fn and(a: Expr, b: Expr) -> Expr { a.binary(b, "and") }
+pub fn or(a: Expr, b: Expr) -> Expr { a.binary(b, "or") }
+pub fn between<T: Into<Expr>>(e: Expr, lower: T, upper: T) -> Expr {
+    and(e.ge(Expr::lit(lower)), e.le(Expr::lit(upper)))
+}
+fn as_column<T: Into<Column>>(value: T) -> Column { value.into() }
+pub fn is_in<T: Into<Column>>(e: Expr, values: T) -> Expr {
+    e.binary(leaf(Node::Values(as_column(values))), "in")
+}
+fn replace_values(e: Expr, old: Column, new: Column, strict: bool) -> Expr {
+    unary(unary(unary(e, Node::Values(old)), Node::Values(new)), Node::Replace(strict))
+}
+pub fn replace<T: Into<Column>, U: Into<Column>>(e: Expr, old: T, new: U) -> Expr {
+    replace_values(e, as_column(old), as_column(new), false)
+}
+pub fn replace_strict<T: Into<Column>, U: Into<Column>>(e: Expr, old: T, new: U) -> Expr {
+    replace_values(e, as_column(old), as_column(new), true)
+}
+pub fn if_else<T: Into<Expr>, U: Into<Expr>>(test: Expr, yes: T, no: U, options: Named<Expr>) -> Expr {
+    nodes := test$nodes
+    a := Expr::lit(yes)
+    b := Expr::lit(no)
+    nodes.extend_from_slice(a$nodes)
+    nodes.extend_from_slice(b$nodes)
+    for (pair in options$items) {
+        if (pair.0 != "missing") { return leaf(Node::Error(paste0("unknown if_else option ", pair.0))) }
+        nodes.extend_from_slice(pair.1$nodes)
+    }
+    nodes.push(Node::Choose(length(options$items) > 0))
+    Expr(nodes = nodes)
+}
+pub fn where_values(e: Expr, test: Expr) -> Expr { e.binary(test, "where") }
+pub fn n_missing(e: Expr) -> Expr { unary(e, Node::Unary("missing")) }
+pub fn n_distinct(e: Expr) -> Expr { unary(e, Node::Unary("distinct")) }
+pub fn n_true(e: Expr) -> Expr { unary(e, Node::Unary("true")) }
+pub fn min(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("min", na_rm)) }
+pub fn max(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("max", na_rm)) }
+pub fn first(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("first", na_rm)) }
+pub fn last(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("last", na_rm)) }
+pub fn sum(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("sum", na_rm)) }
+pub fn mean(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("mean", na_rm)) }
+pub fn median(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("median", na_rm)) }
+pub fn sd(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("sd", na_rm)) }
+pub fn var(e: Expr, na_rm: bool) -> Expr { unary(e, Node::Summary("var", na_rm)) }
+pub fn quantile(e: Expr, prob: f64, na_rm: bool) -> Expr { unary(e, Node::Quantile(prob, na_rm)) }
+fn pair(a: Expr, b: Expr, op: String, remove: bool) -> Expr {
+    nodes := a$nodes
+    nodes.extend_from_slice(b$nodes)
+    nodes.push(Node::Pair(op, remove))
+    Expr(nodes = nodes)
+}
+pub fn cov(a: Expr, b: Expr, na_rm: bool) -> Expr { pair(a, b, "cov", na_rm) }
+pub fn cor(a: Expr, b: Expr, na_rm: bool) -> Expr { pair(a, b, "cor", na_rm) }
+pub fn weighted_mean(e: Expr, weights: Expr, na_rm: bool) -> Expr { pair(e, weights, "weighted_mean", na_rm) }
+
+impl From<i64> for Expr { fn from(value: i64) -> Self { leaf(Node::Integer(value)) } }
+impl From<f64> for Expr { fn from(value: f64) -> Self { leaf(Node::Float(value)) } }
+impl From<String> for Expr { fn from(value: String) -> Self { leaf(Node::Text(value)) } }
+impl From<bool> for Expr { fn from(value: bool) -> Self { leaf(Node::Boolean(value)) } }
+
+# An expression returned by col() or saved in a binding uses ordinary operators.
+impl<T: Into<Expr>> Add<T> for Expr {
+    type Output = Expr
+    fn add(self, rhs: T) -> Expr { self.binary(Expr::lit(rhs), "add") }
+}
+impl<T: Into<Expr>> Mul<T> for Expr {
+    type Output = Expr
+    fn mul(self, rhs: T) -> Expr { self.binary(Expr::lit(rhs), "mul") }
+}
+impl<T: Into<Expr>> Div<T> for Expr {
+    type Output = Expr
+    fn div(self, rhs: T) -> Expr { self.binary(Expr::lit(rhs), "div") }
+}
+
+impl Expr {
+    pub fn col(name: String) -> Self { leaf(Node::Column(name)) }
+    pub fn lit<T: Into<Expr>>(value: T) -> Self { value.into() }
+    fn binary(self, rhs: Self, op: String) -> Self {
+        nodes := self.nodes
+        nodes.extend_from_slice(rhs$nodes)
+        nodes.push(Node::Binary(op))
+        Self(nodes = nodes)
+    }
+    pub fn eq(self, rhs: Self) -> Self { self.binary(rhs, "eq") }
+    pub fn ne(self, rhs: Self) -> Self { self.binary(rhs, "ne") }
+    pub fn ge(self, rhs: Self) -> Self { self.binary(rhs, "ge") }
+    pub fn gt(self, rhs: Self) -> Self { self.binary(rhs, "gt") }
+    pub fn le(self, rhs: Self) -> Self { self.binary(rhs, "le") }
+    pub fn lt(self, rhs: Self) -> Self { self.binary(rhs, "lt") }
+    pub fn add(self, rhs: Self) -> Self { self.binary(rhs, "add") }
+    pub fn sub(self, rhs: Self) -> Self { self.binary(rhs, "sub") }
+    pub fn mul(self, rhs: Self) -> Self { self.binary(rhs, "mul") }
+    pub fn div(self, rhs: Self) -> Self { self.binary(rhs, "div") }
+    pub fn rem(self, rhs: Self) -> Self { self.binary(rhs, "rem") }
+}

@@ -1,0 +1,28 @@
+use std::gpu
+use std::gpu::tile
+
+#[tile]
+fn transpose_blocks(ref x, mut out) {
+    a := tile.load(x, index = [tile.id(1), tile.id(0)], shape = [2, 2], padding = 0)
+    tile.store(mut out, tile.permute(a, axes = [1, 0]))
+}
+
+#[tile]
+fn copy_blocks(ref x, mut out) {
+    a := tile.load(x, index = [tile.id(0), tile.id(1)], shape = [2, 2], padding = 0)
+    tile.store(mut out, a)
+}
+
+fn step(mut x) {
+    tmp := launch(transpose_blocks, x, tile_shape = [2, 2], out_shape = [3, 3], device = "cuda:0")
+    x = launch(copy_blocks, tmp, tile_shape = [2, 2], out_shape = [3, 3], device = "cuda:0")
+    ()
+}
+
+x := tensor([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype = f32, device = "cuda:0")
+graph := gpu.capture(step, mut x, device = "cuda:0")
+print(to_cpu(x))
+gpu.replay(graph, mut x)
+print(to_cpu(x))
+gpu.replay(graph, mut x)
+print(to_cpu(x))

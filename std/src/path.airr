@@ -1,0 +1,46 @@
+# Rust std::path
+# Rust source library/std/src/path.rs
+# https://doc.rust-lang.org/std/path/
+
+pub fn join(left: String, right: String) -> String { path_join(left, right) }
+
+pub fn parent(path: String) -> Option<String> {
+    result := path_parent(path)
+    if (result.0) { Some(result.1) } else { None::<String> }
+}
+
+pub struct Path { text: String }
+pub struct PathBuf { text: String }
+
+pub fn new(text: String) -> Path { Path(text = text) }
+
+pub trait PathExt {
+    fn join(self, path: String) -> PathBuf
+    fn to_str(self) -> Option<String>
+}
+
+impl PathExt for Path {
+    fn join(self, path: String) -> PathBuf { PathBuf(text = path_join(self$text, path)) }
+    fn to_str(self) -> Option<String> { Some(self$text) }
+}
+
+impl PathExt for PathBuf {
+    fn join(self, path: String) -> PathBuf { PathBuf(text = path_join(self$text, path)) }
+    fn to_str(self) -> Option<String> { Some(self$text) }
+}
+
+pub trait PathBufExt {
+    fn push(mut self, path: String) -> Null
+    fn set_file_name(mut self, name: String) -> Null
+}
+
+impl PathBufExt for PathBuf {
+    fn push(mut self, path: String) -> Null {
+        self$text = path_join(self$text, path)
+        NULL
+    }
+    fn set_file_name(mut self, name: String) -> Null {
+        self$text = path_with_file_name(self$text, name)
+        NULL
+    }
+}

@@ -1,0 +1,89 @@
+use crate::python::numbers::SampleItem
+
+pub struct Generator { state: i64 }
+
+/// A reproducible, non-cryptographic generator with its own state.
+/// rng := random.Random(42)
+pub fn Random(seed: i64) -> Generator { Generator(state = seed) }
+
+impl Generator {
+    /// Returns a value in [0, 1).
+    /// rng.random()
+    pub fn random(mut self) -> f64 {
+        seed := self$state
+        # SAFETY: Only the local seed is written back.
+        x: f64 := unsafe rust(mut seed) { airr_host_std::random::random(&mut seed) }
+        self$state = seed
+        x
+    }
+
+    /// Draws between two f64 endpoints, in either order.
+    /// rng.uniform(-1.0, 1.0)
+    pub fn uniform(mut self, a: f64, b: f64) -> f64 {
+        seed := self$state
+        # SAFETY: The endpoints are values and only the local seed is updated.
+        x: f64 := unsafe rust(mut seed, a, b) { airr_host_std::random::uniform(&mut seed, a, b) }
+        self$state = seed
+        x
+    }
+
+    /// randrange(stop), randrange(start, stop) or randrange(start, stop, step).
+    /// Excludes stop. Empty ranges and zero steps return Err.
+    /// rng.randrange(10, 0, -2)?
+    pub fn randrange(mut self, start: i64 = 0, stop: i64, step: i64 = 1) -> Result<i64, String> {
+        seed := self$state
+        # SAFETY: The adapter checks the range before advancing the local seed.
+        x: Result<i64, String> := unsafe rust(mut seed, start, stop, step) {
+            airr_host_std::random::randrange(&mut seed, start, stop, step)
+        }
+        self$state = seed
+        x
+    }
+
+    /// Draws an integer including both endpoints. Requires a <= b.
+    /// rng.randint(1, 6)?
+    pub fn randint(mut self, a: i64, b: i64) -> Result<i64, String> {
+        seed := self$state
+        # SAFETY: The adapter checks the interval before advancing the local seed.
+        x: Result<i64, String> := unsafe rust(mut seed, a, b) { airr_host_std::random::randint(&mut seed, a, b) }
+        self$state = seed
+        x
+    }
+
+    /// Chooses one element from a nonempty scalar or string vector.
+    /// rng.choice(c("red", "blue"))?
+    pub fn choice<T: SampleItem>(mut self, ref seq: Vec<T>) -> Result<T, String> {
+        seed := self$state
+        # SAFETY: The adapter borrows the slice and returns an owned item.
+        x: Result<T, String> := unsafe rust(mut seed, seq) { airr_host_std::random::choice(&mut seed, seq) }
+        self$state = seed
+        x
+    }
+
+    /// Draws k positions without replacement. Requires 0 <= k <= length(population).
+    /// rng.sample(c(10, 20, 30), 2)?
+    pub fn sample<T: SampleItem>(mut self, ref population: Vec<T>, k: i64) -> Result<Vec<T>, String> {
+        seed := self$state
+        # SAFETY: The adapter checks k and copies selected elements out of the slice.
+        x: Result<Vec<T>, String> := unsafe rust(mut seed, population, k) {
+            airr_host_std::random::sample(&mut seed, population, k)
+        }
+        self$state = seed
+        x
+    }
+
+    /// Shuffles a scalar or string vector in place.
+    /// rng.shuffle(mut xs)
+    pub fn shuffle<T: SampleItem>(mut self, mut xs: Vec<T>) -> Null {
+        seed := self$state
+        # SAFETY: The borrowed input is copied before mutation and written back once.
+        result: Vec<T> := unsafe rust(mut seed, xs) {
+            let mut values = xs.to_vec();
+            airr_host_std::random::shuffle(&mut seed, &mut values);
+            values
+        }
+        xs = result
+        self$state = seed
+        NULL
+    }
+}

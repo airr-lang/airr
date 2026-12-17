@@ -1,0 +1,70 @@
+# Plans can be prepared without linking a native backend.
+use super::{Column, Table, Step, Profile}
+use std::table::Named
+pub struct Frame { columns: Named<Column>, rows: i64 }
+pub struct Source { tables: Vec<Table> }
+pub fn source(ref x: Table) -> Source { Source(tables = c(x)) }
+pub fn share(ref s: Source) -> Source { s }
+pub fn sources(ref a: Source, ref b: Source) -> Source {
+    inputs := a$tables
+    inputs.extend_from_slice(b$tables)
+    Source(tables = inputs)
+}
+
+pub fn create(columns: Named<Column>) -> Result<Table, String> {
+    rows := -1
+    for (pair in columns$items) {
+        size := match pair.1 {
+            Column::Int(v) => length(v),
+            Column::Float(v) => length(v),
+            Column::Text(v) => length(v),
+            Column::Bool(v) => length(v)
+        }
+        if (rows >= 0 && rows != size) { return Err("unequal column lengths") }
+        rows = size
+    }
+    Ok(Table(data = Frame(columns = columns, rows = if (rows < 0) { 0 } else { rows })))
+}
+pub fn snapshot(ref x: Table) -> Table { x }
+pub fn height(ref x: Table) -> i64 { x$data$rows }
+pub fn width(ref x: Table) -> i64 { length(x$data$columns$items) }
+pub fn names(ref x: Table) -> Vec<String> {
+    out := c::<String>()
+    for (pair in x$data$columns$items) { out.push(pair.0) }
+    out
+}
+pub fn column(ref x: Table, name: String) -> Result<Column, String> {
+    for (pair in x$data$columns$items) {
+        if (pair.0 == name) { return Ok(pair.1) }
+    }
+    Err(paste0("unknown column ", name))
+}
+pub fn execute(ref source: Source, ref steps: Vec<Step>) -> Result<Table, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}
+pub fn explain(ref source: Source, ref steps: Vec<Step>, optimized: bool) -> Result<String, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}
+pub fn profile(ref source: Source, ref steps: Vec<Step>) -> Result<Profile, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}
+pub fn glimpse(ref x: Table, n: i64, sample: bool) -> Result<String, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}
+pub fn describe(ref source: Source, ref steps: Vec<Step>) -> Result<Table, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}
+pub fn schema(ref x: Table) -> Result<Vec<(String, String)>, String> {
+    fields := c::<(String, String)>()
+    for (pair in x$data$columns$items) {
+        kind := match pair.1 {
+            Column::Int(v) => "i64", Column::Float(v) => "f64",
+            Column::Text(v) => "String", Column::Bool(v) => "bool"
+        }
+        fields.push((pair.0, kind))
+    }
+    Ok(fields)
+}
+pub fn query_schema(ref source: Source, ref steps: Vec<Step>) -> Result<Vec<(String, String)>, String> {
+    Err("no dataframe engine enabled: enable engine-polars")
+}

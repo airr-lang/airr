@@ -1,0 +1,37 @@
+use std::cmp::TotalPreorder
+
+pub fn max_at<T: TotalPreorder>(ref xs: Vec<T>, j: Nat) -> Prop {
+    forall(i in 0..j: j < xs.len() implies xs[i].le(xs[j]))
+}
+
+pub fn settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64) -> Prop {
+    forall(j in indices(xs): end <= j implies max_at(xs, j))
+}
+
+pub fn is_sorted<T: TotalPreorder>(ref xs: Vec<T>) -> Prop {
+    forall(j in indices(xs): max_at(xs, j))
+}
+
+pub fn max_at_end<T: TotalPreorder>(implicit n: Nat, ref xs: Slice<T>(n)) -> Prop {
+    forall(i in indices(xs): xs[i].le(xs[n - 1]))
+}
+
+pub proof fn extend_max<T: TotalPreorder>(implicit n: Nat, ref xs: Slice<T>(n))
+    requires n >= 2
+    requires max_at_end(xs[0..n - 1])
+    requires xs[n - 2].le(xs[n - 1])
+    ensures max_at_end(xs)
+by { auto() }
+
+pub proof fn extend_settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64)
+    requires 0 <= end && end < xs.len()
+    requires settled(xs, end + 1)
+    requires max_at_end(xs[0..end + 1])
+    ensures settled(xs, end)
+by { auto() }
+
+pub proof fn sorted_of_settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64)
+    requires end <= 1
+    requires settled(xs, end)
+    ensures is_sorted(xs)
+by { auto() }

@@ -1,0 +1,22 @@
+use std::gpu
+use std::gpu::tile
+
+#[tile]
+fn count_experts(ref ids, mut out) {
+    tile.store(mut out, tile.histogram(ids))
+}
+
+#[tile]
+fn experts(ref a, ref w, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(a, w, bias, block = 2))
+}
+
+s := gpu.stream(device = "cuda:0")
+# The device histogram gives [2,0,3]. Rows are grouped by expert and the sixth row is unassigned.
+ids := tensor([2,0,2,0,-1,2], dtype = i64, device = "cuda:0")
+counts := launch(count_experts, ids, tile_shape = [4], out_shape = [3], stream = s)
+a := tensor([[1,2,3],[2,3,4],[3,4,5],[4,5,6],[5,6,7],[6,7,8]], dtype = FP16, device = "cuda:0")
+w := tensor([[[1,0],[0,1],[1,1]],[[9,9],[9,9],[9,9]],[[0,1],[1,0],[-1,1]]], dtype = FP16, device = "cuda:0")
+bias := ones([6,2], dtype = f32, device = "cuda:0")
+y := launch(experts, a, w, bias, tile_shape = [2,2], group_counts = counts, stream = s)
+print(to_cpu(y))

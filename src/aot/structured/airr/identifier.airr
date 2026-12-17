@@ -1,0 +1,27 @@
+pub fn ident(ref name: String) -> Option<Ref<String>> {
+    underscore := 95
+    chars := name.chars()
+    first := match chars.next() {
+        Some(ch) => ch.is_ascii_alphabetic() || as_i64(ch) == underscore
+        None => false
+    }
+    if (first && chars.all(|ch| ch.is_ascii_alphanumeric() || as_i64(ch) == underscore)) {
+        reserved := (name == "_" || name == "Self" || name == "self" || name == "super" || name == "crate"
+            || name == "as" || name == "async" || name == "await" || name == "break"
+            || name == "const" || name == "continue" || name == "dyn" || name == "else"
+            || name == "enum" || name == "extern" || name == "false" || name == "fn"
+            || name == "for" || name == "if" || name == "impl" || name == "in" || name == "let"
+            || name == "loop" || name == "match" || name == "mod" || name == "move" || name == "mut"
+            || name == "pub" || name == "ref" || name == "return" || name == "static"
+            || name == "struct" || name == "trait" || name == "true" || name == "type"
+            || name == "unsafe" || name == "use" || name == "where" || name == "while"
+            || name == "yield" || name == "abstract" || name == "become" || name == "box"
+            || name == "do" || name == "final" || name == "gen" || name == "macro"
+            || name == "override" || name == "priv" || name == "try" || name == "typeof"
+            || name == "unsized" || name == "virtual" || name == "macro_rules" || name == "union"
+            || name == "Ok" || name == "Err" || name == "Some" || name == "None")
+        if (reserved) { None } else { Some(name.as_str()) }
+    } else {
+        None
+    }
+}

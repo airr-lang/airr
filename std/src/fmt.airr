@@ -1,0 +1,28 @@
+# Rust std::fmt
+# Rust source library/core/src/fmt/mod.rs
+# https://doc.rust-lang.org/std/fmt/
+
+pub use format_fixed
+
+pub struct FormatError {}
+pub struct Formatter { parts: Vec<String> }
+
+pub trait Write {
+    fn write_str(mut self, text: String) -> Unit
+}
+impl Write for Formatter {
+    fn write_str(mut self, text: String) -> Unit {
+        self$parts.push(text)
+        ()
+    }
+}
+
+pub fn display<T: Display>(ref value: T) -> String {
+    out := Formatter(parts = c::<String>())
+    value.fmt(mut out)
+    join_text(out$parts, "")
+}
+
+pub trait Display {
+    fn fmt(ref self, mut out: Formatter) -> Unit
+}

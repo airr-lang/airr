@@ -1,0 +1,17 @@
+use std::gpu::tile
+
+# Keep each row in one block. Read scale and bias by column without replicating the matrix.
+#[tile]
+fn layer_norm(ref x, ref weight, ref bias, mut out) {
+    a := tile.load(x, like = out)
+    w := tile.broadcast(weight, axis = 1)
+    b := tile.broadcast(bias, axis = 1)
+    d := a - tile.mean(a, axis = 1, keepdims = true)
+    v := tile.mean(d * d, axis = 1, keepdims = true)
+    tile.store(mut out, d * tile.rsqrt(v + 0.00001) * w + b)
+}
+
+x := tensor([[1,2,3], [3,3,3], [3,2,1]], dtype = f32)
+weight := tensor([2,1,-1], dtype = f32)
+bias := tensor([1,0,3], dtype = f32)
+print(launch(layer_norm, x, weight, bias, tile_shape = [2,4], device = "cuda:0"))

@@ -1,0 +1,5 @@
+/// Returns bundled AirR help by name without loading the target module.
+pub fn render_doc(name: String) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::python_doc(name) }
+}

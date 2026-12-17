@@ -1,0 +1,16 @@
+use std::gpu::tile
+
+# Pair the two halves of each four-element row and rotate at matching frequencies.
+#[tile]
+fn rope(ref x, ref angles, mut out) {
+    a := tile.load(x, like = out)
+    t := tile.load(angles, like = out)
+    u := tile.extract(a, index = [0,0], shape = [2,2])
+    v := tile.extract(a, index = [0,1], shape = [2,2])
+    rotated := tile.cat(-v, u, axis = 1)
+    tile.store(mut out, a * tile.cos(t) + rotated * tile.sin(t))
+}
+
+x := tensor([[1,2,3,4], [-2,1,-1,0], [3,0,-1,2]], dtype = f32)
+angles := tensor([[0.0,0.0,0.0,0.0], [1.0,0.5,1.0,0.5], [2.0,1.0,2.0,1.0]], dtype = f32)
+print(launch(rope, x, angles, tile_shape = [2,4], device = "cuda:0"))

@@ -1,0 +1,2 @@
+[dependencies]
+airr_dataframe = { path = "../airr_dataframe" }

@@ -1,0 +1,31 @@
+pub use std::proof::order::{is_sorted, max_at, max_at_end, settled}
+
+# Seq retains the full logical value of each element. These properties hold for every T.
+pub fn swap<T>(implicit n: Nat, mut xs: Slice<T>(n), i: i64, j: i64)
+    requires 0 <= i && i < n
+    requires 0 <= j && j < n
+    ensures Seq::<T>(xs) == swap(old(xs), i, j)
+    ensures xs[i] == old(xs)[j]
+    ensures xs[j] == old(xs)[i]
+    ensures forall(k in indices(xs): k != i && k != j implies xs[k] == old(xs)[k])
+    ensures Permutation(old(xs), xs)
+{
+    # Two writes that swap elements preserve counts even when i == j.
+    proof {
+        counts: Permutation(xs, set(set(xs, i, xs[j]), j, xs[i])) := by { auto() }
+    }
+    xs.swap(i, j)
+}
+
+fn permutation_laws<T>(ref a: Vec<T>, ref b: Vec<T>, ref c: Vec<T>, ref tail: Vec<T>)
+    ensures Permutation(a, a)
+    ensures Permutation(a, b) implies Permutation(b, a)
+    ensures Permutation(a, b) && Permutation(b, c) implies Permutation(a, c)
+    ensures Permutation(a, b) implies Permutation(concat(a, tail), concat(b, tail))
+{}
+
+fn range_laws<T>(ref xs: Vec<T>, lo: i64, hi: i64)
+    requires 0 <= lo && lo <= hi && hi <= xs.len()
+    ensures xs[lo..hi].len() == hi - lo
+    ensures forall(k in 0..hi - lo: xs[lo..hi][k] == xs[lo + k])
+{}

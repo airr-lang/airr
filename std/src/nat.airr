@@ -1,0 +1,2 @@
+# The host stores a magnitude. Matching succ exposes its predecessor.
+pub enum Nat -> Type { zero, succ(Nat) }

@@ -1,0 +1,5 @@
+pub struct SpanError { line: usize, column: usize }
+
+pub fn token_text(ref source: String, start: usize, end: usize, line: usize, column: usize) -> Result<Ref<String>, SpanError> {
+    source.get_range(start, end).ok_or(SpanError(line = line, column = column))
+}

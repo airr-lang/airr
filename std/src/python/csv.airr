@@ -1,0 +1,102 @@
+pub struct Reader { input: CsvInput }
+pub struct NamedReader { input: CsvInput }
+pub struct Writer { output: CsvOutput }
+pub struct NamedWriter { output: CsvOutput }
+
+fn open_input(path: String, text: String, delimiter: String, quotechar: String, named: bool, ref fieldnames: Vec<String>) -> Result<CsvInput, String> {
+    # SAFETY: The parser owns the file or a copy of the input and any column names.
+    unsafe rust { airr_host_std::csv::input(path, text, delimiter, quotechar, named, fieldnames) }
+}
+
+/// Reads UTF-8 records one at a time from a path or text. delimiter and quotechar are one ASCII byte.
+/// r := csv.reader(text = "shop,qty\nNx,2\n")?
+/// r.next()?
+pub fn reader(path: String = "", delimiter: String = ",", quotechar: String = "\"", text: String = "") -> Result<Reader, String> {
+    Ok(Reader(input = open_input(path, text, delimiter, quotechar, false, c::<String>())?))
+}
+
+/// Reads (column, value) pairs. The first record supplies the names unless fieldnames is set.
+/// r := csv.DictReader("orders.csv")?
+pub fn DictReader(path: String = "", ref fieldnames: Vec<String> = c(), delimiter: String = ",", quotechar: String = "\"", text: String = "") -> Result<NamedReader, String> {
+    Ok(NamedReader(input = open_input(path, text, delimiter, quotechar, true, fieldnames)?))
+}
+
+fn read_record(ref input: CsvInput) -> Result<Option<Vec<String>>, String> {
+    # SAFETY: The returned record owns every field.
+    unsafe rust { input.record() }
+}
+fn read_named(ref input: CsvInput) -> Result<Option<Vec<(String, String)>>, String> {
+    # SAFETY: Each record owns all its names and values.
+    unsafe rust { input.named() }
+}
+fn read_header(ref input: CsvInput) -> Vec<String> {
+    # SAFETY: The names are copied out of the reader.
+    unsafe rust { input.names() }
+}
+
+impl Reader {
+    /// Returns Some(fields) for one record or None at end of input.
+    pub fn next(ref self) -> Result<Option<Vec<String>>, String> { read_record(self$input) }
+}
+
+impl NamedReader {
+    /// Returns one record of named string pairs or None. A width mismatch returns Err.
+    pub fn next(ref self) -> Result<Option<Vec<(String, String)>>, String> { read_named(self$input) }
+    pub fn fieldnames(ref self) -> Vec<String> { read_header(self$input) }
+}
+
+fn open_output(path: String, delimiter: String, quotechar: String, lineterminator: String, named: bool, ref fieldnames: Vec<String>) -> Result<CsvOutput, String> {
+    # SAFETY: Validate the format and column names before opening a file for writing.
+    unsafe rust { airr_host_std::csv::output(path, delimiter, quotechar, lineterminator, named, fieldnames) }
+}
+
+/// Writes to a new or truncated path, or to memory when no path is given.
+/// w := csv.writer()?
+/// w.writerow(c("shop", "qty"))?
+pub fn writer(path: String = "", delimiter: String = ",", quotechar: String = "\"", lineterminator: String = "\r\n") -> Result<Writer, String> {
+    Ok(Writer(output = open_output(path, delimiter, quotechar, lineterminator, false, c::<String>())?))
+}
+
+/// Writes named string pairs in fieldnames order. Call writeheader() to emit column names.
+/// w := csv.DictWriter(fieldnames = c("shop", "qty"))?
+pub fn DictWriter(path: String = "", ref fieldnames: Vec<String>, delimiter: String = ",", quotechar: String = "\"", lineterminator: String = "\r\n") -> Result<NamedWriter, String> {
+    Ok(NamedWriter(output = open_output(path, delimiter, quotechar, lineterminator, true, fieldnames)?))
+}
+
+fn write_record(ref output: CsvOutput, ref row: Vec<String>) -> Result<Null, String> {
+    # SAFETY: Write and flush the borrowed fields during this call.
+    unsafe rust { output.record(row) }
+}
+fn write_named(ref output: CsvOutput, ref row: Vec<(String, String)>) -> Result<Null, String> {
+    # SAFETY: Check names and borrow the values only during this call.
+    unsafe rust { output.named(row) }
+}
+fn write_header(ref output: CsvOutput) -> Result<Null, String> {
+    # SAFETY: The writer owns its header.
+    unsafe rust { output.header() }
+}
+fn copy_rows(ref output: CsvOutput, ref input: CsvInput) -> Result<Null, String> {
+    # SAFETY: Both streams stay alive while rows are read and written in order.
+    unsafe rust { output.copy_rows(input) }
+}
+fn output_text(ref output: CsvOutput) -> Result<String, String> {
+    # SAFETY: Return an owned copy of the in-memory buffer.
+    unsafe rust { output.text() }
+}
+
+impl Writer {
+    pub fn writerow(ref self, ref row: Vec<String>) -> Result<Null, String> { write_record(self$output, row) }
+    /// Streams all remaining records from a reader.
+    pub fn writerows(ref self, ref rows: Reader) -> Result<Null, String> { copy_rows(self$output, rows$input) }
+    /// Returns the contents of an in-memory writer.
+    pub fn getvalue(ref self) -> Result<String, String> { output_text(self$output) }
+}
+
+impl NamedWriter {
+    pub fn writeheader(ref self) -> Result<Null, String> { write_header(self$output) }
+    /// Missing fields are empty. Duplicate and unknown names return Err.
+    pub fn writerow(ref self, ref row: Vec<(String, String)>) -> Result<Null, String> { write_named(self$output, row) }
+    /// Streams the remaining rows of a DictReader, matching columns by name.
+    pub fn writerows(ref self, ref rows: NamedReader) -> Result<Null, String> { copy_rows(self$output, rows$input) }
+    pub fn getvalue(ref self) -> Result<String, String> { output_text(self$output) }
+}

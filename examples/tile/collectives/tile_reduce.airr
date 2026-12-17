@@ -1,0 +1,30 @@
+use std::gpu::tile
+
+# Reduce each row four columns at a time. Only one value is valid in the last tile.
+#[tile]
+fn rows(ref x, mut out) {
+    tile.store(mut out, tile.sum(x, axis = 1, block = 4))
+}
+
+# All three rows fit in one block.
+#[tile]
+fn columns(ref x, mut out) {
+    a := tile.load(x, index = [0, tile.id(0)], shape = [4, 2], padding = 0)
+    tile.store(mut out, tile.sum(a, axis = 0))
+}
+
+#[tile]
+fn maxima(ref x, mut out) {
+    tile.store(mut out, tile.max(x, axis = 1, block = 4))
+}
+
+#[tile]
+fn means(ref x, mut out) {
+    tile.store(mut out, tile.mean(x, axis = 1, block = 4))
+}
+
+x := tensor([[-3,-2,-7,-4,-9], [1,2,3,4,0], [1,2,3,4,10]], dtype = f32)
+print(launch(rows, x, tile_shape = [2], out_shape = [3], device = "cuda:0"))
+print(launch(columns, x, tile_shape = [2], out_shape = [5], device = "cuda:0"))
+print(launch(maxima, x, tile_shape = [2], out_shape = [3], device = "cuda:0"))
+print(launch(means, x, tile_shape = [2], out_shape = [3], device = "cuda:0"))

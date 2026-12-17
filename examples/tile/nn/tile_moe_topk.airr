@@ -1,0 +1,81 @@
+use std::gpu
+use std::gpu::layout
+use std::gpu::tile
+
+# Use one row per input and one column per expert. Break ties by lower ID and exclude NaN and -Inf.
+#[tile]
+fn rank_experts(ref scores, k, mut out) {
+    x := tile.load(scores, like = out)
+    col := tile.coord(x, axis = 1)
+    valid := tile.logical_and(tile.valid(x), x > -Inf)
+    rank := col * 0 - 1
+    for (i in 0..k) {
+        live := tile.logical_and(valid, rank < 0)
+        value := tile.where(live, x, -Inf)
+        peak := tile.max(value, axis = 1, keepdims = true)
+        ties := tile.logical_and(live, x == peak)
+        best := tile.max(tile.where(ties, -col, -Inf), axis = 1, keepdims = true)
+        rank = tile.where(-col == best, i, rank)
+    }
+    start := tile.coord(x, axis = 0) * k
+    tile.store(mut out, tile.where(rank >= 0, start + rank, -1))
+}
+
+#[tile]
+fn indices(ref x, mut out) {
+    tile.store(mut out, tile.indices(x))
+}
+
+#[tile]
+fn invert(ref ids, mut out) {
+    tile.store(mut out, tile.last_index(ids))
+}
+
+#[tile]
+fn columns(ref scores, mut out) {
+    x := tile.load(scores, like = out)
+    tile.store(mut out, tile.coord(x, axis = 1) + 1)
+}
+
+#[tile]
+fn choice_id(ref col, ref pos, mut out) {
+    tile.store(mut out, tile.gather(col, rows = pos) - 1)
+}
+
+#[tile]
+fn selected(ref scores, ref col, ref pos, mut out) {
+    x := tile.gather(scores, rows = pos)
+    valid := tile.gather(col, rows = pos) > 0
+    tile.store(mut out, tile.where(valid, x, -Inf))
+}
+
+# Normalize selected entries only. Empty rows yield zero. Positive infinities split the weight equally.
+#[tile]
+fn normalize(ref scores, mut out) {
+    x := tile.load(scores, like = out)
+    m := tile.max(x, axis = 1, keepdims = true)
+    delta := tile.where(x == Inf, 0, x) - tile.where(tile.logical_and(m > -Inf, m < Inf), m, 0)
+    e := tile.where(m == Inf, tile.where(x == Inf, 1, 0), tile.exp(delta))
+    total := tile.sum(e, axis = 1, keepdims = true)
+    tile.store(mut out, e / tile.where(total > 0, total, 1))
+}
+
+s := gpu.stream(device = "cuda:0")
+scores := tensor([[3.0,3.0,1.0],[1.0,2.0,3.0],[-1.0,-1.0,-1.0],[-Inf,2.0,NaN],[NaN,-Inf,-Inf],[Inf,0.0,Inf]], dtype = f32, device = "cuda:0")
+# Pick two of three experts per row for twelve slots in six rows. Missing entries get ID -1 and weight zero.
+rank := launch(rank_experts, scores, 2, tile_shape = [4,4], stream = s)
+rank_flat := layout.contiguous(layout.view(rank, layout.make([18], [1])))
+rank_slots := launch(indices, rank_flat, tile_shape = [8], out_dtype = i64, stream = s)
+selected_positions := launch(invert, rank_slots, tile_shape = [8], out_shape = [12], out_dtype = i64, stream = s)
+col := launch(columns, scores, tile_shape = [4,4], stream = s)
+cols := layout.contiguous(layout.view(col, layout.make([18,1], [1,1])))
+src := layout.contiguous(layout.view(scores, layout.make([18,1], [1,1])))
+choices := launch(choice_id, cols, selected_positions, tile_shape = [4,1], stream = s)
+raw := launch(selected, src, cols, selected_positions, tile_shape = [4,1], stream = s)
+chosen_scores := layout.contiguous(layout.view(raw, layout.make([6,2], [2,1])))
+weights := launch(normalize, chosen_scores, tile_shape = [4,2], stream = s)
+chosen_ids := layout.contiguous(layout.view(choices, layout.make([12], [1])))
+ids := launch(indices, chosen_ids, tile_shape = [8], out_dtype = i64, stream = s)
+gates := layout.contiguous(layout.view(weights, layout.make([12], [1])))
+print(to_cpu(ids))
+print(to_cpu(gates))

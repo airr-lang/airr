@@ -1,0 +1,21 @@
+use std::gpu::tile
+
+#[tile]
+fn transpose_blocks(ref x, mut out) {
+    r := tile.id(0)
+    s := tile.id(1)
+    a := tile.load(x, index = [s, r], shape = [2, 4], padding = 0)
+    tile.store(mut out, tile.permute(a, axes = [1, 0]))
+}
+
+#[tile]
+fn inverse(ref x, mut out) {
+    a := tile.load(x, index = [tile.id(1), tile.id(0)], shape = [4, 2], padding = 0)
+    tile.store(mut out, tile.permute(a, axes = [1, 0]))
+}
+
+x := tensor([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15]], dtype = f32)
+y := launch(transpose_blocks, x, tile_shape = [4, 2], out_shape = [5, 3], device = "cuda:0")
+print(y)
+z := launch(inverse, y, tile_shape = [2, 4], out_shape = [3, 5], device = "cuda:0")
+assert_eq(z, x)

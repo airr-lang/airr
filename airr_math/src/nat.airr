@@ -1,0 +1,597 @@
+# An index remains valid when a suffix or a prefix is added to the length.
+pub proof fn lt_add_right_of_lt(i: Nat, n: Nat, extra: Nat)
+    requires inside: i < n
+    ensures i < n + extra
+by {
+    exact(Nat::lt_of_lt_of_le(inside, Nat::le_add_right(n, extra)))
+}
+
+pub proof fn lt_add_left_of_lt(i: Nat, n: Nat, extra: Nat)
+    requires inside: i < n
+    ensures i < extra + n
+by {
+    rw(Nat::add_comm(extra, n))
+    exact(lt_add_right_of_lt(i, n, extra, inside))
+}
+
+pub proof fn mul_self_le_mul_self(m: Nat, n: Nat)
+    requires bound: m <= n
+    ensures m * m <= n * n
+by {
+    exact(Nat::mul_le_mul(bound, bound))
+}
+
+# Prove associativity here to keep the arithmetic fragment axiom-free.
+pub proof fn mul_assoc(a: Nat, b: Nat, c: Nat)
+    ensures (a * b) * c == a * (b * c)
+by {
+    induction(c) {
+        zero => { simp_only() },
+        succ(k, ih) => {
+            rw(Nat::mul_succ(a * b, k), ih, Nat::mul_succ(b, k), Nat::mul_add(a, b * k, b))
+        },
+    }
+}
+
+pub proof fn pow_add(a: Nat, m: Nat, n: Nat)
+    ensures Nat::pow(a, m + n) == Nat::pow(a, m) * Nat::pow(a, n)
+by {
+    induction(n) {
+        zero => {
+            rw(Nat::add_zero(m), Nat::pow_zero(a), Nat::mul_one(Nat::pow(a, m)))
+        },
+        succ(k, ih) => {
+            rw(Nat::add_succ(m, k), Nat::pow_succ(a, m + k), ih,
+                Nat::pow_succ(a, k), mul_assoc(Nat::pow(a, m), Nat::pow(a, k), a))
+        },
+    }
+}
+
+# The direct proof by induction avoids the propext dependency of Nat::add_right_cancel.
+pub proof fn add_right_cancel(a: Nat, b: Nat)
+    ensures forall |c: Nat| a + c == b + c -> a == b
+by {
+    intro(c)
+    induction(c) {
+        zero => {
+            intro(eq)
+            exact(Eq::trans(Eq::symm(Nat::add_zero(a)), Eq::trans(eq, Nat::add_zero(b))))
+        },
+        succ(k, ih) => {
+            intro(same)
+            apply(ih)
+            apply(Nat::succ::inj)
+            rw(Nat::add_succ(a, k).symm(), Nat::add_succ(b, k).symm())
+            exact(same)
+        },
+    }
+}
+
+pub proof fn add_left_cancel(a: Nat, b: Nat, c: Nat)
+    requires same: c + a == c + b
+    ensures a == b
+by {
+    apply(add_right_cancel, a, b, c)
+    rw(Nat::add_comm(a, c), Nat::add_comm(b, c))
+    exact(same)
+}
+
+pub proof fn add_le_add_right(a: Nat, b: Nat, c: Nat)
+    requires h: a <= b
+    ensures a + c <= b + c
+by {
+    induction(c) {
+        zero => {
+            rw(Nat::add_zero(a), Nat::add_zero(b))
+            exact(h)
+        },
+        succ(k, ih) => {
+            rw(Nat::add_succ(a, k), Nat::add_succ(b, k))
+            exact(Nat::succ_le_succ(ih))
+        },
+    }
+}
+
+pub proof fn add_lt_add_right(a: Nat, b: Nat, c: Nat)
+    requires h: a < b
+    ensures a + c < b + c
+by {
+    apply(Nat::lt_of_succ_le)
+    rw(Nat::succ_add(a, c).symm())
+    exact(add_le_add_right(Nat::succ(a), b, c, Nat::succ_le_of_lt(h)))
+}
+
+pub proof fn le_of_add_le_add_right(a: Nat, b: Nat)
+    ensures forall |c: Nat| a + c <= b + c -> a <= b
+by {
+    intro(c)
+    induction(c) {
+        zero => {
+            intro(h)
+            rw(Nat::add_zero(a).symm(), Nat::add_zero(b).symm())
+            exact(h)
+        },
+        succ(k, ih) => {
+            intro(h)
+            apply(ih)
+            apply(Nat::le_of_succ_le_succ)
+            rw(Nat::add_succ(a, k).symm(), Nat::add_succ(b, k).symm())
+            exact(h)
+        },
+    }
+}
+
+pub proof fn lt_of_add_lt_add_right(a: Nat, b: Nat, c: Nat)
+    requires h: a + c < b + c
+    ensures a < b
+by {
+    apply(Nat::lt_of_succ_le)
+    apply(le_of_add_le_add_right, Nat::succ(a), b, c)
+    rw(Nat::succ_add(a, c))
+    exact(Nat::succ_le_of_lt(h))
+}
+
+pub proof fn add_lt_add_left(a: Nat, b: Nat, c: Nat)
+    requires h: a < b
+    ensures c + a < c + b
+by {
+    rw(Nat::add_comm(c, a), Nat::add_comm(c, b))
+    exact(add_lt_add_right(a, b, c, h))
+}
+
+pub proof fn add_le_add_left(a: Nat, b: Nat, c: Nat)
+    requires h: a <= b
+    ensures c + a <= c + b
+by {
+    rw(Nat::add_comm(c, a), Nat::add_comm(c, b))
+    exact(add_le_add_right(a, b, c, h))
+}
+
+pub proof fn le_of_add_le_add_left(a: Nat, b: Nat, c: Nat)
+    requires h: c + a <= c + b
+    ensures a <= b
+by {
+    apply(le_of_add_le_add_right, a, b, c)
+    rw(Nat::add_comm(a, c), Nat::add_comm(b, c))
+    exact(h)
+}
+
+pub proof fn lt_of_add_lt_add_left(a: Nat, b: Nat, c: Nat)
+    requires h: c + a < c + b
+    ensures a < b
+by {
+    apply(lt_of_add_lt_add_right, a, b, c)
+    rw(Nat::add_comm(a, c), Nat::add_comm(b, c))
+    exact(h)
+}
+
+pub proof fn add_le_add(a: Nat, b: Nat, c: Nat, d: Nat)
+    requires ab: a <= b
+    requires cd: c <= d
+    ensures a + c <= b + d
+by {
+    exact(Nat::le_trans(add_le_add_right(a, b, c, ab), add_le_add_left(c, d, b, cd)))
+}
+
+pub proof fn add_lt_add_of_lt_of_le(a: Nat, b: Nat, c: Nat, d: Nat)
+    requires ab: a < b
+    requires cd: c <= d
+    ensures a + c < b + d
+by {
+    exact(Nat::lt_of_lt_of_le(add_lt_add_right(a, b, c, ab), add_le_add_left(c, d, b, cd)))
+}
+
+pub proof fn add_lt_add_of_le_of_lt(a: Nat, b: Nat, c: Nat, d: Nat)
+    requires ab: a <= b
+    requires cd: c < d
+    ensures a + c < b + d
+by {
+    exact(Nat::lt_of_le_of_lt(add_le_add_right(a, b, c, ab), add_lt_add_left(c, d, b, cd)))
+}
+
+pub proof fn weighted_sum_le(a: Nat, b: Nat, c: Nat, d: Nat, m: Nat, n: Nat)
+    requires ab: a <= b
+    requires cd: c <= d
+    ensures m * a + n * c <= m * b + n * d
+by {
+    exact(add_le_add(m * a, m * b, n * c, n * d,
+        Nat::mul_le_mul(Nat::le_refl(m), ab), Nat::mul_le_mul(Nat::le_refl(n), cd)))
+}
+
+# The strict inequality must have positive weight. The other weight can be zero.
+pub proof fn weighted_sum_lt(a: Nat, b: Nat, c: Nat, d: Nat, m: Nat, n: Nat)
+    requires ab: a < b
+    requires cd: c <= d
+    requires pos: 0 < m
+    ensures m * a + n * c < m * b + n * d
+by {
+    exact(add_lt_add_of_lt_of_le(m * a, m * b, n * c, n * d,
+        Nat::mul_lt_mul_of_pos_left(ab, pos), Nat::mul_le_mul(Nat::le_refl(n), cd)))
+}
+
+# Use the strict left distributivity proof for both directions.
+pub proof fn add_mul(x: Nat, y: Nat, z: Nat)
+    ensures (x + y) * z == x * z + y * z
+by {
+    rw(Nat::mul_comm(x + y, z), Nat::mul_add(z, x, y),
+        Nat::mul_comm(z, x), Nat::mul_comm(z, y))
+}
+
+proof fn two_succ() ensures 2 == Nat::succ(Nat::succ(0)) by { simp_only() }
+
+pub proof fn pow_two(x: Nat) ensures Nat::pow(x, 2) == x * x
+by {
+    rw(two_succ(), Nat::pow_succ(x, Nat::succ(0)), Nat::pow_succ(x, 0),
+        Nat::pow_zero(x), Nat::one_mul(x))
+}
+
+pub proof fn add_sq(x: Nat, y: Nat)
+    ensures Nat::pow(x + y, 2) == Nat::pow(x, 2) + 2 * (x * y) + Nat::pow(y, 2)
+by {
+    rw(pow_two(x + y), pow_two(x), pow_two(y))
+    rw(Nat::mul_add(x + y, x, y), add_mul(x, y, x), add_mul(x, y, y),
+        Nat::mul_comm(y, x), Nat::two_mul(x * y))
+    rw(Nat::add_assoc(x * x, x * y, x * y).symm(),
+        Nat::add_assoc(x * x + x * y, x * y, y * y))
+}
+
+# Translate an index in a slice to an index in its parent.
+pub proof fn window_index(start: Nat, len: Nat, i: Nat, n: Nat)
+    requires inside: i < len
+    requires fits: start + len <= n
+    ensures start + i < n
+by {
+    exact(Nat::lt_of_lt_of_le(add_lt_add_left(i, len, start, inside), fits))
+}
+
+# A checked offset leaves a natural length, even at the end.
+pub proof fn exists_remaining(start: Nat, n: Nat)
+    ensures start <= n -> exists |rest: Nat| n == start + rest
+by {
+    induction(n) {
+        zero => {
+            intro(bound)
+            apply(Exists::intro, 0)
+            rw(Nat::add_zero(start))
+            exact(Eq::symm(Nat::eq_zero_of_le_zero(bound)))
+        },
+        succ(k, ih) => {
+            intro(bound)
+            apply(Or::elim, Nat::lt_or_eq_of_le(bound))
+            intro(less)
+            apply(Exists::elim, ih(Nat::le_of_lt_succ(less)))
+            intro(rest)
+            intro(split)
+            apply(Exists::intro, Nat::succ(rest))
+            rw(Nat::add_succ(start, rest), split)
+            intro(same)
+            apply(Exists::intro, 0)
+            rw(Nat::add_zero(start))
+            exact(Eq::symm(same))
+        },
+    }
+}
+
+pub proof fn remaining_le(start: Nat, rest: Nat, n: Nat)
+    requires split: n == start + rest
+    ensures rest <= n
+by {
+    rw(split, Nat::add_comm(start, rest))
+    exact(Nat::le_add_right(rest, start))
+}
+
+pub proof fn remaining_lt(start: Nat, rest: Nat, n: Nat)
+    requires split: n == start + rest
+    requires moved: 0 < start
+    ensures rest < n
+by {
+    rw(split, Nat::add_comm(start, rest))
+    exact(Nat::lt_add_of_pos_right(moved))
+}
+
+pub proof fn lt_remaining_iff(start: Nat, rest: Nat, i: Nat, n: Nat)
+    requires split: n == start + rest
+    ensures i < rest <-> start + i < n
+by {
+    rw(split)
+    apply(Iff::intro)
+    intro(local)
+    exact(add_lt_add_left(i, rest, start, local))
+    intro(global)
+    exact(lt_of_add_lt_add_left(i, rest, start, global))
+}
+
+pub proof fn window_index_of_remaining(start: Nat, rest: Nat, len: Nat, i: Nat, n: Nat)
+    requires split: n == start + rest
+    requires fits: len <= rest
+    requires inside: i < len
+    ensures start + i < n
+by {
+    apply(window_index, start, len, i, n, inside)
+    rw(split)
+    exact(add_le_add_left(len, rest, start, fits))
+}
+
+pub proof fn block_index(q: Nat, r: Nat, width: Nat, n: Nat)
+    requires lane: r < width
+    requires fits: width * Nat::succ(q) <= n
+    ensures width * q + r < n
+by {
+    apply(window_index, width * q, width, r, n, lane)
+    rw(Nat::mul_succ(width, q).symm())
+    exact(fits)
+}
+
+# Each successor advances the remainder or starts the next block.
+pub proof fn exists_div_mod(n: Nat, d: Nat)
+    requires pos: 0 < d
+    ensures exists |q: Nat, r: Nat| n == d * q + r && r < d
+by {
+    induction(n) {
+        zero => {
+            apply(Exists::intro, 0)
+            apply(Exists::intro, 0)
+            apply(And::intro)
+            rw(Nat::mul_zero(d), Nat::add_zero(0))
+            exact(pos)
+        },
+        succ(k, ih) => {
+            apply(Exists::elim, ih)
+            intro(q)
+            intro(rest)
+            apply(Exists::elim, rest)
+            intro(r)
+            intro(pair)
+            prev: k == d * q + r := And::left(pair)
+            step: Nat::succ(r) <= d := Nat::succ_le_of_lt(And::right(pair))
+            apply(Or::elim, Nat::lt_or_eq_of_le(step))
+            intro(smaller)
+            apply(Exists::intro, q)
+            apply(Exists::intro, Nat::succ(r))
+            apply(And::intro)
+            rw(prev, Nat::add_succ(d * q, r))
+            exact(smaller)
+            intro(full)
+            apply(Exists::intro, Nat::succ(q))
+            apply(Exists::intro, 0)
+            apply(And::intro)
+            rw(prev, Nat::add_zero(d * Nat::succ(q)), Nat::mul_succ(d, q),
+                Nat::add_succ(d * q, r).symm(), full)
+            exact(pos)
+        },
+    }
+}
+
+# A valid split bounds the quotient and the end of the last full block.
+pub proof fn div_mod_bounds(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires pos: 0 < d
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures q <= n && (d * q <= n && n < d * Nat::succ(q))
+by {
+    rw(split)
+    apply(And::intro)
+    exact(Nat::le_trans(Nat::le_mul_of_pos_left(q, pos), Nat::le_add_right(d * q, r)))
+    apply(And::intro, Nat::le_add_right(d * q, r))
+    rw(Nat::mul_succ(d, q))
+    exact(add_lt_add_left(r, d, d * q, inside))
+}
+
+proof fn zero_le(n: Nat) ensures 0 <= n
+by {
+    induction(n) {
+        zero => { exact(Nat::le_refl(0)) },
+        succ(k, ih) => { exact(Nat::le_succ_of_le(ih)) },
+    }
+}
+
+# A split by at least two strictly decreases a positive length.
+pub proof fn quotient_lt_self(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires nonempty: 0 < n
+    requires shrinks: 1 < d
+    requires split: n == d * q + r
+    ensures q < n
+by {
+    apply(Or::elim, Nat::lt_or_eq_of_le(zero_le(q)))
+    intro(pos)
+    bigger: q * 1 < q * d := Nat::mul_lt_mul_of_pos_left(shrinks, pos)
+    rw(Nat::mul_one(q).symm(), split, Nat::mul_comm(d, q))
+    exact(Nat::lt_of_lt_of_le(bigger, Nat::le_add_right(q * d, r)))
+    intro(empty)
+    rw(Eq::symm(empty))
+    exact(nonempty)
+}
+
+pub proof fn le_total(a: Nat, b: Nat)
+    ensures a <= b || b <= a
+by {
+    induction(a) {
+        zero => {
+            apply(Or::inl)
+            exact(zero_le(b))
+        },
+        succ(k, ih) => {
+            apply(Or::elim, ih)
+            intro(bound)
+            apply(Or::elim, Nat::lt_or_eq_of_le(bound))
+            intro(less)
+            exact(Or::inl(Nat::succ_le_of_lt(less)))
+            intro(same)
+            rw(same)
+            exact(Or::inr(Nat::le_succ_of_le(Nat::le_refl(b))))
+            intro(rev)
+            exact(Or::inr(Nat::le_succ_of_le(rev)))
+        },
+    }
+}
+
+pub proof fn lt_irrefl(n: Nat)
+    requires smaller: n < n
+    ensures False
+by {
+    # Cancelling n from n + 0 < n + 0 would give 0 < 0.
+    shifted: n + 0 < n + 0 := add_lt_add_right(n, n, 0, smaller)
+    exact(Nat::not_lt_zero(0, lt_of_add_lt_add_left(0, 0, n, shifted)))
+}
+
+# A position in block q cannot also belong to a later block p.
+proof fn quotient_eq_of_le(d: Nat, q: Nat, r: Nat, p: Nat, s: Nat)
+    requires inside: r < d
+    requires same: d * q + r == d * p + s
+    requires ordered: q <= p
+    ensures q == p
+by {
+    apply(Or::elim, Nat::lt_or_eq_of_le(ordered))
+    intro(less)
+    fits: d * Nat::succ(q) <= d * p := Nat::mul_le_mul(Nat::le_refl(d), Nat::succ_le_of_lt(less))
+    before: d * q + r < d * p := block_index(q, r, d, d * p, inside, fits)
+    apart: d * q + r < d * p + s := lt_add_right_of_lt(d * q + r, d * p, s, before)
+    apply(False::elim)
+    apply(lt_irrefl, d * q + r)
+    apply(Nat::lt_of_lt_of_le, apart)
+    rw(same)
+    exact(Nat::le_refl(d * p + s))
+    intro(equal)
+    exact(equal)
+}
+
+pub proof fn div_mod_unique(d: Nat, q: Nat, r: Nat, p: Nat, s: Nat)
+    requires left: r < d
+    requires right: s < d
+    requires same: d * q + r == d * p + s
+    ensures q == p && r == s
+by {
+    apply(Or::elim, le_total(q, p))
+    intro(forward)
+    eq: q == p := quotient_eq_of_le(d, q, r, p, s, left, same, forward)
+    apply(And::intro, eq)
+    apply(add_left_cancel, r, s, d * q)
+    rw(same, eq)
+    intro(backward)
+    rev: p == q := quotient_eq_of_le(d, p, s, q, r, right, Eq::symm(same), backward)
+    apply(And::intro, Eq::symm(rev))
+    apply(add_left_cancel, r, s, d * q)
+    rw(same, rev)
+}
+
+# A checked conversion preserves a value exactly below the exclusive limit.
+pub proof fn div_mod_of_lt(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires below: n < d
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures q == 0 && r == n
+by {
+    apply(div_mod_unique, d, q, r, 0, n, inside, below)
+    rw(Nat::mul_zero(d), Nat::zero_add(n))
+    exact(Eq::symm(split))
+}
+
+pub proof fn remainder_eq_iff_lt(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures r == n <-> n < d
+by {
+    apply(Iff::intro)
+    intro(same)
+    rw(same.symm())
+    exact(inside)
+    intro(below)
+    exact(And::right(div_mod_of_lt(n, d, q, r, below, inside, split)))
+}
+
+proof fn sum_excess_lt(a: Nat, b: Nat, d: Nat, rest: Nat)
+    requires left: a < d
+    requires right: b < d
+    requires sum: a + b == d + rest
+    ensures rest < d
+by {
+    apply(lt_of_add_lt_add_left, rest, d, d)
+    rw(sum.symm())
+    weak: b <= d := Nat::le_trans(Nat::le_succ_of_le(Nat::le_refl(b)), Nat::succ_le_of_lt(right))
+    exact(add_lt_add_of_lt_of_le(a, d, b, d, left, weak))
+}
+
+proof fn one_block(d: Nat, q: Nat, r: Nat, rest: Nat)
+    requires inside: r < d
+    requires small: rest < d
+    requires same: d * q + r == d + rest
+    ensures q == 1 && r == rest
+by {
+    apply(div_mod_unique, d, q, r, 1, rest, inside, small)
+    rw(Nat::mul_one(d))
+    exact(same)
+}
+
+# Two in-range addends can cross the limit only once.
+pub proof fn add_mod_of_carry(a: Nat, b: Nat, d: Nat, q: Nat, r: Nat)
+    requires left: a < d
+    requires right: b < d
+    requires carry: d <= a + b
+    requires inside: r < d
+    requires split: a + b == d * q + r
+    ensures q == 1 && a + b == d + r
+by {
+    apply(Exists::elim, exists_remaining(d, a + b, carry))
+    intro(rest)
+    intro(sum)
+    small: rest < d := sum_excess_lt(a, b, d, rest, left, right, sum)
+    pair: q == 1 && r == rest := one_block(d, q, r, rest, inside, small, Eq::trans(Eq::symm(split), sum))
+    apply(And::intro, And::left(pair))
+    rw(And::right(pair))
+    exact(sum)
+}
+
+# Dropping high bits in two stages gives a valid split at the smaller width.
+pub proof fn narrow_twice(n: Nat, d: Nat, width: Nat, factor: Nat, hi: Nat,
+                          mid: Nat, q: Nat, lo: Nat)
+    requires multiple: width == d * factor
+    requires first: n == width * hi + mid
+    requires second: mid == d * q + lo
+    requires inside: lo < d
+    ensures n == d * (factor * hi + q) + lo && lo < d
+by {
+    apply(And::intro)
+    rw(first, multiple, second, mul_assoc(d, factor, hi), Nat::mul_add(d, factor * hi, q),
+        Nat::add_assoc(d * (factor * hi), d * q, lo))
+    exact(inside)
+}
+
+# a + d*p == b + d*q witnesses equal residues without subtraction.
+proof fn group_offsets(d: Nat, a: Nat, b: Nat, p: Nat, q: Nat)
+    ensures a + b + d * (p + q) == (a + d * p) + (b + d * q)
+by {
+    rw(Nat::mul_add(d, p, q), Nat::add_assoc(a, b, d * p + d * q),
+        Nat::add_assoc(b, d * p, d * q).symm(), Nat::add_comm(b, d * p),
+        Nat::add_assoc(d * p, b, d * q), Nat::add_assoc(a, d * p, b + d * q))
+}
+
+pub proof fn mod_eq_add(d: Nat, a: Nat, b: Nat, x: Nat, y: Nat,
+        p: Nat, q: Nat, r: Nat, s: Nat)
+    requires left: a + d * p == b + d * q
+    requires right: x + d * r == y + d * s
+    ensures a + x + d * (p + r) == b + y + d * (q + s)
+by {
+    rw(group_offsets(d, a, x, p, r), group_offsets(d, b, y, q, s), left, right)
+}
+
+proof fn scale_offset(d: Nat, a: Nat, x: Nat, p: Nat)
+    ensures a * x + d * (p * x) == (a + d * p) * x
+by {
+    rw(mul_assoc(d, p, x).symm(), add_mul(a, d * p, x))
+}
+
+pub proof fn mod_eq_mul(d: Nat, a: Nat, b: Nat, x: Nat, y: Nat,
+        p: Nat, q: Nat, r: Nat, s: Nat)
+    requires left: a + d * p == b + d * q
+    requires right: x + d * r == y + d * s
+    ensures a * x + d * (p * x + r * b) == b * y + d * (s * b + q * x)
+by {
+    rw(Nat::mul_add(d, p * x, r * b), Nat::mul_add(d, s * b, q * x),
+        Nat::add_assoc(a * x, d * (p * x), d * (r * b)).symm(),
+        Nat::add_assoc(b * y, d * (s * b), d * (q * x)).symm())
+    rw(scale_offset(d, a, x, p), left, scale_offset(d, b, x, q).symm())
+    rw(Nat::mul_comm(b, y), scale_offset(d, y, b, s), right.symm(),
+        scale_offset(d, x, b, r).symm(), Nat::mul_comm(x, b))
+    rw(Nat::add_assoc(b * x, d * (q * x), d * (r * b)),
+        Nat::add_assoc(b * x, d * (r * b), d * (q * x)), Nat::add_comm(d * (q * x), d * (r * b)))
+}

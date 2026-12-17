@@ -1,0 +1,247 @@
+use super::{Column, Table, Step, KeyOp, Operation, Profile}
+use std::table::Named
+use super::expr::{Expr, Node, Selector}
+use polars::plan::selection as selectors
+use polars::plan::expressions as ops
+use polars::plan::records as records
+use polars::plan::numbers as numbers
+use polars::plan::combine as combine
+use polars::plan::reshape as reshape
+use polars::plan as native
+
+pub fn create(columns: Named<Column>) -> Result<Table, String> {
+    frame := polars::empty()
+    for (pair in columns$items) {
+        match pair.1 {
+            Column::Int(v) => polars::push_int(mut frame, pair.0, v)?,
+            Column::Float(v) => polars::push_float(mut frame, pair.0, v)?,
+            Column::Text(v) => polars::push_text(mut frame, pair.0, v)?,
+            Column::Bool(v) => polars::push_bool(mut frame, pair.0, v)?
+        }
+    }
+    Ok(Table(data = move(frame)))
+}
+
+pub fn snapshot(ref x: Table) -> Table { Table(data = polars::snapshot(x$data)) }
+pub fn source(ref x: Table) -> native::Source { native::snapshot(x$data) }
+pub fn share(ref s: native::Source) -> native::Source { native::share(s) }
+pub fn sources(ref a: native::Source, ref b: native::Source) -> native::Source { combine::sources(a, b) }
+pub fn height(ref x: Table) -> i64 { polars::height(x$data) }
+pub fn width(ref x: Table) -> i64 { polars::width(x$data) }
+pub fn names(ref x: Table) -> Vec<String> { polars::names(x$data) }
+pub fn glimpse(ref x: Table, n: i64, sample: bool) -> Result<String, String> {
+    polars::glimpse(x$data, n, sample)
+}
+pub fn column(ref x: Table, name: String) -> Result<Column, String> {
+    ty := polars::kind(x$data, name)?
+    if (ty == "i64") { return Ok(Column::Int(polars::integers(x$data, name)?)) }
+    if (ty == "f64") { return Ok(Column::Float(polars::floats(x$data, name)?)) }
+    if (ty == "bool") { return Ok(Column::Bool(polars::booleans(x$data, name)?)) }
+    Ok(Column::Text(polars::strings(x$data, name)?))
+}
+
+fn resolve(mut plan: native::Plan, ref items: Vec<Selector>) -> Result<Null, String> {
+    for (item in items) {
+        match item {
+            Selector::Names(v) => selectors::names(mut plan, v)?,
+            Selector::Positions(v) => selectors::positions(mut plan, v)?,
+            Selector::Match(kind, value) => selectors::matching(mut plan, kind, value)?,
+            Selector::Combine(op) => selectors::combine(mut plan, op)?,
+            Selector::Invalid => return Err("expected a column or selector")
+        }
+    }
+    Ok(NULL)
+}
+
+fn emit(mut plan: native::Plan, ref e: Expr, current: String, columns: bool, sort: bool) -> Result<bool, String> {
+    descending := false
+    for (node in e$nodes) {
+        if (descending) { return Err("desc must wrap the sort key in arrange") }
+        match node {
+            Node::Column(name) => native::column(mut plan, name),
+            Node::Selection(items) => {
+                wrapped := false
+                if (sort && length(e$nodes) == 2) {
+                    wrapped = match e$nodes[1] { Node::Desc => true, _ => false }
+                }
+                if (!columns || (length(e$nodes) != 1 && !wrapped)) {
+                    return Err("a column selection cannot be used as a scalar expression")
+                }
+                resolve(mut plan, items)?
+                selectors::expand(mut plan)?
+            },
+            Node::Each => {
+                if (current == "") { return Err("each() requires an across operation") }
+                native::column(mut plan, current)
+            },
+            Node::Values(values) => match values {
+                Column::Int(v) => ops::integers(mut plan, v),
+                Column::Float(v) => ops::floats(mut plan, v),
+                Column::Text(v) => ops::strings(mut plan, v),
+                Column::Bool(v) => ops::booleans(mut plan, v)
+            },
+            Node::Unary(op) => ops::unary(mut plan, op)?,
+            Node::Cast(dtype, strict) => ops::convert(mut plan, dtype, strict)?,
+            Node::Alias(name) => ops::alias(mut plan, name)?,
+            Node::Choose(missing) => ops::choose(mut plan, missing)?,
+            Node::Replace(strict) => ops::replace(mut plan, strict)?,
+            Node::Horizontal(items, op, remove) => {
+                resolve(mut plan, items)?
+                selectors::horizontal(mut plan, op, remove)?
+            },
+            Node::Window(items, ordered) => {
+                resolve(mut plan, items)?
+                selectors::window(mut plan, ordered)?
+            },
+            Node::Shift(n, ahead) => ops::shift(mut plan, n, ahead)?,
+            Node::Round(digits, truncate) => numbers::round(mut plan, digits, truncate)?,
+            Node::ClipInt(lo, hi) => numbers::clip_int(mut plan, lo, hi)?,
+            Node::ClipFloat(lo, hi) => numbers::clip_float(mut plan, lo, hi)?,
+            Node::Quantile(prob, remove) => numbers::quantile(mut plan, prob, remove)?,
+            Node::Pair(op, remove) => numbers::pair(mut plan, op, remove)?,
+            Node::Error(message) => return Err(message),
+            Node::Integer(i) => native::integer(mut plan, i),
+            Node::Float(f) => native::float(mut plan, f),
+            Node::Text(s) => native::text(mut plan, s),
+            Node::Boolean(b) => native::boolean(mut plan, b),
+            Node::Count => native::count(mut plan),
+            Node::AsFloat => native::as_float(mut plan)?,
+            Node::IsNa => native::is_na(mut plan)?,
+            Node::Valid => native::valid(mut plan)?,
+            Node::Desc => {
+                if (!sort) { return Err("desc must wrap the sort key in arrange") }
+                descending = true
+            },
+            Node::Binary(op) => native::binary(mut plan, op)?,
+            Node::Summary(op, remove) => native::summary(mut plan, op, remove)?
+        }
+    }
+    Ok(descending)
+}
+
+fn finish_keys(mut plan: native::Plan, op: KeyOp) -> Result<Null, String> {
+    match op {
+        KeyOp::Filter => native::filter(mut plan),
+        KeyOp::DropNa(all) => native::drop_na(mut plan, all),
+        KeyOp::DropCols => selectors::project(mut plan, false),
+        KeyOp::Relocate => selectors::project(mut plan, true),
+        KeyOp::Select => native::select(mut plan),
+        KeyOp::Distinct(keep) => native::distinct(mut plan, keep),
+        KeyOp::Longer(names_to, values_to) => reshape::longer(mut plan, names_to, values_to),
+        KeyOp::Wider(levels, agg, counts) => reshape::wider(mut plan, levels, agg, counts),
+        KeyOp::Group(sorted) => native::group(mut plan, sorted),
+        KeyOp::Arrange => native::arrange(mut plan)
+    }
+}
+
+# Expand each selected column against the input schema, then submit all
+# expressions together so outputs cannot see siblings from the same step.
+fn apply(mut plan: native::Plan, ref steps: Vec<Step>) -> Result<Null, String> {
+    for (step in steps) {
+        op := step$op
+        keys := match op {
+            Operation::Across(items, aggregate) => {
+                resolve(mut plan, items)?
+                selectors::expand(mut plan)?
+                native::selected(mut plan, false)?
+                selectors::keys(mut plan)?
+            },
+            _ => c("")
+        }
+        columns := match op {
+            Operation::Keys(kind) => match kind { KeyOp::Filter => false, _ => true },
+            _ => false
+        }
+        sort := match op {
+            Operation::Keys(kind) => match kind { KeyOp::Arrange => true, _ => false },
+            _ => false
+        }
+        for (key in keys) {
+            for (arg in step$args) {
+                descending := emit(mut plan, arg.1, key, columns, sort)?
+                match op {
+                    Operation::Keys(kind) => native::selected(mut plan, descending)?,
+                    Operation::Write(add) => native::write(mut plan, arg.0, add)?,
+                    Operation::Extreme(n, high, ties) => records::extreme(mut plan, n, high, ties)?,
+                    Operation::Across(items, aggregate) => native::output(mut plan, paste0(key, "_", arg.0))?,
+                    _ => native::output(mut plan, arg.0)?
+                }
+            }
+        }
+        match op {
+            Operation::Branch => combine::branch(mut plan)?,
+            Operation::Bind(mode) => combine::bind(mut plan, mode)?,
+            Operation::Complete => combine::complete(mut plan)?,
+            Operation::Join(how, left, right, suffix, nulls, validate) => {
+                combine::join(mut plan, how, left, right, suffix, nulls, validate)?
+            },
+            Operation::Invalid(reason) => return Err(reason),
+            Operation::Row(i) => native::row(mut plan, i)?,
+            Operation::Rows(n, tail) => native::rows(mut plan, n, tail)?,
+            Operation::Slice(start, end) => records::slice(mut plan, start, end)?,
+            Operation::Take(indices) => records::take(mut plan, indices)?,
+            Operation::Reverse => records::reverse(mut plan),
+            Operation::Number(name) => records::number(mut plan, name)?,
+            Operation::Edge(n, tail) => records::edge(mut plan, n, tail)?,
+            Operation::Extreme(n, high, ties) => {},
+            Operation::SampleN(n, seed, replace) => records::sample_n(mut plan, n, seed, replace)?,
+            Operation::SampleFrac(f, seed, replace) => records::sample_frac(mut plan, f, seed, replace)?,
+            Operation::Ungroup => native::ungroup(mut plan),
+            Operation::Across(items, aggregate) => {
+                if (aggregate) { native::summarise(mut plan)? } else { native::mutate(mut plan)? }
+            },
+            Operation::Keys(kind) => finish_keys(mut plan, kind)?,
+            Operation::Rename => native::rename(mut plan)?,
+            Operation::Drop(drop) => native::drop_groups(mut plan, drop),
+            Operation::Aggregate => native::summarise(mut plan)?,
+            Operation::Mutate => native::mutate(mut plan)?,
+            Operation::Write(add) => {}
+        }
+    }
+    Ok(NULL)
+}
+
+pub fn schema(ref x: Table) -> Result<Vec<(String, String)>, String> {
+    fields := c::<(String, String)>()
+    for (name in names(x)) { fields.push((name, polars::kind(x$data, name)?)) }
+    Ok(fields)
+}
+
+pub fn build_plan(ref source: native::Source, ref steps: Vec<Step>) -> Result<native::Prepared, String> {
+    plan := native::begin(source)?
+    apply(mut plan, steps)?
+    Ok(native::prepare(plan))
+}
+
+pub fn query_schema(ref source: native::Source, ref steps: Vec<Step>) -> Result<Vec<(String, String)>, String> {
+    plan := build_plan(source, steps)?
+    keys := native::schema_names(mut plan)?
+    types := native::schema_types(mut plan)?
+    fields := c::<(String, String)>()
+    for (i in 0..length(keys)) { fields.push((keys[i], types[i])) }
+    Ok(fields)
+}
+
+pub fn explain(ref source: native::Source, ref steps: Vec<Step>, optimized: bool) -> Result<String, String> {
+    plan := build_plan(source, steps)?
+    native::explain(plan, optimized)
+}
+
+pub fn profile(ref source: native::Source, ref steps: Vec<Step>) -> Result<Profile, String> {
+    plan := build_plan(source, steps)?
+    p := native::profile(plan)?
+    Ok(Profile(result = Table(data = native::profile_result(p)),
+               timings = Table(data = native::profile_timings(p))))
+}
+
+pub fn describe(ref source: native::Source, ref steps: Vec<Step>) -> Result<Table, String> {
+    plan := build_plan(source, steps)?
+    frame := native::describe(plan)?
+    Ok(Table(data = move(frame)))
+}
+
+pub fn execute(ref source: native::Source, ref steps: Vec<Step>) -> Result<Table, String> {
+    plan := build_plan(source, steps)?
+    frame := native::finish(plan)?
+    Ok(Table(data = move(frame)))
+}

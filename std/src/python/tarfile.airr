@@ -1,0 +1,41 @@
+use crate::python::io
+use crate::python::io::BinaryStream
+
+pub struct TarArchive { state: TarState }
+
+pub fn is_tarfile(path: String) -> bool {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::archives::Tar::open(path, "r").is_ok() }
+}
+
+fn start(path: String, mode: String) -> Result<TarState, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::archives::Tar::open(path, mode) }
+}
+
+fn names(ref state: TarState) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.names() }
+}
+
+fn member(ref state: TarState, name: String) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.read(name) }
+}
+
+fn finish(ref state: TarState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { { state.close(); Ok(()) } }
+}
+
+/// Opens TAR and TAR.GZ for reading only.
+pub fn open(path: String, mode: String = "r") -> Result<TarArchive, String> {
+    Ok(TarArchive(state = start(path, mode)?))
+}
+
+impl TarArchive {
+    pub fn getnames(ref self) -> Result<Vec<String>, String> { names(self$state) }
+    /// Copies one member into an independent memory stream.
+    pub fn extractfile(ref self, name: String) -> Result<BinaryStream, String> { Ok(io::BytesIO(member(self$state, name)?)) }
+    pub fn close(ref self) -> Result<Null, String> { finish(self$state) }
+}

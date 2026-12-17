@@ -1,0 +1,6 @@
+target/
+node_modules/
+vscode-airr/dist/
+*.vsix
+*.airr.rs
+**/src/**/airr/*.rs

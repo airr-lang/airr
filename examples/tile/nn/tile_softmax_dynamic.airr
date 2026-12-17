@@ -1,0 +1,16 @@
+use std::gpu::tile
+
+# Each row has at most 512 columns. Combine adjacent entries using the actual row length.
+#[tile]
+fn normalize(ref x, mut out) {
+    a := tile.load(x, like = out)
+    logits := a + tile.coord(a, axis = 1)
+    peak := tile.max(logits, axis = 1, keepdims = true)
+    e := tile.exp(logits - peak)
+    tile.store(mut out, e / tile.sum(e, axis = 1, keepdims = true))
+}
+
+for (cols in c(1,3,257,511,512,0,3)) {
+    x := ones([2,cols], dtype = f32)
+    print(launch(normalize, x, tile_shape = [2,512], device = "cuda:0"))
+}

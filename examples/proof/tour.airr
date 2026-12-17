@@ -1,0 +1,106 @@
+# Read beside tour.lean. Run from the repository root.
+# airr check --offline examples/proof/tour.airr
+use std::proof::rfl
+use std::proof::find_assumption
+# 1. A named premise can prove the goal directly.
+proof fn keep(P: Prop)
+    requires h: P
+    ensures P
+by {
+    exact(h)
+}
+
+# 2. Reflexivity also works after computation.
+proof fn equal_sum()
+    ensures 2 + 3 == 5
+by {
+    rfl()
+}
+
+# 3. Apply a theorem with the first premise already supplied.
+proof fn read_a(i: Nat, n: Nat, len_a: Nat)
+    requires active: i < n
+    requires ha: n <= len_a
+    ensures i < len_a
+by {
+    apply(Nat::lt_of_lt_of_le, active)
+    exact(ha)
+}
+
+# Inspect the remaining goal, then try removing exact(ha).
+# airr query goal examples/proof/tour.airr:27:5 --json
+
+# 4. Reuse the proof without repeating the steps.
+proof fn lookup(i: Nat, n: Nat, size: Nat)
+    requires inside: i < n
+    requires fits: n <= size
+    ensures i < size
+{
+    read_a(i, n, size, inside, fits)
+}
+
+# 5. Let a strategy close the first goal, then supply the second proof.
+proof fn mixed(i: Nat, n: Nat, size: Nat)
+    requires inside: i < n
+    requires fits: n <= size
+    ensures i < size
+by {
+    apply(read_a, i, n, size)
+    find_assumption()
+    exact(fits)
+}
+
+# Query line 49 for both goals and line 50 for the remaining one.
+
+# 6. Name an intermediate result. A failed search leaves the goal open.
+proof fn extend_bound(i: Nat, n: Nat, m: Nat, cap: Nat)
+    requires inside: i < n
+    requires fits: n <= m
+    ensures m <= cap -> i < cap
+by {
+    intro(last)
+    bound: i < m := Nat::lt_of_lt_of_le(inside, fits)
+    try(find_assumption())
+    apply(Nat::lt_of_lt_of_le, bound)
+    exact(last)
+}
+
+# 7. Rewrite using an equality before finishing with a local premise.
+proof fn move_bound(x: Nat, y: Nat, n: Nat)
+    requires same: x == y
+    requires small: y < n
+    ensures x < n
+by {
+    rw(same)
+    exact(small)
+}
+
+# 8. Reverse a rewrite and simplify addition by zero.
+proof fn align(x: Nat, y: Nat)
+    requires same: x == y
+    ensures y + 0 == x
+by {
+    simp(same.symm())
+}
+
+# 9. Split a natural number into zero and successor.
+proof fn right_zero(n: Nat)
+    ensures n + 0 == n
+by {
+    cases(n) {
+        zero => { simp_only() },
+        succ(k) => { simp_only() },
+    }
+}
+
+# 10. Only the successor branch receives the induction hypothesis.
+proof fn zero_add(n: Nat)
+    ensures 0 + n == n
+by {
+    induction(n) {
+        zero => { rfl() },
+        succ(k, ih) => { rw(Nat::add_succ, ih) },
+    }
+}
+
+# Query the successor step, then try replacing rw with simp_only(ih).

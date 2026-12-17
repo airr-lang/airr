@@ -1,0 +1,40 @@
+# Rust std::io
+# Rust source library/alloc/src/io/read.rs
+# https://doc.rust-lang.org/std/io/
+
+pub mod prelude
+pub use io_read_lines as readLines
+
+pub use Stdin
+pub use Stdout
+pub use Stderr
+pub use io_stdin as stdin
+pub use io_stdout as stdout
+pub use io_stderr as stderr
+
+pub trait Read {
+    fn read_chunk(self, count: i64) raises IoError -> Vec<u8> { io_read_chunk(self, count) }
+}
+
+pub trait BufRead {
+    fn read_line(self) raises IoError -> String { io_read_line(self) }
+}
+
+pub trait WriteBuffer {}
+impl WriteBuffer for ByteView {}
+impl WriteBuffer for Vec<u8> {}
+
+pub trait Write {
+    fn write<B: WriteBuffer>(self, bytes: B) raises IoError -> i64 { io_write(self, bytes) }
+    fn write_all<B: WriteBuffer>(self, bytes: B) raises IoError -> Null { io_write_all(self, bytes) }
+    fn write_text(self, text: String) raises IoError -> Null { io_write_all(self, text.as_bytes()) }
+    fn flush(self) raises IoError -> Null { io_flush(self) }
+}
+
+impl Read for Stdin {}
+impl BufRead for Stdin {}
+impl Write for Stdout {}
+impl Write for Stderr {}
+impl Read for File {}
+impl BufRead for File {}
+impl Write for File {}

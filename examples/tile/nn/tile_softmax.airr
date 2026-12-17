@@ -1,0 +1,14 @@
+use std::gpu::tile
+
+# Keep each row in one block. Exclude padding from the maximum and sum.
+#[tile]
+fn softmax(ref x, mut out) {
+    a := tile.load(x, like = out, padding = -Inf)
+    m := tile.max(a, axis = 1, keepdims = true)
+    e := tile.exp(a - m)
+    s := tile.sum(e, axis = 1, keepdims = true)
+    tile.store(mut out, e / s)
+}
+
+x := tensor([[1000,1000,1000], [-4,-3,-2], [-101,-100,-99]], dtype = f32)
+print(launch(softmax, x, tile_shape = [2,4], device = "cuda:0"))

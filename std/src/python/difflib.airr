@@ -1,0 +1,11 @@
+/// Compares two lists of lines. Returns unified diff lines with LF terminators.
+pub fn unified_diff(ref a: Vec<String>, ref b: Vec<String>, fromfile: String = "", tofile: String = "", n: i64 = 3) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::unified_diff(a, b, fromfile, tofile, n) }
+}
+
+/// Ranks similar strings by matching character ratio.
+pub fn get_close_matches(word: String, ref possibilities: Vec<String>, n: i64 = 3, cutoff: f64 = 0.6) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::get_close_matches(word, possibilities, n, cutoff) }
+}

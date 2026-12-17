@@ -1,0 +1,12 @@
+# BF16 spacing near 1 is 2^-7. The second term is exactly half that spacing.
+a := tensor([[1.0, 0.00390625]], dtype = BF16)
+b := ones([2, 1], dtype = BF16)
+early := matmul(a, b, accum_dtype = f32, out_dtype = BF16)
+wide := matmul(a, b, accum_dtype = f32, out_dtype = f32)
+print(tensor(early, dtype = f32) - 1)
+print(tensor(wide - 1, dtype = BF16))
+
+# Accumulate 1, 2^-11 and -1 in order. Keep the accumulator in FP32 until the end.
+x := tensor([[1.0, 0.00048828125, -1.0]], dtype = FP16)
+y := ones([3, 1], dtype = FP16)
+print(matmul(x, y, accum_dtype = f32))

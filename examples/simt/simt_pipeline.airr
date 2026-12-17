@@ -1,0 +1,37 @@
+use std::gpu
+
+# Weight three frames by 1, 2 and 1 while prefetching the next. Reverse each block to check handoffs between threads.
+fn filter_frames(ref x, ref y, ref z, mut out, n) {
+    t := gpu.thread_idx(0)
+    i := gpu.global_idx(0)
+    a := gpu.shared::<f32, 4>()
+    b := gpu.shared::<f32, 4>()
+    used := min(4, n - (i - t))
+
+    gpu.copy_async(mut a, x, n)
+    gpu.commit_group()
+    gpu.copy_async(mut b, y, n)
+    gpu.commit_group()
+    gpu.wait_group(1)
+    gpu.barrier()
+    left := if i < n { a[used - 1 - t] } else { 0.0 }
+
+    gpu.barrier()
+    gpu.copy_async(mut a, z, n)
+    gpu.commit_group()
+    gpu.wait_group(1)
+    gpu.barrier()
+    middle := if i < n { b[used - 1 - t] } else { 0.0 }
+
+    gpu.wait_group(0)
+    gpu.barrier()
+    if i < n { out[i] = left + middle * 2.0 + a[used - 1 - t] }
+    ()
+}
+
+x := tensor([1, 2, 3, 4, 5], dtype = f32)
+y := tensor([2, 4, 6, 8, 10], dtype = f32)
+z := tensor([1, 4, 9, 16, 25], dtype = f32)
+out := zeros([5], dtype = f32)
+gpu.launch(filter_frames, x, y, z, mut out, 5, grid_dim = 2, block_dim = 4)
+print(out)

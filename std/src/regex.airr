@@ -1,0 +1,36 @@
+# Use Rust regex byte offsets and replacement syntax for UTF-8.
+pub use Regex
+pub fn compile(pattern: String) raises RegexError -> Regex { regex_compile(pattern) }
+
+pub struct MatchSpan { pub start_byte: i64, pub end_byte: i64 }
+pub struct Matches { pattern: Regex, text: String, start: i64, previous_end: i64 }
+
+pub trait RegexExt {
+    fn is_match(self, text: String) -> bool
+    fn find(self, text: String) -> Option<MatchSpan>
+    fn find_iter(self, text: String) -> Matches
+    fn replace(self, text: String, replacement: String) -> String
+    fn replace_all(self, text: String, replacement: String) -> String
+}
+
+impl RegexExt for Regex {
+    fn is_match(self, text: String) -> bool { regex_test(self, text) }
+    fn find(self, text: String) -> Option<MatchSpan> { self.find_iter(text).next() }
+    fn find_iter(self, text: String) -> Matches {
+        Matches(pattern = self, text = text, start = 0, previous_end = -1)
+    }
+    fn replace(self, text: String, replacement: String) -> String { regex_replace(self, text, replacement) }
+    fn replace_all(self, text: String, replacement: String) -> String { regex_replace_all(self, text, replacement) }
+}
+
+impl Iterator for Matches {
+    type Item = MatchSpan
+    fn next(mut self) -> Option<MatchSpan> {
+        bounds := regex_next(self$pattern, self$text, self$start, self$previous_end)
+        self$start = bounds.1
+        self$previous_end = bounds.1
+        if (bounds.0 < 0) { None } else {
+            Some(MatchSpan(start_byte = bounds.0, end_byte = bounds.1))
+        }
+    }
+}

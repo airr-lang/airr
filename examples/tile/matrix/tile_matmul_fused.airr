@@ -1,0 +1,14 @@
+use std::gpu::tile
+
+# Accumulate all K terms and bias in f32, apply SiLU, then convert to the output type.
+#[tile]
+fn linear_silu(ref x, ref y, ref bias, mut out) {
+    v := tile.matmul(x, y, bias, block = 2)
+    tile.store(mut out, v / (1 + tile.exp(-v)))
+}
+
+x := tensor([[1,0,1,1,-1], [1,-1,0,2,1]], dtype = FP16)
+y := tensor([[0,1,1], [1,0,3], [1,1,0], [1,-1,2], [1,1,0]], dtype = FP16)
+bias := tensor([[-3,1,-2], [-1,2,1]], dtype = f32)
+y1 := launch(linear_silu, x, y, bias, tile_shape = [2,2], out_shape = [2,3], device = "cuda:0")
+print(y1)

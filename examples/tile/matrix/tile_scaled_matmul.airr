@@ -1,0 +1,58 @@
+use std::gpu
+use std::gpu::tile
+
+# NVFP4 reference with one FP8 scale per 16 terms along K.
+# Round inside each tile, widen and accumulate individual products in f32.
+#[tile]
+fn factors(ref base, mut out) {
+    a := tile.load(base, like = out)
+    tile.store(mut out, tile.where(tile.coord(a, axis = 1) < 3, 0.5, 1))
+}
+
+#[tile]
+fn left(ref table, mut out) {
+    s := tile.block_scale(table, axis = 1)
+    i := tile.coord(s, axis = 0)
+    raw := tile.where(i == 2 * tile.floor(i / 2), 1, -1)
+    q := tile.widen(tile.round_e2m1fn(raw))
+    scale := tile.widen(tile.round_e4m3fn(s))
+    tile.store(mut out, q * scale * 0.125)
+}
+
+#[tile]
+fn right(ref table, mut out) {
+    s := tile.block_scale(table, axis = 0)
+    k := tile.coord(s, axis = 0)
+    j := tile.coord(s, axis = 1)
+    base := tile.where(j == 2 * tile.floor(j / 2), 1.5, 0.5)
+    raw := tile.where(k < 48, base, base + 0.5)
+    q := tile.widen(tile.round_e2m1fn(raw))
+    scale := tile.widen(tile.round_e4m3fn(s * 4))
+    tile.store(mut out, q * scale * 2)
+}
+
+#[tile]
+fn mul(ref a, ref b, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(a, b, bias, block = 16))
+}
+
+#[tile]
+fn expected(ref shape, mut out) {
+    a := tile.load(shape, like = out)
+    i := tile.coord(a, axis = 0)
+    j := tile.coord(a, axis = 1)
+    v := tile.where(j == 2 * tile.floor(j / 2), 68, 28)
+    tile.store(mut out, tile.where(i == 2 * tile.floor(i / 2), v, -v))
+}
+
+s := gpu.stream(device = "cuda:0")
+base := zeros([128,4], dtype = f32, device = "cuda:0")
+sa := launch(factors, base, tile_shape = [8,4], stream = s)
+sb := ones([4,128], dtype = f32, device = "cuda:0")
+z := zeros([128,128], dtype = f32, device = "cuda:0")
+a := launch(left, sa, tile_shape = [8,16], out_shape = [128,64], stream = s)
+b := launch(right, sb, tile_shape = [16,8], out_shape = [64,128], stream = s)
+y := launch(mul, a, b, z, tile_shape = [8,8], out_shape = [128,128], out_dtype = BF16, stream = s)
+reference := launch(expected, z, tile_shape = [8,8], stream = s)
+assert_eq(tensor(to_cpu(y), dtype = f32), to_cpu(reference))
+print(true)

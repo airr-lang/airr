@@ -1,0 +1,32 @@
+# Share one XLA graph across CPU and CUDA, or pass tpu to check TPU alone.
+fn forward(ref a: Tensor<f32>, ref b: Tensor<f32>, ref bias: Tensor<f32>) -> Tensor<f32> {
+    relu(a %*% b + bias)
+}
+
+g := trace(forward, tensor_spec(f32, 2, 2), tensor_spec(f32, 2, 3), tensor_spec(f32, 3))
+a := tensor([[1, 2], [-1, 0]], dtype = f32)
+a2 := ones([2, 2], dtype = f32)
+b := tensor([[1, 0, -1], [0, 2, 1]], dtype = f32)
+bias := tensor([-1, 1, 2], dtype = f32)
+first := forward(a, b, bias)
+second := forward(a2, b, bias)
+args := process_args()
+if len(args) == 1 {
+    cpu := jit(g, device = "cpu", backend = "xla")
+    gpu := jit(g, device = "cuda:0", backend = "xla")
+    assert_eq(cpu(a,b,bias), first)
+    assert_eq(gpu(a,b,bias), first)
+    assert_eq(cpu(a2,b,bias), second)
+    assert_eq(gpu(a2,b,bias), second)
+    println!("{}", explain(cpu))
+    println!("{}", explain(gpu))
+} else {
+    assert_eq(len(args), 2)
+    assert_eq(args[1], "tpu")
+    tpu := jit(g, device = "tpu:0", backend = "xla")
+    assert_eq(tpu(a,b,bias), first)
+    assert_eq(tpu(a2,b,bias), second)
+    println!("{}", explain(tpu))
+}
+print(first)
+print(second)

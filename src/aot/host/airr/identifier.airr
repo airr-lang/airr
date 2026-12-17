@@ -1,0 +1,13 @@
+pub fn valid_identifier(ref name: String) -> bool {
+    if (name == "_" || name == "Self" || name == "self" || name == "super" || name == "crate") {
+        false
+    } else {
+        # U+005F is the underscore in both positions.
+        underscore := 95
+        chars := name.chars()
+        match chars.next() {
+            Some(ch) => ch.is_alphabetic() || as_i64(ch) == underscore
+            None => false
+        } && chars.all(|ch| ch.is_alphanumeric() || as_i64(ch) == underscore)
+    }
+}

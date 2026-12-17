@@ -1,0 +1,65 @@
+# Rust std::num
+# Rust source library/core/src/num/nonzero.rs
+# https://doc.rust-lang.org/std/num/
+
+#[derive(Clone)]
+pub struct OverflowError { pub message: String }
+
+#[derive(Clone)]
+pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
+
+#[derive(Clone)]
+pub struct ParseIntError { kind: IntErrorKind }
+
+pub trait ParseIntErrorExt {
+    fn kind(self) -> IntErrorKind
+}
+
+impl ParseIntErrorExt for ParseIntError {
+    fn kind(self) -> IntErrorKind { self$kind }
+}
+
+pub use bitwAnd
+pub use bitwOr
+pub use bitwXor
+pub use bitwNot
+pub use bitwShiftL
+pub use bitwShiftR
+
+pub trait I64Arithmetic {
+    fn checked_add(self, rhs: i64) -> Option<i64>
+    fn checked_sub(self, rhs: i64) -> Option<i64>
+    fn checked_mul(self, rhs: i64) -> Option<i64>
+    fn saturating_add(self, rhs: i64) -> i64
+    fn wrapping_add(self, rhs: i64) -> i64
+    fn wrapping_sub(self, rhs: i64) -> i64
+    fn wrapping_mul(self, rhs: i64) -> i64
+}
+
+impl I64Arithmetic for i64 {
+    fn checked_add(self, rhs: i64) -> Option<i64> {
+        if (add_overflows_i64(self, rhs)) { None } else { Some(wrapping_add_i64(self, rhs)) }
+    }
+    fn checked_sub(self, rhs: i64) -> Option<i64> {
+        if (sub_overflows_i64(self, rhs)) { None } else { Some(wrapping_sub_i64(self, rhs)) }
+    }
+    fn checked_mul(self, rhs: i64) -> Option<i64> {
+        if (mul_overflows_i64(self, rhs)) { None } else { Some(wrapping_mul_i64(self, rhs)) }
+    }
+    fn saturating_add(self, rhs: i64) -> i64 { std::rust::primitive::i64::saturating_add(self, rhs) }
+    fn wrapping_add(self, rhs: i64) -> i64 { wrapping_add_i64(self, rhs) }
+    fn wrapping_sub(self, rhs: i64) -> i64 { wrapping_sub_i64(self, rhs) }
+    fn wrapping_mul(self, rhs: i64) -> i64 { wrapping_mul_i64(self, rhs) }
+}
+
+pub trait UsizeArithmetic {
+    fn wrapping_add(self, rhs: usize) -> usize
+    fn wrapping_sub(self, rhs: usize) -> usize
+    fn wrapping_mul(self, rhs: usize) -> usize
+}
+
+impl UsizeArithmetic for usize {
+    fn wrapping_add(self, rhs: usize) -> usize { wrapping_add_usize(self, rhs) }
+    fn wrapping_sub(self, rhs: usize) -> usize { wrapping_sub_usize(self, rhs) }
+    fn wrapping_mul(self, rhs: usize) -> usize { wrapping_mul_usize(self, rhs) }
+}

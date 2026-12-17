@@ -1,0 +1,4 @@
+qty := vec![3, 1, 2, 3]
+kept := qty.into_iter().filter(|n| n >= 2).collect()
+total := kept.iter().fold(0, |a, b| a + b)
+print(total)

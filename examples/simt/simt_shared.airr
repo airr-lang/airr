@@ -1,0 +1,19 @@
+use std::gpu
+
+# Reverse valid entries per block. Inactive lanes still write shared memory and reach the barrier.
+fn reverse_four(ref x, mut out, n) {
+    t := gpu.thread_idx(0)
+    i := gpu.global_idx(0)
+    buf := gpu.shared::<f32, 4>()
+    buf[t] = if i < n { x[i] } else { 0.0 }
+    gpu.barrier()
+    if i < n {
+        used := min(4, n - (i - t))
+        out[i] = buf[used - 1 - t]
+    }
+}
+
+x := tensor([1, 2, 3, 4, 5], dtype = f32)
+out := zeros([5], dtype = f32)
+gpu.launch(reverse_four, x, mut out, 5, grid_dim = 2, block_dim = 4)
+print(out)

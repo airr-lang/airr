@@ -1,0 +1,37 @@
+use crate::python::collections::Key
+
+/// Returns the left insertion index in the sorted vector.
+pub fn bisect_left<T: Key>(ref a: Vec<T>, x: T) -> i64 {
+    # SAFETY: Only inspect the sorted slice.
+    unsafe rust { airr_host_std::containers::bisect_left(a, x.to_owned()) }
+}
+
+/// Inserts at the left boundary, preserving the existing order.
+pub fn insort_left<T: Key>(mut a: Vec<T>, x: T) -> Null {
+    # SAFETY: Mutate an owned copy and write back the complete result.
+    next_values: Vec<T> := unsafe rust(a, x) {
+        let mut v = a.to_vec();
+        airr_host_std::containers::insort_left(&mut v, x.to_owned());
+        v
+    }
+    a = next_values
+    NULL
+}
+
+/// Returns the right insertion index in the sorted vector.
+pub fn bisect_right<T: Key>(ref a: Vec<T>, x: T) -> i64 {
+    # SAFETY: Only inspect the sorted slice.
+    unsafe rust { airr_host_std::containers::bisect_right(a, x.to_owned()) }
+}
+
+/// Inserts at the right boundary, preserving the existing order.
+pub fn insort_right<T: Key>(mut a: Vec<T>, x: T) -> Null {
+    # SAFETY: Mutate an owned copy and write back the complete result.
+    next_values: Vec<T> := unsafe rust(a, x) {
+        let mut v = a.to_vec();
+        airr_host_std::containers::insort_right(&mut v, x.to_owned());
+        v
+    }
+    a = next_values
+    NULL
+}

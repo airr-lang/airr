@@ -1,0 +1,46 @@
+# Work pointwise so these proofs do not need function extensionality.
+pub proof fn left_inverse_injective<A: Type, B: Type>(f: fn(A) -> B, g: fn(B) -> A)
+    requires undo: forall |x: A| g(f(x)) == x
+    ensures forall |x: A, y: A| f(x) == f(y) -> x == y
+by {
+    intro(a)
+    intro(b)
+    intro(same)
+    rw(undo(a).symm(), undo(b).symm(), same)
+}
+
+pub proof fn right_inverse_surjective<A: Type, B: Type>(f: fn(A) -> B, g: fn(B) -> A)
+    requires undo: forall |y: B| f(g(y)) == y
+    ensures forall |y: B| exists |x: A| f(x) == y
+by {
+    intro(b)
+    exact(Exists::intro(g(b), undo(b)))
+}
+
+pub proof fn injective_comp<A: Type, B: Type, C: Type>(f: fn(A) -> B, g: fn(B) -> C)
+    requires first: forall |x: A, y: A| f(x) == f(y) -> x == y
+    requires second: forall |u: B, v: B| g(u) == g(v) -> u == v
+    ensures forall |x: A, y: A| g(f(x)) == g(f(y)) -> x == y
+by {
+    intro(a)
+    intro(b)
+    intro(same)
+    exact(first(a, b, second(f(a), f(b), same)))
+}
+
+pub proof fn surjective_comp<A: Type, B: Type, C: Type>(f: fn(A) -> B, g: fn(B) -> C)
+    requires first: forall |b: B| exists |a: A| f(a) == b
+    requires second: forall |c: C| exists |b: B| g(b) == c
+    ensures forall |c: C| exists |a: A| g(f(a)) == c
+by {
+    intro(z)
+    apply(Exists::elim, second(z))
+    intro(y)
+    intro(hit_g)
+    apply(Exists::elim, first(y))
+    intro(x)
+    intro(hit_f)
+    apply(Exists::intro, x)
+    rw(hit_f)
+    exact(hit_g)
+}

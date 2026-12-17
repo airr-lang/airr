@@ -1,0 +1,73 @@
+[package]
+name = "airr-host-std"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 WITH LLVM-exception"
+
+[features]
+proof-search = ["dep:rustix", "rustix/event"]
+cuda-driver = ["dep:libloading"]
+checkpoint = ["dep:serde_json", "dep:sha2", "dep:tempfile", "dep:rustix", "rustix/fs"]
+tensor-ir = ["cuda-driver"]
+cutile = ["cuda-driver"]
+simt = ["cuda-driver"]
+pjrt = ["dep:libloading"]
+pydoc = []
+compression = ["dep:flate2", "dep:adler2", "dep:crc32fast"]
+archives = ["compression", "dep:zip", "dep:tar"]
+unicode = ["dep:unicode-normalization", "dep:icu_properties"]
+shell = ["dep:rustix", "rustix/system", "dep:windows-sys", "windows-sys/Wdk_System_SystemServices", "windows-sys/Win32_System_SystemInformation"]
+containers = ["dep:indexmap"]
+hashlib = ["dep:sha2"]
+tomllib = ["dep:toml"]
+clocks = ["dep:rustix"]
+json = ["dep:serde_json", "dep:serde"]
+repl = []
+calendar = ["dep:chrono", "dep:chrono-tz"]
+parallel = ["dep:rayon"]
+csv = ["dep:csv", "dep:windows-sys"]
+shutil = ["dep:windows-sys", "windows-sys/Win32_System_Console", "dep:rustix", "rustix/fs", "rustix/termios", "dep:tempfile"]
+subprocess = ["dep:windows-sys", "windows-sys/Win32_Security", "windows-sys/Win32_System_JobObjects", "dep:rustix", "rustix/process", "dep:tempfile"]
+tempfile = ["dep:tempfile"]
+async-runtime = ["dep:tokio"]
+
+[dependencies]
+libloading = { version = "0.8", optional = true }
+flate2 = { version = "1", optional = true }
+adler2 = { version = "2", optional = true }
+crc32fast = { version = "1", optional = true }
+zip = { version = "8.6", optional = true, default-features = false, features = ["deflate-flate2"] }
+tar = { version = "0.4", optional = true, default-features = false }
+uuid = { version = "1", optional = true, features = ["v4", "v7"] }
+similar = { version = "2", optional = true }
+textwrap = { version = "0.16", optional = true, default-features = false, features = ["unicode-width"] }
+unicode-normalization = { version = "0.1", optional = true }
+icu_properties = { version = "2", optional = true }
+url = { version = "2", optional = true }
+entities = { version = "1", optional = true }
+indexmap = { version = "2", optional = true }
+base64 = { version = "0.22.1", optional = true }
+csv = { version = "1.4", optional = true }
+sha2 = { version = "0.10", optional = true }
+toml = { version = "1.2", optional = true }
+fastrand = { version = "2.5", optional = true }
+tempfile = { version = "3", optional = true }
+glob = { version = "0.3", optional = true }
+rustix = { version = "1", features = ["time"], optional = true }
+serde = { version = "1", optional = true }
+serde_json = { version = "1", optional = true, features = ["preserve_order", "float_roundtrip"] }
+chrono = { version = "0.4.45", optional = true, default-features = false, features = ["std", "clock"] }
+chrono-tz = { version = "0.10.4", optional = true }
+num-bigint = { version = "0.4", optional = true }
+rayon = { version = "1.11", optional = true }
+regex = { version = "1", optional = true }
+tokio = { version = "1", optional = true, features = ["rt", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem"] }
+
+[lib]
+path = "host.rs"
+
+[lints]
+workspace = true

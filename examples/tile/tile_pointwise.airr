@@ -1,0 +1,19 @@
+use std::gpu::tile
+
+# Read the left operand in output order. Transpose tile indices and local coordinates for the right operand.
+#[tile]
+fn add_transpose(ref x, ref y, mut out) {
+    a := tile.load(x, like = out)
+    b := tile.load(y, index = [tile.id(1), tile.id(0)], shape = [4, 2], padding = 0)
+    tile.store(mut out, a + tile.permute(b, axes = [1, 0]))
+}
+
+fn add_then_scale(ref x: Tensor<f32>, ref y: Tensor<f32>) -> Tensor<f32> {
+    (x + y) * y
+}
+
+x := tensor([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15]], dtype = f32)
+y := tensor([[10, 60, 110], [20, 70, 120], [30, 80, 130], [40, 90, 140], [50, 100, 150]], dtype = f32)
+z := launch(add_transpose, x, y, tile_shape = [2, 4], out_shape = [3, 5], device = "cuda:0")
+print(z)
+print(launch(add_then_scale, z, x, tile_shape = [2, 4], device = "cuda:0"))

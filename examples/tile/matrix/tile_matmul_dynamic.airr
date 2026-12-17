@@ -1,0 +1,15 @@
+use std::gpu::tile
+
+#[tile]
+fn ordered(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(x, y, bias, block = 4))
+}
+
+# Infer K from the left column count and check the right row count before selecting code.
+for (k in c(0,1,7,8,9,65,8)) {
+    a := ones([2,k], dtype = FP16)
+    b := ones([k,3], dtype = FP16)
+    c := ones([2,3], dtype = f32)
+    y := launch(ordered, a, b, c, tile_shape = [2,4], out_shape = [2,3], device = "cuda:0")
+    print(y)
+}

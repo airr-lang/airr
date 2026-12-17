@@ -1,0 +1,23 @@
+use std::gpu
+
+# All three axes have tails. Flatten [depth, height, width] with x varying fastest.
+fn volume(ref x, mut y, width, height, depth) {
+    col := gpu.global_idx(0)
+    row := gpu.global_idx(1)
+    plane := gpu.global_idx(2)
+    if col < width {
+        if row < height {
+            if plane < depth {
+                i := (plane * height + row) * width + col
+                y[i] = x[i].wrapping_add(plane)
+            }
+        }
+    }
+    ()
+}
+
+x := ones([3, 2, 5], dtype = i64)
+out := zeros([3, 2, 5], dtype = i64)
+gpu.launch(volume, x, mut out, 5, 2, 3,
+           grid_dim = [2, 1, 2], block_dim = [3, 3, 2])
+print(as_vector(out))

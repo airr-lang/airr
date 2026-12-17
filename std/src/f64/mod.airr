@@ -1,0 +1,5 @@
+# Rust std::f64
+# Rust source library/std/src/num/f64.rs
+# https://doc.rust-lang.org/std/f64/
+
+pub mod consts

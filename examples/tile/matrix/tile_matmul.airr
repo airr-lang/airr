@@ -1,0 +1,36 @@
+use std::gpu::tile
+
+# Read one pair of tiles and initialize the accumulator with the f32 bias.
+#[tile]
+fn single(ref x, ref y, ref bias, mut out) {
+    a := tile.load(x, index = [0, 0], shape = [2, 16], padding = 0)
+    b := tile.load(y, index = [0, 0], shape = [16, 8], padding = 0)
+    c := tile.load(bias, like = out, padding = 0)
+    tile.store(mut out, tile.mma(a, b, c))
+}
+
+# Accumulate individual products in f32. Round to out_dtype on write-back.
+#[tile]
+fn ordered(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(x, y, bias, block = 16))
+}
+
+# Use hardware matrix multiply-accumulate operations for 16 terms of K at a time.
+#[tile]
+fn grouped(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.mma(x, y, bias, block = 16))
+}
+
+x := tensor([[1, 2, 3], [-2, 0, 4]], dtype = FP16)
+y := tensor([[2, 1], [0, -1], [3, 2]], dtype = FP16)
+bias := tensor([[1, 2], [3, 4]], dtype = f32)
+z := launch(single, x, y, bias, tile_shape = [2, 8], out_shape = [2, 2], device = "cuda:0")
+print(z)
+
+a := ones([3, 17], dtype = BF16)
+b := ones([17, 5], dtype = BF16)
+c := ones([3, 5], dtype = f32)
+p := launch(ordered, a, b, c, tile_shape = [2, 8], out_shape = [3, 5], out_dtype = FP16)
+q := launch(grouped, a, b, c, tile_shape = [2, 8], out_shape = [3, 5])
+print(p)
+assert_eq(tensor(p, dtype = f32), q)

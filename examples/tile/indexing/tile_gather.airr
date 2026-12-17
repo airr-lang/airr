@@ -1,0 +1,11 @@
+use std::gpu::tile
+
+# Select two rows and a subset of columns. Index lengths determine the output shape.
+#[tile]
+fn sample(ref x, mut out) {
+    a := tile.gather(x, rows = [2,0], cols = [3,0,2,3,1,1,0])
+    tile.store(mut out, a)
+}
+
+x := tensor([[1,2,3,4], [5,6,7,8], [9,10,11,12]], dtype = f32)
+print(launch(sample, x, tile_shape = [2,4], device = "cuda:0"))

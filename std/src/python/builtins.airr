@@ -1,0 +1,68 @@
+use std::cmp::Ord
+use std::iter::Enumerate
+use std::iter::Zip
+
+pub trait SizedValue {
+    fn count_items(ref self) -> i64
+}
+
+impl SizedValue for String {
+    fn count_items(ref self) -> i64 { nchar(self) }
+}
+
+impl<T> SizedValue for Vec<T> {
+    fn count_items(ref self) -> i64 { length(self) }
+}
+
+/// Counts Unicode code points in a string or elements in a vector.
+/// len("Nx")
+pub fn len<T: SizedValue>(ref value: T) -> i64 { value.count_items() }
+
+/// Stable ordering. Leaves the input unchanged.
+/// sorted(c(2, 1))
+pub fn sorted<T: Ord + Clone>(ref values: Vec<T>, reverse: bool = false) -> Vec<T> {
+    if reverse {
+        std::slice::sorted_by(values.clone(), |a, b| b.cmp(a))
+    } else {
+        std::slice::sort(values.clone())
+    }
+}
+
+pub struct RangeIter { current: i64, stop: i64, step: i64 }
+
+/// A zero step returns Err.
+/// range_step(5, 0, -2)?.collect()
+pub fn range_step(start: i64, stop: i64, step: i64) -> Result<RangeIter, String> {
+    if step == 0 { Err("range step cannot be zero") }
+    else { Ok(RangeIter(current = start, stop = stop, step = step)) }
+}
+
+/// range(stop), range(start, stop) or range(start, stop, step).
+/// Excludes stop. A zero step returns Err.
+/// range(5, 0, -2)?.collect()
+pub fn range(start: i64 = 0, stop: i64, step: i64 = 1) -> Result<RangeIter, String> {
+    range_step(start, stop, step)
+}
+
+impl Iterator for RangeIter {
+    type Item = i64
+    fn next(mut self) -> Option<i64> {
+        n := self$current
+        if (self$step > 0 && n < self$stop) || (self$step < 0 && n > self$stop) {
+            self$current = match n.checked_add(self$step) {
+                Some(x) => x
+                None => self$stop
+            }
+            Some(n)
+        } else { None }
+    }
+}
+
+/// enumerate(c(7, 9)).collect()
+pub fn enumerate<T>(values: Vec<T>, start: i64 = 0) -> Enumerate<std::slice::Iter<T>> {
+    Enumerate(source = values.into_iter(), index = start)
+}
+
+pub fn zip<A, B>(left: Vec<A>, right: Vec<B>) -> Zip<std::slice::Iter<A>, std::slice::Iter<B>> {
+    left.into_iter().zip(right)
+}

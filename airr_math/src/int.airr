@@ -1,0 +1,40 @@
+use super::monoid::pow_two
+use super::ordered::one_add_mul_le_pow
+
+# The imported proofs of Int::mul_add and Int::mul_comm use propext.
+pub proof fn add_mul(x: Int, y: Int, z: Int)
+    ensures (x + y) * z == x * z + y * z
+by {
+    rw(Int::mul_comm(x + y, z), Int::mul_add(z, x, y),
+        Int::mul_comm(z, x), Int::mul_comm(z, y))
+}
+
+pub proof fn add_sq(x: Int, y: Int)
+    ensures (x + y) * (x + y) == (x * x + x * y) + (x * y + y * y)
+by {
+    rw(Int::mul_add(x + y, x, y), add_mul(x, y, x), add_mul(x, y, y), Int::mul_comm(y, x))
+}
+
+proof fn square_nonneg(x: Int)
+    ensures 0 <= x * x
+by {
+    rw(pow_two(Int, 1, |a| |b| a * b, |a| |k| Int::pow(a, k), x,
+        Int::one_mul, Int::pow_zero, Int::pow_succ).symm())
+    exact(Int::sq_nonneg(x))
+}
+
+proof fn two_cancel() ensures (1 + 1) + (-2) == 0 by { simp_only() }
+
+pub proof fn bernoulli(x: Int)
+    requires above: -2 <= x
+    ensures forall |n: Nat| 1 + Int::ofNat(n) * x <= Int::pow(1 + x, n)
+by {
+    apply(one_add_mul_le_pow, Int, 0, 1, |a| |b| a + b, |a| |b| a * b, |a| |b| a <= b,
+        |i| Int::ofNat(i), |a| |k| Int::pow(a, k), x, Int::add_zero, Int::add_comm,
+        Int::add_assoc, Int::mul_assoc, Int::zero_mul, Int::one_mul, Int::mul_one,
+        add_mul, Int::mul_add, Int::le_trans, Int::le_refl, Int::le_add_of_nonneg_right,
+        Int::mul_le_mul_of_nonneg_right, Eq::refl(Int::ofNat(0)), Int::natCast_succ,
+        Int::pow_zero, Int::pow_succ, square_nonneg(x), square_nonneg(1 + x))
+    rw(Int::add_assoc(1, 1, x).symm(), two_cancel().symm())
+    exact(Int::add_le_add_left(above, 1 + 1))
+}

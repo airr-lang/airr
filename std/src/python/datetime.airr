@@ -1,0 +1,162 @@
+pub const UTC: String = "UTC"
+
+pub struct DateTime { seconds: i64, zone: String, text: String }
+
+fn stamp(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, key: String, fold: i64) -> Result<i64, String> {
+    # SAFETY: The adapter checks each component and borrows the key during lookup.
+    unsafe rust { airr_host_std::dates::stamp((year, month, day), (hour, minute, second), key, fold) }
+}
+
+fn iso(seconds: i64, key: String) -> Result<String, String> {
+    # SAFETY: The adapter validates the timestamp and returns owned text.
+    unsafe rust { airr_host_std::dates::iso(seconds, key) }
+}
+
+fn convert(seconds: i64, source: String, target: String) -> Result<String, String> {
+    # SAFETY: Validate both zones before rendering the same instant.
+    unsafe rust { airr_host_std::dates::convert(seconds, source, target) }
+}
+
+pub fn datetime_with_fold(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64, tzinfo: String, fold: i64) -> Result<DateTime, String> {
+    seconds := stamp(year, month, day, hour, minute, second, tzinfo, fold)?
+    text := iso(seconds, tzinfo)?
+    Ok(DateTime(seconds = seconds, zone = tzinfo, text = text))
+}
+
+impl DateTime {
+    pub fn isoformat(ref self) -> String { self$text.clone() }
+    pub fn astimezone(ref self, key: String) -> Result<DateTime, String> {
+        text := convert(self$seconds, self$zone.clone(), key)?
+        Ok(DateTime(seconds = self$seconds, zone = key, text = text))
+    }
+}
+
+pub fn datetime(year: i64, month: i64, day: i64, hour: i64, minute: i64, tzinfo: String) -> Result<DateTime, String> {
+    datetime_with_fold(year, month, day, hour, minute, 0, tzinfo, -1)
+}
+
+pub struct Date { text: String, day_of_week: i64 }
+pub struct Time { text: String }
+pub struct TimeDelta { seconds: i64 }
+
+fn date_iso(year: i64, month: i64, day: i64) -> Result<(String, i64), String> {
+    # SAFETY: Invalid dates are returned as errors.
+    unsafe rust { airr_host_std::dates::date_iso(year, month, day) }
+}
+
+pub fn date(year: i64, month: i64, day: i64) -> Result<Date, String> {
+    parts := date_iso(year, month, day)?
+    Ok(Date(text = parts.0, day_of_week = parts.1))
+}
+
+fn time_iso(hour: i64, minute: i64, second: i64) -> Result<String, String> {
+    # SAFETY: Invalid times are returned as errors.
+    unsafe rust { airr_host_std::dates::time_iso(hour, minute, second) }
+}
+
+pub fn time(hour: i64, minute: i64, second: i64) -> Result<Time, String> {
+    Ok(Time(text = time_iso(hour, minute, second)?))
+}
+
+pub fn timedelta(seconds: i64) -> TimeDelta { TimeDelta(seconds = seconds) }
+
+impl Date {
+    pub fn isoformat(ref self) -> String { self$text.clone() }
+    pub fn weekday(ref self) -> i64 { self$day_of_week }
+    pub fn strftime(ref self, fmt: String) -> Result<String, String> {
+        parsed := parse_iso(self$text.clone())?
+        format_time(parsed.0, "", fmt)
+    }
+}
+
+impl Time {
+    pub fn isoformat(ref self) -> String { self$text.clone() }
+}
+
+impl TimeDelta {
+    pub fn total_seconds(ref self) -> i64 { self$seconds }
+}
+
+fn offset(seconds: i64, key: String) -> Result<i64, String> {
+    # SAFETY: The adapter returns the signed UTC offset in seconds.
+    unsafe rust { airr_host_std::dates::offset(seconds, key) }
+}
+
+fn local_weekday(seconds: i64, key: String) -> Result<i64, String> {
+    # SAFETY: Validate the timestamp and zone before reading the weekday.
+    unsafe rust { airr_host_std::dates::local_weekday(seconds, key) }
+}
+
+impl DateTime {
+    pub fn weekday(ref self) -> Result<i64, String> {
+        local_weekday(self$seconds, self$zone.clone())
+    }
+    pub fn utcoffset(ref self) -> Result<TimeDelta, String> {
+        Ok(timedelta(offset(self$seconds, self$zone.clone())?))
+    }
+}
+
+fn current_date() -> (String, i64) {
+    # SAFETY: Return the local date and weekday from one clock reading.
+    unsafe rust { airr_host_std::dates::today() }
+}
+
+pub fn today() -> Date {
+    parts := current_date()
+    Date(text = parts.0, day_of_week = parts.1)
+}
+
+fn current_time(key: String) -> i64 {
+    # SAFETY: The zone key is borrowed for one clock reading. The result is a scalar.
+    unsafe rust { airr_host_std::dates::clock_seconds(key) }
+}
+
+/// Local wall time without an offset by default. Pass datetime.UTC for an instant in UTC.
+/// datetime.now()?.isoformat()
+pub fn now(tzinfo: String = "") -> Result<DateTime, String> {
+    seconds := current_time(tzinfo)
+    text := iso(seconds, tzinfo)?
+    Ok(DateTime(seconds = seconds, zone = tzinfo, text = text))
+}
+
+fn fixed_offset(seconds: i64) -> Result<String, String> {
+    # SAFETY: Validate the offset before converting it to text.
+    unsafe rust { airr_host_std::dates::timezone(seconds) }
+}
+
+pub fn timezone(delta: TimeDelta) -> Result<String, String> {
+    fixed_offset(delta$seconds)
+}
+
+fn parse_iso(text: String) -> Result<(i64, String), String> {
+    # SAFETY: The parser returns whole seconds and an owned offset.
+    unsafe rust { airr_host_std::dates::fromisoformat(text) }
+}
+
+fn parse_time(text: String, fmt: String) -> Result<(i64, String), String> {
+    # SAFETY: The parser borrows both inputs only for this call.
+    unsafe rust { airr_host_std::dates::strptime(text, fmt) }
+}
+
+fn format_time(seconds: i64, key: String, fmt: String) -> Result<String, String> {
+    # SAFETY: The formatter reports invalid directives as errors.
+    unsafe rust { airr_host_std::dates::strftime(seconds, key, fmt) }
+}
+
+pub fn fromisoformat(text: String) -> Result<DateTime, String> {
+    parsed := parse_iso(text)?
+    formatted := iso(parsed.0, parsed.1)?
+    Ok(DateTime(seconds = parsed.0, zone = parsed.1, text = formatted))
+}
+
+pub fn strptime(text: String, fmt: String) -> Result<DateTime, String> {
+    parsed := parse_time(text, fmt)?
+    formatted := iso(parsed.0, parsed.1)?
+    Ok(DateTime(seconds = parsed.0, zone = parsed.1, text = formatted))
+}
+
+impl DateTime {
+    pub fn strftime(ref self, fmt: String) -> Result<String, String> {
+        format_time(self$seconds, self$zone.clone(), fmt)
+    }
+}

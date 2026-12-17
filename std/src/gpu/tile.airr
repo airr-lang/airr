@@ -1,0 +1,66 @@
+# For #[tile] entries only. Blocks start at zero. Tail lanes outside the shape skip memory access.
+pub use tile_load as load
+pub use tile_store as store
+# Read from a vector. Axis 0 selects rows and axis 1 selects columns.
+pub use tile_broadcast as broadcast
+# Store one scale per block on the selected axis and one per element on the other axis.
+pub use tile_block_scale as block_scale
+# Rows and columns index the full axis from zero. Omitted axes keep their order. Scatter targets must be unique.
+# Dynamic i64 gather indices outside the axis return zero. Static arrays are checked at compile time.
+pub use tile_gather as gather
+pub use tile_scatter as scatter
+# Accumulate into out_shape in source order using an i64 index vector. Skip invalid targets.
+pub use tile_scatter_sum as scatter_sum
+# Count zero-based i64 indices in parallel. Skip invalid indices. Up to 2^24 records fit exactly in f32.
+pub use tile_histogram as histogram
+# Return the last zero-based position per index as i64. Ignore invalid indices and fill gaps with -1.
+pub use tile_last_index as last_index
+# Convert integral f32 values in [0, 2^24) to i64 indices. Map all other values to -1.
+pub use tile_indices as indices
+pub use tile_id as id
+# Zero-based logical row or column per lane. At most 2^24 entries fit exactly in f32.
+pub use tile_coord as coord
+pub use tile_permute as permute
+# The extract index selects a subtile.
+pub use tile_extract as extract
+# Concatenate equal tiles or two matrices with matching sizes along the other axis.
+pub use tile_cat as cat
+pub use tile_reshape as reshape
+pub use tile_transpose as transpose
+pub use tile_sum as sum
+# Inclusive prefix sum. Scan full matrix axes or individual loaded tiles. Set reverse to start at the end.
+pub use tile_cumsum as cumsum
+pub use tile_max as max
+pub use tile_mean as mean
+pub use tile_matmul as matmul
+pub use tile_mma as mma
+pub use tile_exp as exp
+pub use tile_exp2 as exp2
+pub use tile_log as log
+pub use tile_log2 as log2
+pub use tile_sqrt as sqrt
+pub use tile_rsqrt as rsqrt
+pub use tile_sin as sin
+pub use tile_cos as cos
+pub use tile_tanh as tanh
+pub use tile_abs as abs
+pub use tile_ceil as ceil
+pub use tile_floor as floor
+pub use tile_minimum as minimum
+pub use tile_maximum as maximum
+pub use tile_where as where
+pub use tile_valid as valid
+# Pass rng.key as rng_key to launch. Logical row and column select the sample and element.
+pub use tile_keep as keep
+pub use tile_dropout as dropout
+pub use tile_logical_and as logical_and
+pub use tile_logical_or as logical_or
+pub use tile_logical_not as logical_not
+pub use tile_round_bf16 as round_bf16
+pub use tile_round_fp16 as round_fp16
+# FP8 and FP4 round ties to even and saturate on overflow. FP4 maps NaN to +6.
+pub use tile_round_e4m3fn as round_e4m3fn
+pub use tile_round_e5m2 as round_e5m2
+pub use tile_round_e2m1fn as round_e2m1fn
+pub use tile_widen as widen
+pub use launch

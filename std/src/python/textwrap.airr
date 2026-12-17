@@ -1,0 +1,25 @@
+/// Wraps one paragraph to a positive display width.
+pub fn wrap(text: String, width: i64 = 70) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::wrap(text, width) }
+}
+
+pub fn fill(text: String, width: i64 = 70) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::wrap(text, width).map(|lines| lines.join("\n")) }
+}
+
+pub fn shorten(text: String, width: i64, placeholder: String = " [...]") -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::shorten(text, width, placeholder) }
+}
+
+pub fn dedent(text: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::dedent(text) }
+}
+
+pub fn indent(text: String, prefix: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::indent(text, prefix) }
+}

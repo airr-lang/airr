@@ -1,0 +1,23 @@
+use std::gpu
+
+# Both inputs share batch size B and have width 16.
+fn forward(ref x, ref y) { relu(x + y) }
+s := tensor_spec(f32, "B", 16)
+g := trace(forward, x = s, y = s)
+f := jit(g, device = "cuda:0", backend = "tensor_ir")
+
+# The third call changes streams and input addresses but reuses the plan for batch size 1.
+a := ones([1, 16], dtype = f32, device = "cuda:0")
+b := ones([8, 16], dtype = f32, device = "cuda:0")
+c := zeros([1, 16], dtype = f32, device = "cuda:0")
+first := gpu.stream()
+second := gpu.stream()
+one := f(a, a, stream = first)
+eight := f(b, b, stream = first)
+again := f(c, a, stream = second)
+print(one.shape)
+print(eight.shape)
+print(as_vector(to_cpu(one))[0])
+print(as_vector(to_cpu(eight))[127])
+print(as_vector(to_cpu(again))[0])
+print(explain(f))

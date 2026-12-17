@@ -1,0 +1,26 @@
+# Time the same graph on CPU, GPU and a mix of both. Choose a plan on batch one and reuse it on batch two.
+fn forward(ref x, ref bias) {
+    relu(x + bias)
+}
+
+small := trace(forward, tensor_spec(f32, 5), tensor_spec(f32, 5))
+f := jit(small, device = "auto", policy = "latency")
+x := tensor([-2, -1, 0, 1, 2], dtype = f32)
+bias := ones([5], dtype = f32)
+a := f(x, bias)
+b := f(bias, bias)
+assert_eq(a, forward(x, bias))
+assert_eq(b, forward(bias, bias))
+println!("{}", explain(f, level = "kernel"))
+print(a)
+print(b)
+
+large := trace(forward, tensor_spec(f32, 262144), tensor_spec(f32, 262144))
+h := jit(large, device = "auto")
+u := ones([262144], dtype = f32)
+v := zeros([262144], dtype = f32)
+first := h(u, v)
+second := h(u, u)
+assert_eq(first, u)
+assert_eq(second, forward(u, u))
+println!("{}", explain(h, level = "kernel"))

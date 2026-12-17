@@ -1,0 +1,93 @@
+use std::gpu
+use std::gpu::tile
+
+# One head of width four. Process the first three keys separately from the last two.
+#[tile]
+fn dot(ref q, ref kt, ref zero, mut out) {
+    tile.store(mut out, tile.matmul(q, kt, zero, block = 2) * 0.5)
+}
+
+#[tile]
+fn first(ref x, ref lengths, mut out) {
+    a := tile.load(x, like = out)
+    n := tile.broadcast(lengths, axis = 0)
+    i := tile.coord(a, axis = 0)
+    j := tile.coord(a, axis = 1)
+    tile.store(mut out, tile.where(tile.logical_and(j <= i, j < n), a, -Inf))
+}
+
+#[tile]
+fn second(ref x, ref lengths, mut out) {
+    a := tile.load(x, like = out)
+    n := tile.broadcast(lengths, axis = 0)
+    i := tile.coord(a, axis = 0)
+    j := tile.coord(a, axis = 1) + 3
+    tile.store(mut out, tile.where(tile.logical_and(j <= i, j < n), a, -Inf))
+}
+
+#[tile]
+fn max_row(ref x, mut out) {
+    tile.store(mut out, tile.max(x, axis = 1, block = 4))
+}
+
+#[tile]
+fn include_previous(ref x, ref previous, mut out) {
+    a := tile.load(x, like = out)
+    old := tile.broadcast(previous, axis = 0)
+    tile.store(mut out, tile.maximum(a, old))
+}
+
+#[tile]
+fn weights(ref x, ref peak, mut out) {
+    a := tile.load(x, like = out)
+    m := tile.broadcast(peak, axis = 0)
+    tile.store(mut out, tile.exp(a - tile.where(m > -Inf, m, 0)))
+}
+
+# The last column of V contains ones so the last accumulator column gives the denominator.
+#[tile]
+fn accumulate(ref e, ref v, ref previous, mut out) {
+    tile.store(mut out, tile.matmul(e, v, previous, block = 2))
+}
+
+#[tile]
+fn rescale(ref state, ref previous, ref peak, mut out) {
+    a := tile.load(state, like = out)
+    old := tile.broadcast(previous, axis = 0)
+    m := tile.broadcast(peak, axis = 0)
+    factor := tile.exp(old - tile.where(m > -Inf, m, 0))
+    tile.store(mut out, a * factor)
+}
+
+#[tile]
+fn normalize(ref state, mut out) {
+    v := tile.gather(state, cols = [0,1,2])
+    d := tile.gather(state, cols = [3,3,3])
+    tile.store(mut out, v / tile.where(d > 0, d, 1))
+}
+
+s := gpu.stream(device = "cuda:0")
+q := tensor([[1,0,0,0], [1,2,0,0], [0,0,0,1], [1,1,1,1], [-1,0,2,0]], dtype = f32, device = "cuda:0")
+lengths := tensor([5,5,0,2,5], dtype = f32, device = "cuda:0")
+ka := tensor([[1,0,1], [0,1,0], [1,1,0], [0,1,2]], dtype = f32, device = "cuda:0")
+va := tensor([[1,2,3,1], [4,5,6,1], [0,1,0,1]], dtype = f32, device = "cuda:0")
+za := zeros([5,3], dtype = f32, device = "cuda:0")
+initial := zeros([5,4], dtype = f32, device = "cuda:0")
+qa := launch(dot, q, ka, za, tile_shape = [2,4], out_shape = [5,3], stream = s)
+a := launch(first, qa, lengths, tile_shape = [2,4], stream = s)
+ma := launch(max_row, a, tile_shape = [2], out_shape = [5], stream = s)
+ea := launch(weights, a, ma, tile_shape = [2,4], stream = s)
+state := launch(accumulate, ea, va, initial, tile_shape = [2,4], out_shape = [5,4], stream = s)
+
+kb := tensor([[0,-1], [1,2], [-1,2], [3,4]], dtype = f32, device = "cuda:0")
+vb := tensor([[-1,-2,3,1], [2,3,1,1]], dtype = f32, device = "cuda:0")
+zb := zeros([5,2], dtype = f32, device = "cuda:0")
+qb := launch(dot, q, kb, zb, tile_shape = [2,4], out_shape = [5,2], stream = s)
+b := launch(second, qb, lengths, tile_shape = [2,4], stream = s)
+candidates := launch(include_previous, b, ma, tile_shape = [2,4], stream = s)
+mb := launch(max_row, candidates, tile_shape = [2], out_shape = [5], stream = s)
+eb := launch(weights, b, mb, tile_shape = [2,4], stream = s)
+prior := launch(rescale, state, ma, mb, tile_shape = [2,4], stream = s)
+total := launch(accumulate, eb, vb, prior, tile_shape = [2,4], out_shape = [5,4], stream = s)
+y := launch(normalize, total, tile_shape = [2,4], stream = s)
+print(to_cpu(y))

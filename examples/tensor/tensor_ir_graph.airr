@@ -1,0 +1,21 @@
+use std::gpu
+
+fn twice(ref a: Tensor<f32>) -> Tensor<f32> {
+    a + a
+}
+
+fn step(mut x) {
+    g := trace(twice, tensor_spec(f32, 5))
+    f := jit(g, device = "cuda:0", backend = "tensor_ir")
+    tmp := f(x)
+    x = f(tmp)
+    ()
+}
+
+x := tensor([1, 2, 3, 4, 5], dtype = f32, device = "cuda:0")
+graph := gpu.capture(step, mut x, device = "cuda:0")
+print(to_cpu(x))
+gpu.replay(graph, mut x)
+print(to_cpu(x))
+gpu.replay(graph, mut x)
+print(to_cpu(x))

@@ -1,0 +1,41 @@
+/// Copies a single file and its mode bits. A directory destination keeps the filename.
+/// shutil.copy("input.txt", "backup")?
+pub fn copy(src: String, dst: String) -> Result<String, String> {
+    # SAFETY: Both paths are borrowed and the destination is returned as owned text.
+    unsafe rust { airr_host_std::shutil::copy(src, dst, true) }
+}
+
+/// Copies file contents only. Requires a file destination and rejects aliases of src.
+/// shutil.copyfile("input.txt", "output.txt")?
+pub fn copyfile(src: String, dst: String) -> Result<String, String> {
+    # SAFETY: The adapter checks both descriptors before truncating the destination.
+    unsafe rust { airr_host_std::shutil::copy(src, dst, false) }
+}
+
+/// Moves one file or symlink. A directory destination must not already contain the name.
+/// shutil.move("output.txt", "archive")?
+pub fn move(src: String, dst: String) -> Result<String, String> {
+    # SAFETY: Only the provided file is moved. Errors are returned to the caller.
+    unsafe rust { airr_host_std::shutil::move_file(src, dst) }
+}
+
+/// Finds an executable on PATH. Returns None on a miss.
+/// shutil.which("ls")?
+pub fn which(cmd: String) -> Result<Option<String>, String> {
+    # SAFETY: Only checks file access and returns an owned UTF-8 path.
+    unsafe rust { airr_host_std::shutil::which(cmd) }
+}
+
+/// Returns (total, used, free) bytes. Free space excludes reserved blocks.
+/// shutil.disk_usage(".")?
+pub fn disk_usage(path: String) -> Result<(i64, i64, i64), String> {
+    # SAFETY: The adapter checks byte counts fit in signed integers.
+    unsafe rust { airr_host_std::shutil::disk_usage(path) }
+}
+
+/// Returns (columns, lines) using COLUMNS and LINES, the terminal, then (80, 24).
+/// shutil.get_terminal_size()
+pub fn get_terminal_size() -> (i64, i64) {
+    # SAFETY: Only scalar dimensions cross the boundary.
+    unsafe rust { airr_host_std::shutil::get_terminal_size() }
+}

@@ -1,0 +1,9 @@
+# Keep the Rust entry check. Eliminate the arithmetic once both operations are proved safe.
+#[pure]
+#[no_alloc]
+pub fn exact(x: i64) -> i64
+    requires x < 9223372036854775807
+    ensures result == x
+{
+    (x + 1) - 1
+}

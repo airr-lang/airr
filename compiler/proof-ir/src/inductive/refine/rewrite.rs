@@ -1,0 +1,576 @@
+//! Equality rewriting constructs applications of Eq.rec. The kernel checks
+//! both the motive and the continuation against the original statement.
+use super::*;
+
+pub(super) enum Rewrite<'a> {
+    Simplify,
+    Rule(&'a [ProofPath]),
+    Local { proof: Id, ty: Id },
+}
+
+struct Equality {
+    predicate: Id, // Eq A
+    carrier: Id,
+    level: LevelId,
+    lhs: Id,
+    rhs: Id,
+}
+
+impl Attempt<'_> {
+    pub(super) fn leaf(&mut self, expr: Expr) -> Result<Id> {
+        let id = self.b.node(expr);
+        self.push(Part::Leaf(id))
+    }
+
+    pub(super) fn fill_equality_rule(
+        &mut self,
+        slot: Id,
+        want: Id,
+        trans: bool,
+        terms: &mut &[ProofPath],
+        depth: usize,
+        locals: &[Id],
+    ) -> Result<()> {
+        // Infer the endpoints from the supplied equality proofs. In
+        // particular a transitivity step has to share its middle term.
+        let mut read = |this: &mut Self| -> Result<_> {
+            let proof = this.push(Part::Hole(None))?;
+            let ty = this.push(Part::Hole(None))?;
+            this.fill(proof, ty, terms, 0, false, depth + 1, locals)?;
+            let eq = this
+                .equality(ty)?
+                .ok_or_else(|| Mismatch("expected an equality proof".into()))?;
+            Ok((proof, eq))
+        };
+        let (p, eq) = read(self)?;
+        let name = self.global(if trans { "Eq.trans" } else { "Eq.symm" })?;
+        let op = self.leaf(Expr::Const(name, Box::new([eq.level])))?;
+        let (lhs, rhs, proof) = if trans {
+            let (q, next) = read(self)?;
+            self.unify(eq.carrier, next.carrier)?;
+            self.unify(eq.rhs, next.lhs)?;
+            (
+                eq.lhs,
+                next.rhs,
+                self.applications(op, &[eq.carrier, eq.lhs, eq.rhs, next.rhs, p, q])?,
+            )
+        } else {
+            (
+                eq.rhs,
+                eq.lhs,
+                self.applications(op, &[eq.carrier, eq.lhs, eq.rhs, p])?,
+            )
+        };
+        let ty = self.applications(eq.predicate, &[lhs, rhs])?;
+        self.unify(want, ty)?;
+        self.assign(slot, proof)
+    }
+
+    pub(super) fn applications(&mut self, mut f: Id, args: &[Id]) -> Result<Id> {
+        for &arg in args {
+            f = self.push(Part::App(f, arg))?;
+        }
+        Ok(f)
+    }
+
+    pub(super) fn application(&mut self, x: Id) -> Result<Option<(Id, Id)>> {
+        let x = self.root(x)?;
+        Ok(match self.parts[x] {
+            Part::App(f, arg) => Some((f, arg)),
+            _ => None,
+        })
+    }
+
+    pub(super) fn is_equality(&mut self, ty: Id) -> Result<bool> {
+        Ok(self.equality(ty)?.is_some())
+    }
+
+    pub(super) fn sides(&mut self, ty: Id) -> Result<Option<[Id; 2]>> {
+        Ok(self.equality(ty)?.map(|eq| [eq.lhs, eq.rhs]))
+    }
+
+    pub(super) fn equality_parts(&mut self, ty: Id) -> Result<Option<(Id, Id, Id)>> {
+        Ok(self.equality(ty)?.map(|eq| (eq.carrier, eq.lhs, eq.rhs)))
+    }
+
+    pub(super) fn close_refl(&mut self, slot: Id, want: Id, value: Id) -> Result<()> {
+        let Some(mut eq) = self.equality(want)? else {
+            bail!(Mismatch("Eq::refl requires an equality goal".into()));
+        };
+        // The context has checked both sides against the requested argument.
+        eq.lhs = value;
+        self.reflexivity(slot, eq)
+    }
+
+    fn equality(&mut self, ty: Id) -> Result<Option<Equality>> {
+        let Some((f, rhs)) = self.application(ty)? else {
+            return Ok(None);
+        };
+        let Some((predicate, lhs)) = self.application(f)? else {
+            return Ok(None);
+        };
+        let Some((eq, carrier)) = self.application(predicate)? else {
+            return Ok(None);
+        };
+        let eq = self.root(eq)?;
+        if let Part::Leaf(id) = self.parts[eq]
+            && let Expr::Const(name, levels) = &self.b.exprs[id.0]
+            && *name == self.global("Eq")?
+            && let [level] = levels.as_ref()
+        {
+            return Ok(Some(Equality {
+                predicate,
+                carrier,
+                level: *level,
+                lhs,
+                rhs,
+            }));
+        }
+        Ok(None)
+    }
+
+    fn reflexivity(&mut self, slot: Id, eq: Equality) -> Result<()> {
+        let refl = self.leaf(Expr::Const(self.global("Eq.refl")?, Box::new([eq.level])))?;
+        let result = self.applications(refl, &[eq.carrier, eq.lhs])?;
+        self.assign(slot, result)
+    }
+
+    pub(super) fn fill_refl(
+        &mut self,
+        slot: Id,
+        want: Id,
+        terms: &mut &[ProofPath],
+        depth: usize,
+        locals: &[Id],
+    ) -> Result<()> {
+        let Some(eq) = self.equality(want)? else {
+            bail!(Mismatch("Eq::refl requires an equality goal".into()));
+        };
+        let value = self.push(Part::Hole(None))?;
+        self.fill(value, eq.carrier, terms, 0, false, depth + 1, locals)?;
+        self.unify(eq.lhs, value)?;
+        self.unify(eq.rhs, value)?;
+        self.reflexivity(slot, eq)
+    }
+
+    // Matching must never instantiate a metavariable in a sibling goal.
+    pub(super) fn identical(&mut self, a: Id, b: Id) -> Result<bool> {
+        let mut work = vec![(a, b)];
+        while let Some((a, b)) = work.pop() {
+            self.tick()?;
+            let (a, b) = (self.root(a)?, self.root(b)?);
+            if a == b {
+                continue;
+            }
+            match (self.parts[a], self.parts[b]) {
+                (Part::Leaf(a), Part::Leaf(b)) if self.same_leaf(a, b) => (),
+                (Part::Local(i), Part::Local(j)) if i == j => (),
+                (Part::Bound(i), Part::Bound(j)) if i == j => (),
+                (Part::Quantified(k, _, t, x), Part::Quantified(l, _, u, y)) if k == l => {
+                    work.extend([(x, y), (t, u)])
+                }
+                (Part::App(f, x), Part::App(g, y))
+                | (Part::Arrow(f, x), Part::Arrow(g, y))
+                | (Part::Lambda(f, x), Part::Lambda(g, y)) => work.extend([(f, g), (x, y)]),
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    // Compute G[to] and G[z] together so the motive abstracts exactly the
+    // occurrences changed in the goal. The motive variable moves one
+    // index further out for each binder, telescope locals stay fixed.
+    pub(super) fn replace(
+        &mut self,
+        x: Id,
+        from: Id,
+        to: Id,
+        z: Id,
+        depth: usize,
+    ) -> Result<(Id, Id)> {
+        ensure!(depth < 64, "proof rewrite depth limit exceeded");
+        if self.identical(x, from)? {
+            return Ok((to, z));
+        }
+        let root = self.root(x)?;
+        let part = self.parts[root];
+        let (f, arg) = match part {
+            Part::App(f, arg)
+            | Part::Arrow(f, arg)
+            | Part::Lambda(f, arg)
+            | Part::Quantified(_, _, f, arg) => (f, arg),
+            _ => return Ok((x, x)),
+        };
+        let (g, m) = self.replace(f, from, to, z, depth + 1)?;
+        let z = if !matches!(part, Part::App(..))
+            && let Part::Bound(i) = self.parts[z]
+        {
+            self.push(Part::Bound(i + 1))?
+        } else {
+            z
+        };
+        let (y, n) = self.replace(arg, from, to, z, depth + 1)?;
+        if m == f && n == arg {
+            return Ok((x, x));
+        }
+        let rebuild = |f, arg| match part {
+            Part::Arrow(..) => Part::Arrow(f, arg),
+            Part::Lambda(..) => Part::Lambda(f, arg),
+            Part::Quantified(kind, name, ..) => Part::Quantified(kind, name, f, arg),
+            _ => Part::App(f, arg),
+        };
+        let goal = if matches!(part, Part::App(..)) {
+            self.data_app(g, y, depth)?
+        } else {
+            self.push(rebuild(g, y))?
+        };
+        Ok((goal, self.push(rebuild(m, n))?))
+    }
+
+    fn transport(
+        &mut self,
+        want: Id,
+        h: Id,
+        eq: Equality,
+        reverse: bool,
+    ) -> Result<Option<(Id, Id, Id)>> {
+        let (from, to) = if reverse {
+            (eq.rhs, eq.lhs)
+        } else {
+            (eq.lhs, eq.rhs)
+        };
+        let z = self.push(Part::Bound(1))?;
+        let (changed, context) = self.replace(want, from, to, z, 0)?;
+        if context == want {
+            return Ok(None);
+        }
+        let next = self.push(Part::Hole(None))?;
+        let var = self.leaf(Expr::BVar(0))?;
+        let evidence = self.applications(eq.predicate, &[eq.lhs, var])?;
+        // Given h : a = b, transport G[a] to G[b] directly for a reverse
+        // rewrite. For a forward rewrite transport id : G[a] → G[a]
+        // to a function G[b] → G[a], then apply it to the new proof.
+        let (body, minor) = if reverse {
+            (context, next)
+        } else {
+            let arrow = self.push(Part::Arrow(context, want))?;
+            let id = self.push(Part::Lambda(want, var))?;
+            (arrow, id)
+        };
+        let inner = self.push(Part::Lambda(evidence, body))?;
+        let motive = self.push(Part::Lambda(eq.carrier, inner))?;
+        let rec = self.leaf(Expr::Const(
+            self.global("Eq.rec")?,
+            Box::new([LevelId(0), eq.level]),
+        ))?;
+        let mut result = self.applications(rec, &[eq.carrier, eq.lhs, motive, minor, eq.rhs, h])?;
+        if !reverse {
+            result = self.push(Part::App(result, next))?;
+        }
+        Ok(Some((result, next, changed)))
+    }
+
+    fn small_integer(&mut self, x: Id) -> Result<Option<i128>> {
+        let Some((ctor, value)) = self.application(x)? else {
+            return Ok(None);
+        };
+        let ctor = self.root(ctor)?;
+        let Part::Leaf(id) = self.parts[ctor] else {
+            return Ok(None);
+        };
+        let Expr::Const(name, _) = self.b.exprs[id.0] else {
+            return Ok(None);
+        };
+        let Some(n) = self.small_literal(value)?.map(i128::from) else {
+            return Ok(None);
+        };
+        Ok(if self.global("Int.ofNat").ok() == Some(name) {
+            Some(n)
+        } else if self.global("Int.negOfNat").ok() == Some(name) {
+            Some(-n)
+        } else if self.global("Int.negSucc").ok() == Some(name) {
+            Some(-n - 1)
+        } else {
+            None
+        })
+    }
+
+    // Keep the normal form in the same range as Nat literal folding. The
+    // kernel checks conversion to the original unbounded integer calculation.
+    fn integer_literal(&mut self, n: i128) -> Result<Id> {
+        let (ctor, k) = if n < 0 {
+            ("Int.negSucc", -(n + 1))
+        } else {
+            ("Int.ofNat", n)
+        };
+        let ctor = self.leaf(Expr::Const(self.global(ctor)?, Box::new([])))?;
+        let value = self.leaf(Expr::Nat(k.to_string().into()))?;
+        self.push(Part::App(ctor, value))
+    }
+
+    pub(super) fn zero(&mut self, x: Id) -> Result<bool> {
+        let x = self.root(x)?;
+        let Part::Leaf(id) = self.parts[x] else {
+            return Ok(false);
+        };
+        Ok(match &self.b.exprs[id.0] {
+            Expr::Nat(n) => n.as_ref() == "0",
+            Expr::Const(name, _) => *name == self.global("Nat.zero")?,
+            _ => false,
+        })
+    }
+
+    pub(super) fn is_succ(&mut self, f: Id) -> Result<bool> {
+        let f = self.root(f)?;
+        Ok(
+            matches!(self.parts[f], Part::Leaf(id) if matches!(self.b.exprs[id.0], Expr::Const(n,_) if n == self.global("Nat.succ")?)),
+        )
+    }
+
+    // Only use definitional reductions. Both Nat operations recurse on
+    // their right operand, so no extra arithmetic axiom is needed.
+    fn simplify(&mut self, x: Id, depth: usize, add_succ_only: bool) -> Result<Id> {
+        ensure!(depth < 64, "proof simplification depth limit exceeded");
+        self.tick()?;
+        let Some((f, arg)) = self.application(x)? else {
+            return Ok(x);
+        };
+        let g = self.simplify(f, depth + 1, add_succ_only)?;
+        let y = self.simplify(arg, depth + 1, add_succ_only)?;
+        let head = self.root(g)?;
+        if !add_succ_only
+            && let Part::Leaf(id) = self.parts[head]
+            && let Expr::Const(name, _) = self.b.exprs[id.0]
+            && self.global("Int.negOfNat").ok() == Some(name)
+            && let Some(n) = self.small_literal(y)?
+        {
+            return self.integer_literal(-i128::from(n));
+        }
+        if !add_succ_only
+            && self.is_succ(g)?
+            && let Some(n) = self.small_literal(y)?
+            && let Some(value) = n.checked_add(1)
+        {
+            return self.leaf(Expr::Nat(value.to_string().into()));
+        }
+        if let Some((op, lhs)) = self.application(g)? {
+            let op = self.root(op)?;
+            if let Part::Leaf(id) = self.parts[op]
+                && let Expr::Const(name, _) = self.b.exprs[id.0]
+            {
+                if !add_succ_only
+                    && let Some(a) = self.small_integer(lhs)?
+                    && let Some(b) = self.small_integer(y)?
+                {
+                    let result = if self.global("Int.add").ok() == Some(name) {
+                        a.checked_add(b)
+                    } else if self.global("Int.mul").ok() == Some(name) {
+                        a.checked_mul(b)
+                    } else {
+                        None
+                    };
+                    if let Some(n) = result
+                        && n.unsigned_abs() <= u128::from(u64::MAX)
+                    {
+                        return self.integer_literal(n);
+                    }
+                }
+                if !add_succ_only
+                    && let Some(a) = self.small_literal(lhs)?
+                    && let Some(b) = self.small_literal(y)?
+                {
+                    let result = if name == self.global("Nat.add")? {
+                        a.checked_add(b)
+                    } else if name == self.global("Nat.mul")? {
+                        a.checked_mul(b)
+                    } else if self.global("Nat.pow").ok() == Some(name) {
+                        u32::try_from(b).ok().and_then(|exp| a.checked_pow(exp))
+                    } else {
+                        None
+                    };
+                    if let Some(value) = result {
+                        return self.leaf(Expr::Nat(value.to_string().into()));
+                    }
+                }
+                if name == self.global("Nat.add")?
+                    && let Some((succ, k)) = self.application(y)?
+                    && self.is_succ(succ)?
+                {
+                    // Addition computes on its second argument. Keep the
+                    // inner sum visible so a later rule can use the IH.
+                    let sum = self.push(Part::App(g, k))?;
+                    return self.push(Part::App(succ, sum));
+                }
+                if !add_succ_only && self.zero(y)? {
+                    if name == self.global("Nat.add")? {
+                        return Ok(lhs);
+                    }
+                    if name == self.global("Nat.mul")? {
+                        return Ok(y);
+                    }
+                }
+            }
+        }
+        if g == f && y == arg {
+            Ok(x)
+        } else {
+            self.push(Part::App(g, y))
+        }
+    }
+
+    // Both rw and user tactics infer the equality before looking for occurrences.
+    fn rewrite_argument(
+        &mut self,
+        want: Id,
+        args: &mut &[ProofPath],
+        slots: &[Id],
+    ) -> Result<Option<(Id, Id, Id)>> {
+        let reverse = args.first().is_some_and(|t| t.text == ".symm");
+        if reverse {
+            *args = &args[1..];
+        }
+        let proof = self.push(Part::Hole(None))?;
+        let ty = self.push(Part::Hole(None))?;
+        self.fill(proof, ty, args, 0, false, 0, slots)?;
+        self.rewrite_equality(want, proof, ty, reverse)
+    }
+
+    fn rewrite_equality(
+        &mut self,
+        want: Id,
+        proof: Id,
+        ty: Id,
+        reverse: bool,
+    ) -> Result<Option<(Id, Id, Id)>> {
+        let Some(eq) = self.equality(ty)? else {
+            bail!(Mismatch(format!(
+                "expected equality, got {}",
+                self.describe(ty)
+            )));
+        };
+        self.transport(want, proof, eq, reverse)
+    }
+
+    fn close_identical(&mut self, slot: Id, want: Id) -> Result<bool> {
+        if let Some(eq) = self.equality(want)?
+            && self.identical(eq.lhs, eq.rhs)?
+        {
+            self.reflexivity(slot, eq)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    // A nonmatching rule is ordinary control flow for a simplifier. A malformed
+    // rule is still an error. The caller rolls back unsuccessful probes.
+    pub(super) fn rewrite_main(&mut self, rule: Rewrite<'_>, slots: &[Id]) -> Result<bool> {
+        let (slot, want) = self.goals.pop().context("no remaining proof goal")?;
+        let result = match rule {
+            Rewrite::Simplify => return self.simplify_main(slot, want, false),
+            Rewrite::Rule([p]) if p.text == "Nat::add_succ" && p.arity == 0 => {
+                return self.simplify_main(slot, want, true);
+            }
+            Rewrite::Rule(mut args) => {
+                let result = self.rewrite_argument(want, &mut args, slots)?;
+                ensure!(args.is_empty(), "unexpected rewrite argument");
+                result
+            }
+            Rewrite::Local { proof, ty } => self.rewrite_equality(want, proof, ty, false)?,
+        };
+        let Some((proof, next, changed)) = result else {
+            return Ok(false);
+        };
+        self.assign(slot, proof)?;
+        self.finish_rewrite(next, want, changed)
+    }
+
+    fn simplify_main(&mut self, slot: Id, want: Id, add_succ_only: bool) -> Result<bool> {
+        let changed = self.simplify(want, 0, add_succ_only)?;
+        self.finish_rewrite(slot, want, changed)
+    }
+
+    fn finish_rewrite(&mut self, next: Id, want: Id, changed: Id) -> Result<bool> {
+        if self.close_identical(next, changed)? {
+            return Ok(true);
+        }
+        if self.identical(want, changed)? {
+            return Ok(false);
+        }
+        self.goals.push((next, changed));
+        Ok(true)
+    }
+
+    pub(super) fn rewrite(
+        &mut self,
+        mut slot: Id,
+        mut want: Id,
+        call: &ProofCall,
+        slots: &[Id],
+    ) -> Result<()> {
+        let simp = matches!(call.action.text.as_str(), "simp" | "simp_only");
+        let refl = matches!(call.kind, StepKind::Refl);
+        ensure!(
+            simp || refl || call.action.arity > 0,
+            "rw expects an equality"
+        );
+        let mut args = call.arguments.as_slice();
+        let initial = want;
+        if simp && call.action.arity > 0 {
+            want = self.simplify(want, 0, true)?;
+        }
+        for _ in 0..call.action.arity {
+            if args
+                .first()
+                .is_some_and(|p| p.text == "Nat::add_succ" && p.arity == 0)
+            {
+                let changed = self.simplify(want, 0, true)?;
+                if want == changed && !simp {
+                    bail!(Mismatch(
+                        "rewrite pattern not found for Nat::add_succ".into()
+                    ));
+                }
+                want = changed;
+                args = &args[1..];
+                continue;
+            }
+            let Some((result, next, changed)) = self.rewrite_argument(want, &mut args, slots)?
+            else {
+                if simp {
+                    continue;
+                }
+                bail!(Mismatch(format!(
+                    "rewrite pattern not found in {}",
+                    self.describe(want)
+                )));
+            };
+            self.assign(slot, result)?;
+            slot = next;
+            want = changed;
+            self.active = Some(want);
+        }
+        ensure!(args.is_empty(), "unexpected rewrite argument");
+        if simp || refl {
+            want = self.simplify(want, 0, false)?;
+        }
+        if self.close_identical(slot, want)? {
+            return Ok(());
+        }
+        if refl {
+            bail!(Mismatch("rfl requires a reflexive equality".into()));
+        }
+        if call.action.text == "simp" {
+            for (i, &local) in slots.iter().enumerate() {
+                let ty = self.read(self.telescope[i].1, &slots[..i], 0)?;
+                if self.identical(want, ty)? {
+                    return self.assign(slot, local);
+                }
+            }
+        }
+        if simp && want == initial {
+            bail!(Mismatch(format!("{} made no progress", call.action.text)));
+        }
+        self.goals.push((slot, want));
+        Ok(())
+    }
+}

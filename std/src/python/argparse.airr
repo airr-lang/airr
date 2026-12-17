@@ -1,0 +1,57 @@
+pub struct Parser { state: ParserState }
+pub struct Namespace { state: ParsedState }
+
+fn new_parser(prog: String, description: String) -> ParserState {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::Parser::new(prog, description) }
+}
+
+fn add(ref state: ParserState, name: String, alias: String, action: String, default: String, help: String, required: bool, dest: String) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.add(name, alias, action, default, help, required, dest) }
+}
+
+fn parse(ref state: ParserState, ref args: Vec<String>) -> Result<ParsedState, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.parse(args) }
+}
+
+fn usage(ref state: ParserState) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.help() }
+}
+
+fn show_usage(ref state: ParserState) -> Null {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { print!("{}", state.help()) }
+}
+
+fn lookup(ref state: ParsedState, key: String) -> Option<String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.get(key) }
+}
+
+/// Builds a parser. Errors and help requests never exit the process.
+pub fn ArgumentParser(prog: String = "", description: String = "") -> Parser {
+    Parser(state = new_parser(prog, description))
+}
+
+impl Parser {
+    /// Supports one positional name or an option with an optional alias.
+    /// Use action = "store_true" or "store_false" for a switch.
+    pub fn add_argument(ref self, name: String, alias: String = "", action: String = "store", default: String = "", help: String = "", required: bool = false, dest: String = "") -> Result<Null, String> {
+        add(self$state, name, alias, action, default, help, required, dest)
+    }
+
+    /// Empty args reads the script arguments. In the REPL it parses an empty list.
+    pub fn parse_args(ref self, ref args: Vec<String> = c()) -> Result<Namespace, String> {
+        Ok(Namespace(state = parse(self$state, args)?))
+    }
+    pub fn format_help(ref self) -> String { usage(self$state) }
+    pub fn print_help(ref self) -> Null { show_usage(self$state) }
+}
+
+impl Namespace {
+    /// Switches are represented by "true" or "false". Unset options return None.
+    pub fn get(ref self, key: String) -> Option<String> { lookup(self$state, key) }
+}

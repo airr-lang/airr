@@ -1,0 +1,36 @@
+pub fn argv() -> Result<Vec<String>, String> {
+    # SAFETY: Convert each owned OS argument without lossy decoding.
+    unsafe rust { std::env::args_os().map(|arg| arg.into_string().map_err(|_| "argument is not UTF-8".to_string())).collect() }
+}
+
+pub struct Input { descriptor: i64 }
+pub fn stdin() -> Input { Input(descriptor = 0) }
+
+fn read_input(size: i64, line: bool) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::stdin(size, line) }
+}
+
+fn write_output(fd: i64, data: String) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::output(fd, data, false) }
+}
+
+fn flush_output(fd: i64) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::output(fd, "", true).map(|_| ()) }
+}
+
+impl Input {
+    pub fn read(ref self, size: i64 = -1) -> Result<String, String> { read_input(size, false) }
+    pub fn readline(ref self, size: i64 = -1) -> Result<String, String> { read_input(size, true) }
+}
+
+pub struct Output { descriptor: i64 }
+pub fn stdout() -> Output { Output(descriptor = 1) }
+pub fn stderr() -> Output { Output(descriptor = 2) }
+
+impl Output {
+    pub fn write(ref self, data: String) -> Result<i64, String> { write_output(self$descriptor, data) }
+    pub fn flush(ref self) -> Result<Null, String> { flush_output(self$descriptor) }
+}

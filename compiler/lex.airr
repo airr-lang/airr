@@ -1,0 +1,21 @@
+pub mod lexer
+use std::io::Write
+
+pub fn run()! -> Null {
+    paths := std::env::args()
+    paths.next()
+    for (path in paths) {
+        source := std::fs::read_to_string(path)
+        bytes := source.as_bytes()
+        for (token in lexer::tokenize(path, source, 1)?) {
+            print((token$kind, lexer::spelling(bytes, token), token$span))
+        }
+    }
+    NULL
+}
+
+try { run() } catch e {
+    std::io::stderr().write_text(paste0(e$message, "\n"))
+    std::process::set_exit_code(1)
+    NULL
+}

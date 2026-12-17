@@ -1,0 +1,22 @@
+# Requires AIRR_TENSOR_IR_BUILD, AIRR_TENSOR_IR_RUNTIME and GB10.
+fn forward(ref a: Tensor<f32>, ref b: Tensor<f32>, ref bias: Tensor<f32>) -> Tensor<f32> {
+    relu(a %*% b + bias)
+}
+
+g := trace(forward, a = tensor_spec(f32, 2, 2),
+                    b = tensor_spec(f32, 2, 3), bias = tensor_spec(f32, 3))
+assert_eq(g.output.shape, c(2, 3))
+f := jit(g, device = "cuda:0", backend = "tensor_ir")
+
+a := tensor([[1, 2], [-1, 0]], dtype = f32)
+b := tensor([[1, 0, -1], [0, 2, 1]], dtype = f32)
+bias := tensor([-1, 1, 2], dtype = f32)
+y := f(a, b, bias)
+assert_eq(y, forward(a, b, bias))
+print(y)
+
+# Reuse the compiled graph with a different first input.
+a2 := ones([2, 2], dtype = f32)
+y2 := f(a2, b, bias)
+assert_eq(y2, forward(a2, b, bias))
+print(y2)

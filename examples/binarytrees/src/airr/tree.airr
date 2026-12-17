@@ -1,0 +1,67 @@
+# Port of binarytrees.rust from The Computer Language Benchmarks Game.
+# Original contributors: the Rust Project Developers and TeXitoi.
+use std::rust::primitive::i32::wrapping_add
+use std::rust::primitive::i32::wrapping_sub
+use std::rust::primitive::i32::wrapping_rem
+use std::rust::primitive::i32::wrapping_shl
+use std::rust::primitive::i32::cast_unsigned
+use typed_arena::Arena
+
+pub struct Tree { l: Option<Ref<Tree>>, r: Option<Ref<Tree>> }
+
+pub fn item_check(ref tree: Option<Ref<Tree>>) -> i32 {
+    match tree {
+        None => 0i32,
+        Some(node) => wrapping_add(wrapping_add(1, item_check(node$l)), item_check(node$r))
+    }
+}
+
+pub fn bottom_up_tree(arena: Ref<Arena<Tree>>, depth: i32) -> Option<Ref<Tree>> {
+    if (depth >= 0i32) {
+        node := Tree(
+            l = bottom_up_tree(arena, wrapping_sub(depth, 1)),
+            r = bottom_up_tree(arena, wrapping_sub(depth, 1))
+        )
+        Some(arena.alloc(node))
+    } else {
+        None
+    }
+}
+
+pub fn inner(depth: i32, iterations: i32) -> String {
+    chk := 0i32
+    for (i in 1i32..wrapping_add(iterations, 1)) {
+        arena := Arena::new::<Tree>()
+        tree := bottom_up_tree(arena.borrow(), depth)
+        chk = wrapping_add(chk, item_check(tree))
+    }
+    format!("{}\t trees of depth {}\t check: {}", iterations, depth, chk)
+}
+
+pub fn iterations_for(min_depth: i32, max_depth: i32, depth: i32) -> Option<i32> {
+    if (wrapping_rem(depth, 2) == 0i32) {
+        shift := wrapping_add(wrapping_sub(max_depth, depth), min_depth)
+        Some(wrapping_shl(1, cast_unsigned(shift)))
+    } else {
+        None
+    }
+}
+
+#[panic]
+fn stretch(depth: i32) {
+    arena := Arena::new::<Tree>()
+    tree := bottom_up_tree(arena.borrow(), depth)
+    println!("stretch tree of depth {}\t check: {}", depth, item_check(tree))
+}
+
+#[panic]
+pub fn run(n: i32) {
+    min_depth := 4i32
+    max_depth := if (wrapping_add(min_depth, 2) > n) { wrapping_add(min_depth, 2) } else { n }
+    stretch(wrapping_add(max_depth, 1))
+
+    long_lived_arena := Arena::new::<Tree>()
+    long_lived_tree := bottom_up_tree(long_lived_arena.borrow(), max_depth)
+    crate::run_workers(min_depth, max_depth)
+    println!("long lived tree of depth {}\t check: {}", max_depth, item_check(long_lived_tree))
+}

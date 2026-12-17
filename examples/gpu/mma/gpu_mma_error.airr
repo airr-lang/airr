@@ -1,0 +1,90 @@
+use std::gpu
+use std::gpu::layout
+
+# The two normal binary16 inputs have zero fraction and biased exponent
+# 3 or 4. Each step in the exponent increases the encoding by 1024.
+pub fn right_word(scale: i64) -> i64
+    requires 1 <= scale && scale <= 2
+    ensures result == scale * 1024 + 2048
+{
+    ((scale - 1) * 1024) + 3072
+}
+
+# Four groups, including a one-term tail. Each group adds exactly 2^-24
+# or 2^-23 in real arithmetic. The accumulator starts at binary32 one.
+fn whole(ref x, ref y, mut out) {
+    a := layout.view(x, layout.make(shape = (16, 49), stride = (49, 1)))
+    b := layout.view(y, layout.make(shape = (49, 8), stride = (8, 1)))
+    c := layout.view(mut out, layout.make(shape = (16, 8), stride = (8, 1)))
+    atom := layout.mma_atom(shape = (16, 8, 16), input = FP16, accum = f32)
+    lane := layout.tiled_mma(atom).get_slice(gpu.thread_idx(0))
+    fa := lane.partition_a(a)
+    fb := lane.partition_b(b)
+    fc := lane.partition_c(mut c)
+    lane.mma(fa, fb, mut fc)
+    ()
+}
+
+# Separate launches expose the accumulator after each update. Every
+# padded group, including the tail, has just one nonzero entry per dot.
+fn group(ref x, ref y, mut out) {
+    a := layout.view(x, layout.make(shape = (16, 16), stride = (16, 1)))
+    b := layout.view(y, layout.make(shape = (16, 8), stride = (8, 1)))
+    c := layout.view(mut out, layout.make(shape = (16, 8), stride = (8, 1)))
+    atom := layout.mma_atom(shape = (16, 8, 16), input = FP16, accum = f32)
+    lane := layout.tiled_mma(atom).get_slice(gpu.thread_idx(0))
+    fa := lane.partition_a(a)
+    fb := lane.partition_b(b)
+    fc := lane.partition_c(mut c)
+    lane.mma(fa, fb, mut fc)
+    ()
+}
+
+# Report the matching binary32 word only if all 128 values agree.
+# In [1,2), the fraction field counts steps of 2^-23 from 1.
+fn word(ref output: Tensor<f32>)! -> i64 {
+    for (ulps in 0..5) {
+        candidate := 1.0 + as_f64(ulps) / 8388608.0
+        values := tensor(vec![candidate; 128], shape = [16,8], dtype = f32)
+        if as_vector(output)[0] == as_vector(values)[0] {
+            assert_eq(output, values)
+            return 1065353216 + ulps
+        }
+    }
+    -1  # Outside the five candidates. The caller rejects the result.
+}
+
+words := c(right_word(1), right_word(2))
+for (scale in 1..3) {
+    code := words[scale - 1]
+    assert_eq(code, scale * 1024 + 2048)
+    factor := if code == 3072 { 0.000244140625 } else { 0.00048828125 }
+    left := vec![0.0; 16 * 49]
+    right := vec![0.0; 49 * 8]
+    for (r in 0..49) {
+        if r % 16 == 0 {
+            for (i in 0..16) { left[i * 49 + r] = 0.000244140625 }
+            for (j in 0..8) {
+                right[r * 8 + j] = factor
+            }
+        }
+    }
+    a := tensor(left, shape = [16,49], dtype = FP16)
+    b := tensor(right, shape = [49,8], dtype = FP16)
+    full := ones([16,8], dtype = f32)
+    gpu.launch(whole, a, b, mut full, grid_dim = 1, block_dim = 32, backend = "cute", device = "cuda:0")
+    # Each padded group has the same data as the first group.
+    x := vec![0.0; 16 * 16]
+    for (i in 0..16) { x[i * 16] = left[i * 49] }
+    p := tensor(x, shape = [16,16], dtype = FP16)
+    q := tensor(right[0..128].to_vec(), shape = [16,8], dtype = FP16)
+    split := ones([16,8], dtype = f32)
+    for (step in 1..5) {
+        gpu.launch(group, p, q, mut split, grid_dim = 1, block_dim = 32, backend = "cute", device = "cuda:0")
+        bits := word(split)?
+        assert_eq(bits, 1065353216 + (scale - 1) * step)
+        println!("{} {} {}", scale, step, bits)
+    }
+    assert_eq(full, split)
+    println!("{} 0 {}", scale, word(full)?)
+}

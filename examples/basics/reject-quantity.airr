@@ -1,0 +1,8 @@
+# Expect an error. Print 2, stop at the negative quantity and skip the third order.
+fn check_qty(n: i64) -> Result<i64, String> {
+    if (n < 0) { Err(s"quantity cannot be negative") } else { Ok(n) }
+}
+
+for (n in c(2, -1, 4)) {
+    print(check_qty(n)?)
+}

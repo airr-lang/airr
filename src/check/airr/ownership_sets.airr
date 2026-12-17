@@ -1,0 +1,12 @@
+use std::collections::HashMap
+use std::collections::HashSet
+
+pub fn borrow_input(mut reads: HashMap<usize, String>, id: usize, name: String) {
+    reads.insert(id, name)
+    NULL
+}
+
+pub fn transfer_field(mut transfers: HashSet<usize>, source: usize, field: usize) {
+    if (transfers.contains(source)) { transfers.insert(field) }
+    NULL
+}

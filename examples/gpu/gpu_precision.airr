@@ -1,0 +1,29 @@
+use std::gpu
+
+# Widen BF16 inputs to f32. Round ties to even only on explicit write-back.
+fn evaluate(ref a, ref b, mut early, mut late, mut wide, n) {
+    i := gpu.global_idx(0)
+    if i < n {
+        s := gpu.widen(a[i]) + gpu.widen(b[i])
+        early[i] = gpu.widen(gpu.round_to::<BF16>(s)) - 1.0
+        late[i] = gpu.round_to::<BF16>(s - 1.0)
+        wide[i] = s
+    }
+    ()
+}
+
+# Return values follow the order of the three mutable outputs.
+fn expected(x, y) {
+    sum := gpu.widen(x) + gpu.widen(y)
+    (gpu.widen(gpu.round_to::<BF16>(sum)) - 1.0, gpu.round_to::<BF16>(sum - 1.0), sum)
+}
+
+a := tensor([1.0, 1.0, 2.0], dtype = BF16, device = "cuda:0")
+b := tensor([0.00390625, 0.01171875, 0.25], dtype = BF16, device = "cuda:0")
+early := zeros([3], dtype = f32, device = "cuda:0")
+late := tensor([-1,-1,-1,-1], dtype = BF16, device = "cuda:0")
+wide := zeros([3], dtype = f32, device = "cuda:0")
+gpu.launch(evaluate, a, b, mut early, mut late, mut wide, 3, grid_dim = 1, block_dim = 4, reference = expected)
+print(to_cpu(early))
+print(to_cpu(late))
+print(to_cpu(wide))

@@ -1,0 +1,26 @@
+pub fn time_ns() -> i64 {
+    # SAFETY: Realtime clock readings are returned as signed Unix nanoseconds.
+    unsafe rust { airr_host_std::clocks::time_ns() }
+}
+
+pub fn time() -> f64 {
+    # SAFETY: Read the system clock once and convert to floating seconds.
+    unsafe rust { airr_host_std::clocks::time_ns() as f64 / 1e9 }
+}
+
+pub fn perf_counter_ns() -> i64 {
+    # SAFETY: The monotonic clock uses the same origin across REPL cells.
+    unsafe rust { airr_host_std::clocks::perf_counter_ns() }
+}
+
+pub fn perf_counter() -> f64 {
+    # SAFETY: Only a scalar clock reading crosses the boundary.
+    unsafe rust { airr_host_std::clocks::perf_counter_ns() as f64 / 1e9 }
+}
+
+pub fn monotonic() -> f64 { perf_counter() }
+
+pub fn sleep(seconds: f64) -> Result<Null, String> {
+    # SAFETY: The adapter rejects invalid durations before sleeping.
+    unsafe rust { airr_host_std::clocks::sleep(seconds) }
+}

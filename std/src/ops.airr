@@ -1,0 +1,87 @@
+# Rust std::ops
+# Rust source library/core/src/ops/index.rs
+# https://doc.rust-lang.org/std/ops/
+
+# Bind a data-dependent axis to its actual length. Check it against the upper bound.
+pub use tensor_data_dim as data_dim
+
+# Name a traced graph. Registering a backend returns a new graph and leaves the original intact.
+pub use tensor_register as register
+pub use tensor_implementation as implementation
+
+# The last derivative input is the seed. With saved = true, pass the forward output just before it.
+pub use tensor_vjp as vjp
+pub use tensor_jvp as jvp
+pub use tensor_with_vjp as with_vjp
+pub use tensor_with_jvp as with_jvp
+
+# Split the first input evenly along axis 0. Replicate other inputs on each shard.
+pub use tensor_shard_rows as shard_rows
+pub use tensor_with_row_shard as with_row_shard
+
+# Split X columns and W rows along K. Ranks start at zero. The last ranks receive the remainder.
+# Return a local matrix product graph. Sum rank outputs before adding bias and applying the activation.
+pub use tensor_shard_k as shard_k
+
+/// `Callable(A, B) -> R` takes two arguments. `Callable((A, B)) -> R` takes one tuple.
+/// `Callable<T, U>` takes one argument. Use f(a, b) for functions, closures and callable values.
+/// Implement multi-argument call by unpacking the tuple in order.
+pub trait Callable<T, U> {
+    type Error = Never
+    fn call(self, x: T) raises Self::Error -> U
+}
+
+pub trait Add<Rhs = Self> {
+    type Output
+    fn add(self, rhs: Rhs) -> Self::Output
+}
+
+pub trait Mul<Rhs = Self> {
+    type Output
+    fn mul(self, rhs: Rhs) -> Self::Output
+}
+
+pub trait Div<Rhs = Self> {
+    type Output
+    fn div(self, rhs: Rhs) -> Self::Output
+}
+
+/// x[key] borrows the receiver and returns the selected value.
+pub trait Index<K> {
+    type Output
+    type Error = Never
+    fn index(ref self, key: K) raises Self::Error -> Self::Output
+}
+
+/// x[key] = value requires a writable receiver and the matching Index output.
+pub trait IndexSet<K> {
+    type Output
+    type Error = Never
+    fn set_index(mut self, key: K, value: Self::Output) raises Self::Error -> Unit
+}
+
+pub use self::Callable as Fn
+
+pub struct Range<T> { pub start: T, pub end: T }
+
+impl Iterator for Range<i64> {
+    type Item = i64
+    fn next(mut self) -> Option<i64> {
+        start := self$start
+        if (start < self$end) {
+            self$start = start + 1
+            Some(start)
+        } else { None }
+    }
+}
+
+impl Iterator for Range<i32> {
+    type Item = i32
+    fn next(mut self) -> Option<i32> {
+        start := self$start
+        if (start < self$end) {
+            self$start = std::rust::primitive::i32::wrapping_add(start, 1)
+            Some(start)
+        } else { None }
+    }
+}

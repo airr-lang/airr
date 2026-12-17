@@ -1,0 +1,11 @@
+/// Escapes HTML text and optionally quotes.
+pub fn escape(s: String, quote: bool = true) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::escape(s, quote) }
+}
+
+/// Decodes named and numeric HTML character references.
+pub fn unescape(s: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::unescape(s) }
+}

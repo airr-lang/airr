@@ -1,0 +1,22 @@
+AirR
+
+Original AirR source is distributed under Apache-2.0 WITH LLVM-exception.
+See LICENSE. Third-party components retain their own terms.
+
+examples/binarytrees includes a port of binarytrees.rust from The Computer
+Language Benchmarks Game. See examples/binarytrees/LICENSE for its BSD terms.
+
+The modified Lean syntax grammar in vscode-airr/syntaxes comes from
+leanprover/vscode-lean4 at 99fbdb84384a8c54c3b5e48ab135b7f71395d60c.
+See the grammar header and vscode-airr/syntaxes/LICENSE-lean4 (Apache-2.0).
+
+std/pjrt_abi.rs contains generated Rust declarations from the OpenXLA
+PJRT C API header. Copyright 2022 The OpenXLA Authors. Apache-2.0.
+The generator in compiler/pjrt_bindings.rs selects the supported ABI.
+
+The .ndjson proof data in compiler/proof-ir/src was exported with Lean 4.
+Lean 4 is distributed under Apache-2.0. See proof-libs/source.lock for
+the Lean and Mathlib revisions. Mathlib is distributed under Apache-2.0.
+
+The unmodified Apache-2.0 license text is included in
+vscode-airr/syntaxes/LICENSE-lean4.

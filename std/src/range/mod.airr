@@ -1,0 +1,5 @@
+# Rust std::range
+# Rust source library/core/src/range.rs
+# https://doc.rust-lang.org/std/range/
+
+pub mod legacy

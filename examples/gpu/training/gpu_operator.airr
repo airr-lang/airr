@@ -1,0 +1,20 @@
+use std::ops
+
+# The two consecutive ReLU operations need only one device activation.
+fn reference(ref x, ref bias) { relu(relu(x + bias)) }
+fn compact(ref x, ref bias) { relu(x + bias) }
+
+spec := tensor_spec(f32, 4)
+base := ops.register("example.bias_relu.v1", forward = trace(reference, spec, spec))
+op := ops.implementation(base, "tensor_ir", trace(compact, spec, spec))
+print(op.output.shape)
+
+x := tensor([-2, -1, 0, 1], dtype = f32)
+bias := ones([4], dtype = f32)
+cpu := jit(op, device = "cpu")
+gpu_fn := jit(op, device = "cuda:0", backend = "tensor_ir")
+y := gpu_fn(x, bias)
+assert_eq(y, cpu(x, bias))
+println!("{}", explain(cpu))
+println!("{}", explain(gpu_fn))
+print(y)

@@ -1,0 +1,19 @@
+use std::gpu
+
+# Write floating-point distances and integer IDs in one launch. Leave the tail unchanged.
+fn measure(ref x, ref ids, mut squared, mut hit, n) {
+    i := gpu.global_idx(0)
+    if i < n {
+        squared[i] = x[i] * x[i]
+        hit[i] = ids[i]
+    }
+    ()
+}
+
+x := tensor([-2, 1, 3], dtype = f32)
+ids := tensor([7, 9007199254740993, 42])
+squared := tensor([-1, -1, -1, -1], dtype = f32)
+hit := tensor([-99, -99, -99, -99, -99])
+gpu.launch(measure, x, ids, mut squared, mut hit, 3, grid_dim = 1, block_dim = 4)
+print(squared)
+print(hit)

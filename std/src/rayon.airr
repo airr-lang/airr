@@ -1,0 +1,41 @@
+# Rayon splits contiguous inputs across its pool and collects results in input order.
+pub struct ParIter<T> { source: Vec<T> }
+pub struct ParMap<I, F> { source: I, transform: F }
+
+pub trait IntoParallelIterator {
+    type Item
+    fn par_iter(self) -> ParIter<Self::Item>
+}
+
+impl<T> IntoParallelIterator for Vec<T> {
+    type Item = T
+    fn par_iter(self) -> ParIter<T> { ParIter(source = self) }
+}
+
+pub trait ParallelIterator {
+    fn map<F>(self, f: F) -> ParMap<Self, F> { ParMap(source = self, transform = f) }
+    fn collect(self) { parallel_collect(self) }
+    fn reduce(self, identity, op) { parallel_reduce(self, identity, op) }
+}
+
+impl<T> ParallelIterator for ParIter<T> {}
+impl<I: ParallelIterator, F> ParallelIterator for ParMap<I, F> {}
+pub use parallel_join as join
+
+fn map_chunk(xs, transforms) {
+    out := std::vec::reserve_hint(vec![], length(xs))
+    for (x in xs) {
+        if (parallel_cancelled()) { break }
+        out = append(out, parallel_apply(transforms, x))
+    }
+    out
+}
+
+fn reduce_chunk(xs, transforms, identity, op) {
+    acc := identity()
+    for (x in xs) {
+        if (parallel_cancelled()) { break }
+        acc = op(acc, parallel_apply(transforms, x))
+    }
+    acc
+}

@@ -1,0 +1,21 @@
+use std::gpu
+use std::gpu::tile
+
+#[tile]
+fn column_sum(ref x, mut out) {
+    tile.store(mut out, tile.sum(x, axis = 0, block = 16))
+}
+
+#[tile]
+fn column_mean(ref x, mut out) {
+    tile.store(mut out, tile.mean(x, axis = 0, block = 16))
+}
+
+# Reduce 4101 entries per column to 65 partial sums, then two, then one.
+# The last group has five entries. Divide by 4101 only at the end for the mean.
+x := ones([4101, 3], dtype = f32, device = "cuda:0")
+side := gpu.stream(device = "cuda:0")
+s := launch(column_sum, x, tile_shape = [2], out_shape = [3], stream = side)
+m := launch(column_mean, x, tile_shape = [2], out_shape = [3], stream = side)
+print(to_cpu(s))
+print(to_cpu(m))

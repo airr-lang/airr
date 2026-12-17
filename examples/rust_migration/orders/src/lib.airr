@@ -1,0 +1,8 @@
+pub fn total(price: i64, quantity: i64) raises OverflowError -> i64 {
+    price * quantity
+}
+
+#[panic]
+pub fn total_or_panic(price: i64, quantity: i64) -> i64 {
+    total(price, quantity).unwrap()
+}

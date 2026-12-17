@@ -1,0 +1,51 @@
+use std::gpu::tile::*
+
+# A has one scale per row and K group. W shares a scale across each N by K group.
+#[tile]
+fn block_dot<const BN: i64, const BK: i64>(a, w, a_scale, w_scale, out) {
+    m := tile.id(0)
+    n := tile.id(1)
+    zero := tile.zeros(c(16, BN), dtype = f32)
+    acc := zero
+    k := 0
+    while (k < a_scale$shape[1]) {
+        left := load(a, index = c(m, k), shape = c(16, BK), padding = 0)
+        right := load(w, index = c(n, k), shape = c(BN, BK), padding = 0)
+        sa := load(a_scale, index = c(m, k), shape = c(16, 1), padding = 0)
+        sw := load(w_scale, index = c(n, k), shape = c(1, 1), padding = 0)
+        part := mma(left, tile.permute(right, axes = c(1, 0)), zero)
+        acc = acc + part * (sa * sw)
+        k = k + 1
+    }
+    store(out, tile.cast(acc, dtype = out$dtype))
+}
+
+pub fn matmul<const BN: i64, const BK: i64>(a, w, a_scale, w_scale, out_dtype = f16)
+    raises ShapeError | TypeError | BackendError | IndexError | OverflowError -> Tensor {
+    const assert BN > 0 && BK > 0
+    if (a$dtype != E4M3FN || w$dtype != E4M3FN || a_scale$dtype != f32 || w_scale$dtype != f32) {
+        raise TypeError("matmul expects E4M3FN operands and f32 scales")
+    }
+    if (out_dtype != f16 && out_dtype != BF16 && out_dtype != f32) {
+        raise TypeError("out_dtype must be f16, BF16 or f32")
+    }
+    rank := length(a$shape)
+    if (rank < 2 || length(w$shape) != 2) { raise ShapeError("expected A[..., K] and W[N, K]") }
+    leading := a$shape[seq(0, rank - 2)]
+    m := prod(leading)
+    n := w$shape[0]
+    k := w$shape[1]
+    if (a$shape[rank - 1] != k) { raise ShapeError("A and W must have the same K") }
+    nk := if (k == 0) { 0 } else { 1 + (k - 1) / BK }
+    nn := if (n == 0) { 0 } else { 1 + (n - 1) / BN }
+    if (!identical(a_scale$shape, c(leading, nk))) { raise ShapeError("a_scale must have one scale per row and K group") }
+    if (!identical(w_scale$shape, c(nn, nk))) { raise ShapeError("w_scale must match the N and K groups") }
+    if (a$device != w$device || a$device != a_scale$device || a$device != w_scale$device) {
+        raise BackendError("matmul inputs must share one device")
+    }
+    if (k == 0 || m == 0 || n == 0) { return zeros(c(leading, n), dtype = out_dtype, device = a$device) }
+    y := launch(block_dot::<BN, BK>, a$reshape(c(m, k)), w, a_scale$reshape(c(m, nk)), w_scale,
+                tile_shape = c(16, BN), out_shape = c(m, n), out_dtype = out_dtype,
+                device = a$device, backend = "cutile")
+    y$reshape(c(leading, n))
+}

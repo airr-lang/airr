@@ -1,0 +1,49 @@
+pub fn join(left: String, right: String) -> String {
+    # SAFETY: The adapter joins two borrowed strings into owned text.
+    unsafe rust { airr_host_std::script_io::join(left, right) }
+}
+
+pub fn basename(path: String) -> String {
+    # SAFETY: The final component is copied before returning.
+    unsafe rust { path.rsplit('/').next().unwrap_or("").to_owned() }
+}
+
+pub fn dirname(path: String) -> String {
+    # SAFETY: Only UTF-8 component boundaries are used for splitting.
+    unsafe rust { airr_host_std::script_io::dirname(path) }
+}
+
+pub fn splitext(path: String) -> (String, String) {
+    # SAFETY: Both parts own their text.
+    unsafe rust { airr_host_std::script_io::splitext(path) }
+}
+
+pub fn abspath(path: String) -> Result<String, String> {
+    # SAFETY: The adapter validates the working directory before joining.
+    unsafe rust { airr_host_std::script_io::abspath(path) }
+}
+
+pub fn expanduser(path: String) -> Result<String, String> {
+    # SAFETY: The adapter validates the home directory before joining.
+    unsafe rust { airr_host_std::script_io::expanduser(path) }
+}
+
+pub fn exists(path: String) -> bool {
+    # SAFETY: Only a boolean escapes the borrowed path query.
+    unsafe rust { std::path::Path::new(path).exists() }
+}
+
+pub fn isfile(path: String) -> bool {
+    # SAFETY: Only a boolean escapes the borrowed path query.
+    unsafe rust { std::path::Path::new(path).is_file() }
+}
+
+pub fn isdir(path: String) -> bool {
+    # SAFETY: Only a boolean escapes the borrowed path query.
+    unsafe rust { std::path::Path::new(path).is_dir() }
+}
+
+pub fn getsize(path: String) -> Result<i64, String> {
+    # SAFETY: File length is checked before conversion to i64.
+    unsafe rust { airr_host_std::script_io::getsize(path) }
+}

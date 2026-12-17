@@ -1,0 +1,18 @@
+use std::gpu::tile
+
+# Sum matches in input order for each output position. Use zero for an empty position.
+#[tile]
+fn rows(ref x, ref ids, mut out) {
+    tile.store(mut out, tile.scatter_sum(x, rows = ids))
+}
+
+#[tile]
+fn columns(ref x, ref ids, mut out) {
+    tile.store(mut out, tile.scatter_sum(x, cols = ids))
+}
+
+x := tensor([[16777216,2,3], [1,5,6], [7,8,9], [-16777216,11,12], [13,14,15]], dtype = f32)
+r := tensor([0,0,2,0,-1], dtype = i64)
+c := tensor([2,4,2], dtype = i64)
+print(launch(rows, x, r, tile_shape = [2,2], out_shape = [3,3], device = "cuda:0"))
+print(launch(columns, x, c, tile_shape = [2,2], out_shape = [5,4], device = "cuda:0"))

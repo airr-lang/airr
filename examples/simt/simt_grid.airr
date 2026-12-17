@@ -1,0 +1,24 @@
+use std::gpu
+
+# Grid and block use [x, y]. Matrix shape uses [height, width].
+fn transform(ref x, mut scaled, factor, mut shifted, width, height) {
+    col := gpu.global_idx(0)
+    row := gpu.global_idx(1)
+    if col < width {
+        if row < height {
+            i := row * width + col
+            scaled[i] = x[i] * factor
+            shifted[i] = x[i] + factor
+        }
+    }
+    ()
+}
+
+x := tensor([[1, 2, 3], [4, 5, 6]], dtype = f32)
+factor := as_vector(x)[1]
+a := zeros([2, 3], dtype = f32)
+b := tensor([-1, -1, -1, -1, -1, -1, -1], dtype = f32)
+gpu.launch(transform, x, mut a, factor, mut b, 3, 2,
+           grid_dim = [2, 1], block_dim = [2, 4])
+print(a)
+print(b)

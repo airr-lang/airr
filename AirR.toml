@@ -1,0 +1,7 @@
+[workspace]
+layout = "in-place"
+inputs = [".cargo", "rust-toolchain.toml", "src", "compiler", "rust-repl", "std"]
+ignore = ["rust-repl/target/"]
+
+[repl]
+profile = "debug"

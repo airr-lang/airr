@@ -1,0 +1,14 @@
+use std::gpu::tile
+
+# Fit 257 columns into a tile of width 512. Merge valid pairs and carry an unpaired value to the next level.
+#[tile]
+fn softmax_long(ref x, mut out) {
+    a := tile.load(x, like = out, padding = -Inf)
+    m := tile.max(a, axis = 1, keepdims = true)
+    e := tile.exp(a - m)
+    s := tile.sum(e, axis = 1, keepdims = true)
+    tile.store(mut out, e / s)
+}
+
+x := ones([3,257], dtype = f32)
+print(launch(softmax_long, x, tile_shape = [2,512], device = "cuda:0"))

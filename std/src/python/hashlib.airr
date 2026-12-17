@@ -1,0 +1,56 @@
+pub struct Hash { state: DigestState }
+
+fn start(ref data: Vec<u8>, wide: bool) -> DigestState {
+    # SAFETY: The state consumes bytes synchronously without retaining the slice.
+    unsafe rust { airr_host_std::hashlib::State::new(data, wide) }
+}
+
+/// Starts a SHA-256 digest with optional initial bytes.
+/// h := hashlib.sha256()
+/// h.update("abc".as_bytes().to_vec())
+/// h.hexdigest()
+pub fn sha256(ref data: Vec<u8> = c()) -> Hash { Hash(state = start(data, false)) }
+
+/// Starts a SHA-512 digest with optional initial bytes.
+/// hashlib.sha512(c(0u8, 255u8)).hexdigest()
+pub fn sha512(ref data: Vec<u8> = c()) -> Hash { Hash(state = start(data, true)) }
+
+fn read_digest(path: String, digest: String) -> Result<DigestState, String> {
+    # SAFETY: The adapter owns the file and hashes it in fixed-size chunks.
+    unsafe rust { airr_host_std::hashlib::file_digest(path, digest) }
+}
+
+/// Reads a binary file by path in chunks. digest is "sha256" or "sha512".
+/// hashlib.file_digest("orders.csv", "sha256")?.hexdigest()
+pub fn file_digest(path: String, digest: String) -> Result<Hash, String> {
+    Ok(Hash(state = read_digest(path, digest)?))
+}
+
+fn extend_hash(ref state: DigestState, ref data: Vec<u8>) -> DigestState {
+    # SAFETY: The updated snapshot owns all state and borrows no input.
+    unsafe rust { state.updated(data) }
+}
+
+fn bytes_hash(ref state: DigestState) -> Vec<u8> {
+    # SAFETY: Finalize a snapshot and copy the fixed-size digest.
+    unsafe rust { state.digest() }
+}
+
+fn hex_hash(ref state: DigestState) -> String {
+    # SAFETY: Return the lowercase hexadecimal digest of a snapshot.
+    unsafe rust { state.hexdigest() }
+}
+
+impl Hash {
+    /// Appends bytes. Previously read digests remain valid.
+    pub fn update(mut self, ref data: Vec<u8>) -> Null {
+        self$state = extend_hash(self$state, data)
+        NULL
+    }
+
+    /// Returns 32 or 64 bytes without consuming this hash.
+    pub fn digest(ref self) -> Vec<u8> { bytes_hash(self$state) }
+
+    /// Returns lowercase hexadecimal text without consuming this hash.
+    pub fn hexdigest(ref self) -> String { hex_hash(self$state) }
+}

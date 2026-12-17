@@ -1,0 +1,14 @@
+# Rust std::ffi::os_str
+# Rust source library/std/src/ffi/os_str.rs
+# https://doc.rust-lang.org/std/ffi/os_str/
+
+pub struct OsString { bytes: Vec<u8> }
+pub trait OsStringExt {
+    fn into_string(self) -> Result<String, Self>
+}
+impl OsStringExt for OsString {
+    fn into_string(self) -> Result<String, Self> {
+        decoded := os_string_text(self$bytes)
+        if (decoded.0) { Ok(decoded.1) } else { Err(self) }
+    }
+}

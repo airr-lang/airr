@@ -1,0 +1,33 @@
+pub mod path
+
+pub fn getcwd() -> Result<String, String> {
+    # SAFETY: The adapter checks that the current path is UTF-8.
+    unsafe rust { airr_host_std::script_io::cwd() }
+}
+
+pub fn getenv(key: String) -> Result<Option<String>, String> {
+    # SAFETY: The adapter copies the environment value and checks UTF-8.
+    unsafe rust { airr_host_std::script_io::getenv(key) }
+}
+
+/// Returns entry names. Directory and UTF-8 errors return Err.
+/// os.listdir(".")?
+pub fn listdir(path: String) -> Result<Vec<String>, String> {
+    # SAFETY: Directory entries are returned as owned UTF-8 names.
+    unsafe rust { airr_host_std::script_io::listdir(path, false) }
+}
+
+pub fn getpid() -> i64 {
+    # SAFETY: The process ID fits in an i64.
+    unsafe rust { i64::from(std::process::id()) }
+}
+
+pub fn cpu_count() -> Result<i64, String> {
+    # SAFETY: Query the parallelism available to the current process.
+    unsafe rust { std::thread::available_parallelism().map(|n| n.get() as i64).map_err(|e| e.to_string()) }
+}
+
+pub fn walk(top: String) -> Result<Vec<(String, Vec<String>, Vec<String>)>, String> {
+    # SAFETY: Each row owns the directory path and both name lists.
+    unsafe rust { airr_host_std::filesearch::walk(top) }
+}

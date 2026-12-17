@@ -1,0 +1,22 @@
+# Build the proof from the pair returned by the worker. Only the integer
+# on the right of the equality leaves the proof checker.
+pub const fn cubes(goal: Goal) -> Option<Expr> {
+    rhs := goal.eq_rhs()?
+    total := goal.nat_value(rhs)?
+    code := goal.offload("cubes", total, device = "auto")?
+    if code <= 0 { return None }
+    a := code / 1000
+    b := code % 1000
+    if a < 1 || a > b || b > 128 { return None }
+    x := goal.mk_nat(a)?
+    y := goal.mk_nat(b)?
+    xx := goal.mk_nat_mul(x, x)?
+    yy := goal.mk_nat_mul(y, y)?
+    xxx := goal.mk_nat_mul(xx, x)?
+    yyy := goal.mk_nat_mul(yy, y)?
+    sum := goal.mk_nat_add(xxx, yyy)?
+    goal.mk_app("Eq::refl", sum)
+}
+
+pub proof fn taxicab() ensures 1 * 1 * 1 + 12 * 12 * 12 == 1729 by { cubes() }
+pub proof fn another() ensures 9 * 10 + 1 == 91 by { cubes() }

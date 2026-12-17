@@ -1,0 +1,19 @@
+# Strides count elements. Offsets count bytes. Views keep the original read-only storage.
+pub use gpu_layout_make as make
+pub use gpu_layout_make_tv as make_tv
+pub use gpu_layout_tiled_copy as tiled_copy
+pub use gpu_layout_mma_atom as mma_atom
+pub use gpu_layout_tiled_mma as tiled_mma
+pub use gpu_layout_size as size
+pub use gpu_layout_cosize as cosize
+pub use gpu_layout_offset as offset
+pub use gpu_layout_byte_offset as byte_offset
+pub use gpu_layout_mapping as mapping
+pub use gpu_layout_view as view
+pub use gpu_layout_transpose as transpose
+pub use gpu_layout_slice as slice
+pub use gpu_layout_local_tile as local_tile
+pub use gpu_layout_reshape as reshape
+pub use gpu_layout_contiguous as contiguous
+pub use gpu_layout_get as get
+pub use gpu_layout_copy as copy

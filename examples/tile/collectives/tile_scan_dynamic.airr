@@ -1,0 +1,15 @@
+use std::gpu
+use std::gpu::tile
+
+# A matrix scan crosses tiles. Scanning after tile.load gives only local prefixes.
+#[tile]
+fn prefix(ref x, mut out) {
+    tile.store(mut out, tile.cumsum(x, axis = 1))
+}
+
+s := gpu.stream(device = "cuda:0")
+for (n in c(1,4,5,21,0,21)) {
+    x := ones([3,n], dtype = f32, device = "cuda:0")
+    y := launch(prefix, x, tile_shape = [2,4], stream = s)
+    print(to_cpu(y))
+}

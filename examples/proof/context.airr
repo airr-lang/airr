@@ -1,0 +1,50 @@
+# The first matching hypothesis, starting with the most recent one.
+pub const fn from_local(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    target := ctx.get_main_target()?
+    match ctx.find_local_decl_with_type(target)? {
+        Some(h) => ctx.close_main_goal(h.term()),
+        None => ctx.fail("no matching local hypothesis"),
+    }
+}
+
+pub const fn my_rfl(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    target := ctx.get_main_target()?
+    let (lhs, rhs) = target.as_eq()?
+    if !ctx.is_def_eq(lhs, rhs)? {
+        return ctx.fail("sides are not definitionally equal")
+    }
+    proof := ctx.mk_eq_refl(lhs)?
+    ctx.close_main_goal(proof)
+}
+
+# Each call to from_local closes one goal. Stop before reaching a sibling
+# that was already present when this strategy started.
+pub const fn apply_then_assumption(mut ctx: ProofContext, step: Expr)
+    -> Result<Null, ProofError>
+{
+    before := length(ctx.get_goals()?)
+    ctx.apply(step)?
+    while length(ctx.get_goals()?) >= before {
+        from_local(mut ctx)?
+    }
+    Ok(NULL)
+}
+
+pub proof fn read_a(i: Nat, n: Nat, len_a: Nat)
+    requires active: i < n
+    requires ha: n <= len_a
+    ensures i < len_a
+by {
+    # The first branch needs n < len_a. Retry with n <= len_a.
+    apply_then_assumption(Nat::lt_trans)
+  |
+    apply_then_assumption(Nat::lt_of_lt_of_le)
+}
+
+pub proof fn keep(P: Prop, Q: Prop)
+    requires p: P
+    requires q: Q
+    ensures P
+by { from_local() }
+
+pub proof fn equal_sum() ensures 2 + 3 == 5 by { my_rfl() }

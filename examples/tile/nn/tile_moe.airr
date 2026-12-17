@@ -1,0 +1,19 @@
+use std::gpu::tile
+
+# Each row represents a route and each column an expert. Fill misses with -1.
+# Group by expert in one block. Align group starts to four and preserve input order within each group.
+#[tile]
+fn align(ref ids, mut out) {
+    expert := tile.broadcast(ids, axis = 0)
+    chosen := tile.logical_and(tile.valid(expert), expert == tile.coord(expert, axis = 1))
+    one := tile.where(chosen, 1, 0)
+    count := tile.sum(one, axis = 0, keepdims = true)
+    padded := tile.ceil(count / 4) * 4
+    start := tile.cumsum(padded, axis = 1) - padded
+    slot := tile.cumsum(one, axis = 0) - 1
+    tile.store(mut out, tile.where(chosen, start + slot, -1))
+}
+
+# Expert 1 is empty. Skip negative and out-of-range IDs.
+ids := tensor([2,0,2,4,0,2,2,-1,5,4,3,2], dtype = f32)
+print(launch(align, ids, tile_shape = [16,8], out_shape = [12,5], device = "cuda:0"))

@@ -1,0 +1,17 @@
+pub struct Uname { pub system: String, pub node: String, pub release: String, pub version: String, pub machine: String }
+
+fn info() -> (String, String, String, String, String) {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::uname() }
+}
+
+/// Returns the host kernel, node, release, version and architecture.
+pub fn uname() -> Uname {
+    u := info()
+    Uname(system = u.0, node = u.1, release = u.2, version = u.3, machine = u.4)
+}
+
+pub fn system() -> String { uname()$system }
+pub fn node() -> String { uname()$node }
+pub fn release() -> String { uname()$release }
+pub fn machine() -> String { uname()$machine }

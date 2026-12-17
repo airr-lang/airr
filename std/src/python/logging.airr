@@ -1,0 +1,29 @@
+pub struct Logger { pub name: String }
+
+/// Creates a logger writing LEVEL:name:message to stderr.
+pub fn getLogger(name: String = "root") -> Logger { Logger(name = name) }
+
+/// Sets the severity threshold. The default is WARNING.
+pub fn basicConfig(level: String = "WARNING") -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::configure(level) }
+}
+
+fn log(name: String, level: i64, msg: String) -> Null {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::log(name, level, msg) }
+}
+
+impl Logger {
+    pub fn debug(ref self, msg: String) -> Null { log(self$name.clone(), 0, msg) }
+    pub fn info(ref self, msg: String) -> Null { log(self$name.clone(), 1, msg) }
+    pub fn warning(ref self, msg: String) -> Null { log(self$name.clone(), 2, msg) }
+    pub fn error(ref self, msg: String) -> Null { log(self$name.clone(), 3, msg) }
+    pub fn critical(ref self, msg: String) -> Null { log(self$name.clone(), 4, msg) }
+}
+
+pub fn debug(msg: String) -> Null { log("root", 0, msg) }
+pub fn info(msg: String) -> Null { log("root", 1, msg) }
+pub fn warning(msg: String) -> Null { log("root", 2, msg) }
+pub fn error(msg: String) -> Null { log("root", 3, msg) }
+pub fn critical(msg: String) -> Null { log("root", 4, msg) }

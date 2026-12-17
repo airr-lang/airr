@@ -1,0 +1,34 @@
+use std::gpu
+
+# Scan each warp independently. Inactive lanes contribute zeros and only valid lanes write.
+fn scan(ref x, mut inclusive, mut exclusive, n) {
+    i := gpu.global_idx(0)
+    v := if i < n { x[i] } else { 0 }
+    through := gpu.warp.prefix_sum(v, exclusive = false)
+    before := gpu.warp.prefix_sum(v, exclusive = true)
+    if i < n {
+        inclusive[i] = through
+        exclusive[i] = before
+    }
+    ()
+}
+
+data := std::vec::from_elem(1, 67)
+for (i in 32..64) { data[i] = 2 }
+data[64] = 5
+data[65] = -2
+data[66] = 4
+x := tensor(data, device = "cuda:0")
+a := tensor(std::vec::from_elem(-99, 128), device = "cuda:0")
+b := tensor(std::vec::from_elem(-99, 128), device = "cuda:0")
+gpu.launch(scan, x, mut a, mut b, 67, grid_dim = 2, block_dim = 64)
+left := as_vector(to_cpu(a))
+right := as_vector(to_cpu(b))
+print(left[c(0, 31, 32, 63, 64, 65, 66)])
+print(right[c(0, 31, 32, 63, 64, 65, 66)])
+unchanged := true
+for (i in 67..128) {
+    if left[i] != -99 { unchanged = false }
+    if right[i] != -99 { unchanged = false }
+}
+print(unchanged)

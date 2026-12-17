@@ -1,0 +1,12 @@
+use std::gpu::tile
+
+#[tile]
+fn rows(ref x, mut out) {
+    tile.store(mut out, tile.sum(x, axis = 1, block = 4))
+}
+
+# Read the column count from each input. Check that the row count matches the output length.
+for (n in c(0, 256, 257, 320, 257)) {
+    x := ones([2, n], dtype = f32)
+    print(launch(rows, x, tile_shape = [2], out_shape = [2], device = "cuda:0"))
+}

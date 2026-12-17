@@ -1,0 +1,39 @@
+# Select rows from columns or compute derived columns.
+
+/// As the last parameter, collect zero or more named arguments in source order.
+pub struct Named<T> {
+    pub items: Vec<(String, T)>
+}
+
+/// As the last parameter, collect zero or more positional arguments in source order.
+pub struct Positional<T> {
+    pub items: Vec<T>
+}
+
+pub struct Rows {
+    pub source_len: i64
+    pub positions: Vec<i64>
+}
+
+pub fn all_rows<T>(column: Vec<T>) -> Rows {
+    Rows(source_len = length(column), positions = indices(column))
+}
+
+# Offsets refer to the current selection. The result still indexes the source.
+pub fn select(rows: Rows, offsets: Vec<i64>) -> Rows {
+    Rows(source_len = rows$source_len, positions = rows$positions[offsets])
+}
+
+pub fn take<T>(column: Vec<T>, rows: Rows) raises AssertionError | IndexError -> Vec<T> {
+    assert_eq(length(column), rows$source_len)
+    column[rows$positions]
+}
+
+pub fn map_column<T>(column: Vec<T>, rows: Rows, f) {
+    assert_eq(length(column), rows$source_len)
+    std::iter::map(rows$positions, |i| f(column[i])).collect()
+}
+
+pub fn filter_rows(rows: Rows, keep: Vec<bool>) raises ShapeError -> Rows {
+    Rows(source_len = rows$source_len, positions = rows$positions[keep])
+}

@@ -1,0 +1,8 @@
+# Rust std::os
+# Rust source library/std/src/os/mod.rs
+# https://doc.rust-lang.org/std/os/
+
+pub mod fd
+pub mod linux
+pub mod raw
+pub mod unix

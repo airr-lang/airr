@@ -1,0 +1,16 @@
+# A pure function can run at compile time and at runtime.
+fn twice(n: i64) -> i64 { n.wrapping_add(n) }
+const WIDTH: i64 = twice(2)
+const PER_PALLET: i64 = WIDTH * WIDTH
+const assert PER_PALLET == 16
+
+# Three or more boxes qualify for free shipping.
+const fn shipping(boxes: i64) -> i64 {
+    const assert boxes > 0
+    const if boxes >= 3 { 0 } else { 8 }
+}
+
+print(PER_PALLET)
+print(const { shipping(2) })
+print(const { shipping(3) })
+print(twice(5))

@@ -1,0 +1,7 @@
+{
+  "source_sha256": "a3bf46358bb8d3c1c4aafd253f9e63210bf723f1d86ac1c4341005b83e242fd3",
+  "origins.ndjson": "94d875239654d287f0bbd000ebf4458abf388d04eaf26b9ef66ea50c08846df5",
+  "Init-candidates.json": "e0994132dcb73aef7ce95605ad4dfb644797ccadd8b9cd71f2274e2a495c1dbf",
+  "Std-candidates.json": "853ae856d35e6bbbc5c0e49fd341e3ff08226ffb6cfff7b86e4fd36787e5f0eb",
+  "Mathlib-candidates.json": "26ba1bfd27d200379726fc2ac50e1d6961e6022b007c7e8a8faf4fe9cc963947"
+}

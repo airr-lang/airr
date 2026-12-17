@@ -1,0 +1,211 @@
+use super::Ty;
+use std::fmt::{self, Write};
+
+#[cfg_attr(feature = "compiler", pliron::derive::format)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PrintMacro {
+    Print,
+    Println,
+    Eprint,
+    Eprintln,
+}
+
+impl PrintMacro {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "print" => Self::Print,
+            "println" => Self::Println,
+            "eprint" => Self::Eprint,
+            "eprintln" => Self::Eprintln,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Print => "print",
+            Self::Println => "println",
+            Self::Eprint => "eprint",
+            Self::Eprintln => "eprintln",
+        }
+    }
+
+    pub fn newline(self) -> bool {
+        matches!(self, Self::Println | Self::Eprintln)
+    }
+
+    pub fn stderr(self) -> bool {
+        matches!(self, Self::Eprint | Self::Eprintln)
+    }
+}
+
+/// One format operation. Arguments are evaluated by AirR before formatting.
+/// The operands of the operation follow the placeholders, including repeats.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FormatPlan(pub Vec<FormatPiece>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum FormatPiece {
+    Text(String),
+    Hole(FormatSpec),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FormatSpec {
+    pub fill: Option<char>,
+    pub align: Option<char>,
+    pub sign: Option<char>,
+    pub alternate: bool,
+    pub zero_pad: bool,
+    pub width: Option<u16>,
+    pub precision: Option<u16>,
+    pub kind: String,
+}
+
+impl FormatSpec {
+    pub fn accepts(&self, ty: &Ty) -> bool {
+        if *ty == Ty::Null {
+            return matches!(self.kind.as_str(), "?" | "x?" | "X?");
+        }
+        if let Ty::RustNumber(n) = ty {
+            return match self.kind.as_str() {
+                "" | "?" | "e" | "E" | "x?" | "X?" => true,
+                "b" | "o" | "x" | "X" => *n != super::RustNumber::F32,
+                _ => false,
+            };
+        }
+        match self.kind.as_str() {
+            "" | "?" => matches!(
+                ty,
+                Ty::String | Ty::Char | Ty::Bool | Ty::I64 | Ty::Usize | Ty::U8 | Ty::F64
+            ),
+            "e" | "E" => matches!(ty, Ty::F64 | Ty::I64 | Ty::Usize | Ty::U8),
+            "b" | "o" | "x" | "X" => matches!(ty, Ty::I64 | Ty::Usize | Ty::U8),
+            "x?" | "X?" => matches!(
+                ty,
+                Ty::String | Ty::Char | Ty::Bool | Ty::I64 | Ty::Usize | Ty::U8 | Ty::F64
+            ),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn options(&self) -> fmt::FormattingOptions {
+        let mut options = fmt::FormattingOptions::new();
+        options
+            .fill(self.fill.unwrap_or(' '))
+            .align(match self.align {
+                Some('<') => Some(fmt::Alignment::Left),
+                Some('>') => Some(fmt::Alignment::Right),
+                Some('^') => Some(fmt::Alignment::Center),
+                _ => None,
+            })
+            .sign(match self.sign {
+                Some('+') => Some(fmt::Sign::Plus),
+                Some('-') => Some(fmt::Sign::Minus),
+                _ => None,
+            })
+            .alternate(self.alternate)
+            .sign_aware_zero_pad(self.zero_pad)
+            .width(self.width)
+            .precision(self.precision)
+            .debug_as_hex(match self.kind.as_str() {
+                "x?" => Some(fmt::DebugAsHex::Lower),
+                "X?" => Some(fmt::DebugAsHex::Upper),
+                _ => None,
+            });
+        options
+    }
+}
+
+impl FormatPlan {
+    pub fn specs(&self) -> impl Iterator<Item = &FormatSpec> {
+        self.0.iter().filter_map(|piece| match piece {
+            FormatPiece::Text(_) => None,
+            FormatPiece::Hole(spec) => Some(spec),
+        })
+    }
+
+    pub fn template(&self) -> String {
+        self.template_with_slots(None)
+    }
+
+    pub fn template_with_slots(&self, slots: Option<&[usize]>) -> String {
+        let mut slots = slots
+            .filter(|s| !s.iter().copied().eq(0..s.len()))
+            .into_iter()
+            .flatten();
+        let mut text = String::new();
+        for piece in &self.0 {
+            match piece {
+                FormatPiece::Text(s) => {
+                    for ch in s.chars() {
+                        text.push(ch);
+                        if matches!(ch, '{' | '}') {
+                            text.push(ch);
+                        }
+                    }
+                }
+                FormatPiece::Hole(spec) => {
+                    text.push('{');
+                    if let Some(slot) = slots.next() {
+                        write!(text, "{slot}").unwrap();
+                    }
+                    if *spec != FormatSpec::default() {
+                        text.push(':');
+                        text.extend(spec.fill);
+                        text.extend(spec.align);
+                        text.extend(spec.sign);
+                        if spec.alternate {
+                            text.push('#');
+                        }
+                        if spec.zero_pad {
+                            text.push('0');
+                        }
+                        if let Some(width) = spec.width {
+                            write!(text, "{width}").unwrap();
+                        }
+                        if let Some(precision) = spec.precision {
+                            write!(text, ".{precision}").unwrap();
+                        }
+                        text.push_str(&spec.kind);
+                    }
+                    text.push('}');
+                }
+            }
+        }
+        text
+    }
+}
+
+#[cfg(feature = "compiler")]
+mod ir {
+    use super::*;
+    use pliron::{
+        combine::Parser,
+        context::Context,
+        parsable::{Parsable, ParseResult, StateStream},
+        printable::{Printable, State},
+    };
+
+    impl Printable for FormatPlan {
+        fn fmt(&self, ctx: &Context, state: &State, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Printable::fmt(
+                &serde_json::to_string(self).map_err(|_| fmt::Error)?,
+                ctx,
+                state,
+                f,
+            )
+        }
+    }
+
+    impl Parsable for FormatPlan {
+        type Arg = ();
+        type Parsed = Self;
+        fn parse<'a>(input: &mut StateStream<'a>, _: ()) -> ParseResult<'a, Self> {
+            String::parser(())
+                .and_then(|text| serde_json::from_str::<Self>(&text))
+                .parse_stream(input)
+                .into()
+        }
+    }
+}

@@ -1,0 +1,38 @@
+use std::gpu
+
+# Read one value from each input per iteration. Prefetch x before the loop and read the last x on exit.
+fn alternate(ref x, ref y, mut out, n, rounds) {
+    t := gpu.thread_idx(0)
+    i := gpu.global_idx(0)
+    a := gpu.shared::<f32, 4>()
+    b := gpu.shared::<f32, 4>()
+    gpu.copy_async(mut a, x, n)
+    gpu.commit_group()
+    total := 0.0
+    r := 0
+    while r < rounds {
+        gpu.copy_async(mut b, y, n)
+        gpu.commit_group()
+        gpu.wait_group(1)
+        gpu.barrier()
+        total = total + a[t]
+        gpu.barrier()
+        gpu.copy_async(mut a, x, n)
+        gpu.commit_group()
+        gpu.wait_group(1)
+        gpu.barrier()
+        total = total + b[t]
+        gpu.barrier()
+        r = r + 1
+    }
+    gpu.wait_group(0)
+    gpu.barrier()
+    if i < n { out[i] = total + a[t] }
+    ()
+}
+
+x := tensor([1, 2, 3, 4, 5], dtype = f32)
+y := tensor([10, 20, 30, 40, 50], dtype = f32)
+out := zeros([5], dtype = f32)
+gpu.launch(alternate, x, y, mut out, 5, 2, grid_dim = 2, block_dim = 4)
+print(out)

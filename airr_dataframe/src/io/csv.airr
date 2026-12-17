@@ -1,0 +1,76 @@
+use crate::{Table, Query, Step}
+use std::table::Named
+use polars::io::csv as native
+
+pub enum CsvOption {
+    Text(String), Flag(bool), Number(i64), Names(Vec<String>), Positions(Vec<i64>),
+    Fields(Vec<(String, String)>)
+}
+
+impl From<String> for CsvOption {
+    fn from(value: String) -> Self { Self::Text(value) }
+}
+impl From<bool> for CsvOption {
+    fn from(value: bool) -> Self { Self::Flag(value) }
+}
+impl From<i64> for CsvOption {
+    fn from(value: i64) -> Self { Self::Number(value) }
+}
+impl From<Vec<String>> for CsvOption {
+    fn from(value: Vec<String>) -> Self { Self::Names(value) }
+}
+impl From<Vec<i64>> for CsvOption {
+    fn from(value: Vec<i64>) -> Self { Self::Positions(value) }
+}
+
+pub fn csv_fields(values: Named<String>) -> CsvOption { CsvOption::Fields(values$items) }
+
+fn settings(path: String, options: Named<CsvOption>) -> native::Options {
+    out := native::options(path)
+    for (pair in options$items) {
+        key := pair.0
+        match pair.1 {
+            CsvOption::Text(s) => native::text(mut out, key, s),
+            CsvOption::Flag(b) => native::flag(mut out, key, b),
+            CsvOption::Number(n) => native::number(mut out, key, n),
+            CsvOption::Names(v) => native::strings(mut out, key, v),
+            CsvOption::Positions(p) => native::indices(mut out, key, p),
+            CsvOption::Fields(fields) => {
+                keys := c::<String>()
+                values := c::<String>()
+                for (field in fields) {
+                    keys.push(field.0)
+                    values.push(field.1)
+                }
+                native::fields(mut out, key, keys, values)
+            }
+        }
+    }
+    move(out)
+}
+
+pub fn read_csv(path: String, options: Named<CsvOption>) -> Result<Table, String> {
+    input := settings(path, options)
+    frame := native::read(input)?
+    Ok(Table(data = move(frame)))
+}
+
+pub fn write_csv(ref x: Table, path: String, options: Named<CsvOption>) -> Result<Null, String> {
+    output := settings(path, options)
+    native::write(x$data, output)
+}
+
+#[cfg(all(feature = "api-lazy", feature = "io-csv-lazy"))]
+pub fn scan_csv(path: String, options: Named<CsvOption>) -> Query {
+    input := settings(path, options)
+    Query(source = polars::plan::csv(input), steps = c::<Step>())
+}
+
+#[cfg(all(feature = "api-lazy", feature = "io-csv-lazy"))]
+impl Query {
+    pub fn sink_csv(ref self, path: String, options: Named<CsvOption>) -> Result<Null, String> {
+        output := settings(path, options)
+        plan := crate::engine::build_plan(self.source, self.steps)?
+        polars::plan::sink_csv(plan, output)
+    }
+}

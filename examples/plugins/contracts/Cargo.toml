@@ -1,0 +1,14 @@
+[package]
+name = "example-contracts"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 WITH LLVM-exception"
+
+[workspace]
+
+[dependencies]
+airr-plugin = { path = "../../../compiler/plugin" }
+
+[[package.metadata.airr.syntax]]
+name = "verified"
+input = "airr.items.v1"

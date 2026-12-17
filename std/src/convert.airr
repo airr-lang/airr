@@ -1,0 +1,30 @@
+# Rust std::convert
+# Rust source library/core/src/convert/mod.rs
+# https://doc.rust-lang.org/std/convert/
+
+pub use as_f64
+pub use checked_f64
+pub use as_i64
+pub use as_u8
+pub use parse_int
+pub use parse_float
+
+pub enum Infallible {}
+
+pub trait From<T> {
+    fn from(value: T) -> Self
+}
+
+pub trait Into<T> {
+    fn into(self) -> T
+}
+
+impl<T, U: From<T>> Into<U> for T {
+    fn into(self) -> U { U::from(self) }
+}
+
+impl<T> From<T> for T {
+    fn from(value: T) -> Self { value }
+}
+
+pub fn identity<T>(value: T) -> T { value }

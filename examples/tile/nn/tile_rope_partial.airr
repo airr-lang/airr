@@ -1,0 +1,17 @@
+use std::gpu::tile
+
+# Rotate the first six columns across tile boundaries. Leave the seventh unchanged.
+#[tile]
+fn rotate(ref x, ref angles, mut out) {
+    a := tile.load(x, like = out)
+    b := tile.gather(x, cols = [3,4,5,0,1,2,6])
+    t := tile.load(angles, like = out)
+    j := tile.coord(a, axis = 1)
+    partner := tile.where(j < 3, -b, b)
+    r := a * tile.cos(t) + partner * tile.sin(t)
+    tile.store(mut out, tile.where(j < 6, r, a))
+}
+
+x := tensor([[1,2,3,4,5,6,7], [-1,0,1,2,3,4,5], [2,0,0,3,-1,2,-7]], dtype = f32)
+t := tensor([[0.0,0.0,0.0,0.0,0.0,0.0,1.0], [1.0,0.5,0.25,1.0,0.5,0.25,1.0], [2.0,1.0,0.5,2.0,1.0,0.5,1.0]], dtype = f32)
+print(launch(rotate, x, t, tile_shape = [2,4], device = "cuda:0"))

@@ -1,0 +1,43 @@
+use std::gpu
+use std::rng
+
+# Keep half the values in expectation and double the survivors. Index by global sample and feature.
+fn dropout(ref x, mut y, mut draws, key, start, width, height) {
+    col := gpu.global_idx(0)
+    row := gpu.global_idx(1)
+    if col < width {
+        if row < height {
+            i := row * width + col
+            sample := start.wrapping_add(row)
+            draw := rng.bits(key, sample, col)
+            draws[i] = draw
+            y[i] = if draw < 2147483648 { x[i] + x[i] } else { 0.0 }
+        }
+    }
+    ()
+}
+
+# Use a distinct invocation for the second call to the shared layer. Reuse the original key to replay the first.
+key := rng.key(seed = 42, purpose = 2, step = 9, invocation = 0)
+x := ones([15], dtype = f32)
+y := zeros([15], dtype = f32)
+draws := zeros([15], dtype = i64)
+gpu.launch(dropout, x, mut y, mut draws, key, 100, 5, 3,
+           grid_dim = [2, 2], block_dim = [4, 2])
+print(y)
+first := as_vector(draws)
+
+# Recompute the last two samples after changing the physical partition.
+tail := zeros([10], dtype = i64)
+values := zeros([10], dtype = f32)
+gpu.launch(dropout, x, mut values, mut tail, key, 101, 5, 2,
+           grid_dim = [1, 2], block_dim = [8, 1])
+replay := as_vector(tail)
+for (row in 0..2) {
+    for (col in 0..5) {
+        i := row * 5 + col
+        assert_eq(replay[i], first[i + 5])
+        assert_eq(replay[i], rng.bits(key, 101 + row, col))
+    }
+}
+print(values)

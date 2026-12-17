@@ -1,0 +1,113 @@
+use std::ops
+use std::gpu::layout
+
+const M: i64 = 16
+const K: i64 = 49
+const N: i64 = 8
+const CUT: i64 = K / 2
+const TAIL: i64 = K - CUT
+
+fn product(ref x, ref w) { x %*% w }
+fn add(ref a, ref b) { a + b }
+fn finish(ref total, ref bias) { relu(total + bias) }
+fn dense(ref x, ref w, ref bias) { finish(product(x, w), bias) }
+
+# Default to CPU. Use cuda for two ranks on one GPU or dual for one rank per GPU.
+fn place(ref x: Tensor<f32>, ref mode: String, rank: i64) -> Tensor<f32> {
+    if mode == "cpu" { to_cpu(x) } else {
+        if mode == "dual" && rank == 1 { to_device(x, "cuda:1") } else { to_device(x, "cuda:0") }
+    }
+}
+
+fn columns(ref x, start, width) {
+    v := layout.view(x, layout.make((M, K), (K, 1)))
+    layout.contiguous(layout.slice(v, origin = (0, start), shape = (M, width)))
+}
+fn rows(ref w, start, width) {
+    v := layout.view(w, layout.make((K, N), (N, 1)))
+    layout.contiguous(layout.slice(v, origin = (start, 0), shape = (width, N)))
+}
+
+args := process_args()
+assert(len(args) <= 2)
+mode := if len(args) == 1 { "cpu" } else { args[1] }
+assert(mode == "cpu" || mode == "cuda" || mode == "dual")
+
+xs := tensor_spec(f32, M, K)
+ws := tensor_spec(f32, K, N)
+bs := tensor_spec(f32, N)
+op := ops.register("example.product", trace(product, xs, ws))
+left := ops.shard_k(op, parts = 2, rank = 0)
+right := ops.shard_k(op, parts = 2, rank = 1)
+x := ones([M, K], dtype = f32)
+w := ones([K, N], dtype = f32)
+bias := ones([N], dtype = f32)
+seed := ones([M, 1], dtype = f32) %*% tensor([[1, 2, 3, 4, 5, 6, 7, 8]], dtype = f32)
+
+# Place the local inputs, replicated bias and upstream gradients ahead of time.
+x0 := place(columns(x, 0, CUT), mode, 0)
+w0 := place(rows(w, 0, CUT), mode, 0)
+x1 := place(columns(x, CUT, TAIL), mode, 1)
+w1 := place(rows(w, CUT, TAIL), mode, 1)
+b0 := place(bias, mode, 0)
+b1 := place(bias, mode, 1)
+s0 := place(seed, mode, 0)
+s1 := place(seed, mode, 1)
+
+# Each rank sends a 16 by 8 partial product of f32 values through the host.
+f0 := jit(left)
+f1 := jit(right)
+p0 := f0(x0, w0)
+p1 := f1(x1, w1)
+q0 := to_cpu(p0)
+q1 := to_cpu(p1)
+reduce := jit(trace(add, op.output, op.output))
+sum0 := reduce(p0, place(q1, mode, 0))
+sum1 := reduce(place(q0, mode, 1), p1)
+
+# Add bias and activate after reduction. Reuse the forward ReLU output in the backward pass.
+post := trace(finish, op.output, bs)
+activate := jit(post)
+back := jit(ops.vjp(post, 0, saved = true))
+db_local := jit(ops.vjp(post, 1, saved = true))
+
+y0 := activate(sum0, b0)
+y1 := activate(sum1, b1)
+v0 := back(sum0, b0, y0, s0)
+v1 := back(sum1, b1, y1, s1)
+dx0 := jit(ops.vjp(left, 0))
+dx1 := jit(ops.vjp(right, 0))
+dw0 := jit(ops.vjp(left, 1))
+dw1 := jit(ops.vjp(right, 1))
+gx0 := dx0(x0, w0, v0)
+gx1 := dx1(x1, w1, v1)
+gw0 := dw0(x0, w0, v0)
+gw1 := dw1(x1, w1, v1)
+gb0 := db_local(sum0, b0, y0, s0)
+gb1 := db_local(sum1, b1, y1, s1)
+
+# Compare dX by column and dW by row with the full CPU graph. Each db replica must match the full gradient.
+full := trace(dense, xs, ws, bs)
+dx := jit(ops.vjp(full, 0), device = "cpu")
+dw := jit(ops.vjp(full, 1), device = "cpu")
+db := jit(ops.vjp(full, 2), device = "cpu")
+gx := dx(x, w, bias, seed)
+gw := dw(x, w, bias, seed)
+gb := db(x, w, bias, seed)
+assert_eq(to_cpu(gx0), columns(gx, 0, CUT))
+assert_eq(to_cpu(gx1), columns(gx, CUT, TAIL))
+assert_eq(to_cpu(gw0), rows(gw, 0, CUT))
+assert_eq(to_cpu(gw1), rows(gw, CUT, TAIL))
+assert_eq(to_cpu(gb0), gb)
+assert_eq(to_cpu(gb1), gb)
+expected := dense(x, w, bias)
+out := to_cpu(y0)
+assert_eq(out, expected)
+assert_eq(to_cpu(y1), expected)
+
+# Adding bias to each partial product counts it twice.
+twice := relu((q0 + bias) + (q1 + bias))
+assert_eq(out, ones([M, N], dtype = f32) * tensor([[50]], dtype = f32))
+assert_eq(twice, ones([M, N], dtype = f32) * tensor([[51]], dtype = f32))
+println!("K={}+{} outputs={} once={} twice={}", CUT, TAIL, M*N, as_vector(out)[0], as_vector(twice)[0])
+print(gb)

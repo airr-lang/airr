@@ -1,0 +1,101 @@
+use crate::python::tempfile::TempFile
+use crate::python::sys::Input
+use crate::python::io::TextStream
+
+pub struct Value { node: TomlNode }
+
+fn parse(text: String) -> Result<TomlNode, String> {
+    # SAFETY: The parser validates the document and owns the parsed table.
+    unsafe rust { airr_host_std::tomllib::loads(text) }
+}
+
+/// Parses TOML text. Invalid syntax and duplicate keys return Err.
+/// cfg := tomllib.loads("workers = 4")?
+pub fn loads(text: String) -> Result<Value, String> { Ok(Value(node = parse(text)?)) }
+
+pub trait Source {
+    fn read_toml(ref self) -> Result<String, String>
+}
+
+fn read_path(path: String) -> Result<String, String> {
+    # SAFETY: Read the file as UTF-8, leaving no borrowed data behind.
+    unsafe rust { airr_host_std::tomllib::read_path(path) }
+}
+
+impl Source for String {
+    fn read_toml(ref self) -> Result<String, String> { read_path(self.clone()) }
+}
+impl Source for TempFile {
+    fn read_toml(ref self) -> Result<String, String> { self.read() }
+}
+impl Source for Input {
+    fn read_toml(ref self) -> Result<String, String> { self.read() }
+}
+
+impl Source for TextStream {
+    fn read_toml(ref self) -> Result<String, String> { self.read() }
+}
+
+/// Reads a UTF-8 path or text stream from its current position.
+/// cfg := tomllib.load("AirR.toml")?
+pub fn load<T: Source>(ref fp: T) -> Result<Value, String> { loads(fp.read_toml()?) }
+
+fn member(ref node: TomlNode, key: String) -> Option<TomlNode> {
+    # SAFETY: A child owns its value independently of the borrowed parent.
+    unsafe rust { node.get(key) }
+}
+
+fn element(ref node: TomlNode, index: i64) -> Option<TomlNode> {
+    # SAFETY: Signed indices are checked before lookup.
+    unsafe rust { node.at(index) }
+}
+
+fn names(ref node: TomlNode) -> Vec<String> {
+    # SAFETY: Only owned keys leave the adapter.
+    unsafe rust { node.keys() }
+}
+
+fn string_value(ref node: TomlNode) -> Option<String> {
+    # SAFETY: Copy a string only if the TOML type matches.
+    unsafe rust { node.value().as_str().map(str::to_owned) }
+}
+
+fn integer_value(ref node: TomlNode) -> Option<i64> {
+    # SAFETY: TOML integers have the same signed width.
+    unsafe rust { node.value().as_integer() }
+}
+
+fn float_value(ref node: TomlNode) -> Option<f64> {
+    # SAFETY: Copy the float without coercing other types.
+    unsafe rust { node.value().as_float() }
+}
+
+fn bool_value(ref node: TomlNode) -> Option<bool> {
+    # SAFETY: Copy the boolean only if the type matches.
+    unsafe rust { node.value().as_bool() }
+}
+
+fn datetime_value(ref node: TomlNode) -> Option<String> {
+    # SAFETY: Return the TOML date or time as owned ISO text.
+    unsafe rust { node.value().as_datetime().map(ToString::to_string) }
+}
+
+impl Value {
+    /// Returns None for a missing key or a non-table.
+    /// cfg.get("workers")
+    pub fn get(ref self, key: String) -> Option<Value> {
+        match member(self$node, key) { Some(item) => Some(Value(node = move(item))), None => None }
+    }
+
+    /// Returns the array item at a zero-based index, or None.
+    pub fn at(ref self, index: i64) -> Option<Value> {
+        match element(self$node, index) { Some(item) => Some(Value(node = move(item))), None => None }
+    }
+
+    pub fn keys(ref self) -> Vec<String> { names(self$node) }
+    pub fn as_str(ref self) -> Option<String> { string_value(self$node) }
+    pub fn as_integer(ref self) -> Option<i64> { integer_value(self$node) }
+    pub fn as_float(ref self) -> Option<f64> { float_value(self$node) }
+    pub fn as_bool(ref self) -> Option<bool> { bool_value(self$node) }
+    pub fn as_datetime(ref self) -> Option<String> { datetime_value(self$node) }
+}

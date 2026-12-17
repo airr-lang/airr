@@ -1,0 +1,76 @@
+# File formats are enabled independently of the query entry points.
+use super::{Table, Query, Step}
+#[cfg(all(feature = "engine-polars", any(feature = "io-csv", feature = "io-ipc", feature = "io-parquet", feature = "io-ipc-stream", feature = "io-json")))]
+use polars::io as native
+
+#[cfg(all(feature = "engine-polars", feature = "io-csv"))]
+mod csv
+#[cfg(all(feature = "engine-polars", feature = "io-csv"))]
+pub use self::csv::{CsvOption, csv_fields, read_csv, write_csv}
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-csv-lazy"))]
+pub use self::csv::scan_csv
+
+#[cfg(all(feature = "engine-polars", feature = "io-ipc"))]
+pub fn read_ipc(path: String) -> Result<Table, String> {
+    frame := native::read_ipc(path)?
+    Ok(Table(data = move(frame)))
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-ipc"))]
+pub fn write_ipc(ref x: Table, path: String) -> Result<Null, String> {
+    native::write_ipc(x$data, path)
+}
+
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-ipc-lazy"))]
+pub fn scan_ipc(path: String) -> Query {
+    Query(source = polars::plan::ipc(path), steps = c::<Step>())
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-parquet"))]
+pub fn read_parquet(path: String) -> Result<Table, String> {
+    frame := native::read_parquet(path)?
+    Ok(Table(data = move(frame)))
+}
+
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-parquet"))]
+pub fn scan_parquet(path: String) -> Query {
+    Query(source = polars::plan::parquet(path), steps = c::<Step>())
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-parquet"))]
+pub fn write_parquet(ref x: Table, path: String) -> Result<Null, String> {
+    native::write_parquet(x$data, path)
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-ipc-stream"))]
+pub fn read_ipc_stream(path: String) -> Result<Table, String> {
+    frame := native::read_ipc_stream(path)?
+    Ok(Table(data = move(frame)))
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-ipc-stream"))]
+pub fn write_ipc_stream(ref x: Table, path: String) -> Result<Null, String> {
+    native::write_ipc_stream(x$data, path)
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub fn read_json(path: String) -> Result<Table, String> {
+    frame := native::read_json(path, false)?
+    Ok(Table(data = move(frame)))
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub fn write_json(ref x: Table, path: String) -> Result<Null, String> {
+    native::write_json(x$data, path, false)
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub fn read_ndjson(path: String) -> Result<Table, String> {
+    frame := native::read_json(path, true)?
+    Ok(Table(data = move(frame)))
+}
+
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub fn write_ndjson(ref x: Table, path: String) -> Result<Null, String> {
+    native::write_json(x$data, path, true)
+}

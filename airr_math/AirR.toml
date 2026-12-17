@@ -1,0 +1,11 @@
+[package]
+name = "airr_math"
+version = "0.1.0"
+
+[features]
+default = ["real"]
+real = []
+int-algebra = []
+
+[proof]
+axioms = "lean-compatible"

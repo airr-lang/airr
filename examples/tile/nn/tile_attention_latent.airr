@@ -1,0 +1,61 @@
+use std::gpu
+use std::gpu::layout
+use std::gpu::tile
+
+# Two heads share a 5 by 2 low-rank KV cache. The positional parts of Q and K are already rotated.
+#[tile]
+fn product(ref a, ref b, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(a, b, bias, block = 2))
+}
+
+#[tile]
+fn transpose_cache(ref x, mut out) {
+    a := tile.load(x, index = [tile.id(1), tile.id(0)], shape = [4,2])
+    tile.store(mut out, tile.permute(a, axes = [1,0]))
+}
+
+#[tile]
+fn add_position(ref qr, ref krt, ref content, mut out) {
+    tile.store(mut out, tile.matmul(qr, krt, content, block = 2) * 0.5)
+}
+
+#[tile]
+fn probabilities(ref scores, ref lengths, mut out) {
+    a := tile.load(scores, like = out)
+    n := tile.broadcast(lengths, axis = 0)
+    row := tile.coord(a, axis = 0)
+    position := row - tile.floor(row / 3) * 3 + 2
+    j := tile.coord(a, axis = 1)
+    live := tile.logical_and(j <= position, j < n)
+    masked := tile.where(live, a, -Inf)
+    m := tile.max(masked, axis = 1, keepdims = true)
+    e := tile.exp(masked - tile.where(m > -Inf, m, 0))
+    total := tile.sum(e, axis = 1, keepdims = true)
+    tile.store(mut out, e / tile.where(total > 0, total, 1))
+}
+
+s := gpu.stream(device = "cuda:0")
+cache := tensor([[1,2],[-1,0],[2,1],[0,2],[3,-1]], dtype = f32, device = "cuda:0")
+q := tensor([[[1,2],[0,-1],[1,1]], [[2,-1],[1,0],[0,1]]], dtype = f32, device = "cuda:0")
+wkt := tensor([[[1,-1],[0,2]], [[-1,2],[1,0]]], dtype = f32, device = "cuda:0")
+wv := tensor([[[1,0],[2,1]], [[-1,1],[0,2]]], dtype = f32, device = "cuda:0")
+qr := tensor([[1,0],[-1,1],[0,2],[2,1],[0,1],[1,1]], dtype = f32, device = "cuda:0")
+krt := tensor([[1,0,1,-1,2],[0,1,1,-2,3]], dtype = f32, device = "cuda:0")
+lengths := tensor([5,0,5, 5,2,4], dtype = f32, device = "cuda:0")
+zh := zeros([2,3,2], dtype = f32, device = "cuda:0")
+zs := zeros([6,5], dtype = f32, device = "cuda:0")
+zc := zeros([6,2], dtype = f32, device = "cuda:0")
+
+# Move each head's K projection to the queries. Multiply all queries by the same transposed cache.
+latent_q := launch(product, q, wkt, zh, tile_shape = [2,2], out_shape = [2,3,2], stream = s)
+rows := layout.contiguous(layout.view(latent_q, layout.make([6,2], [2,1])))
+ct := launch(transpose_cache, cache, tile_shape = [2,4], out_shape = [2,5], stream = s)
+content := launch(product, rows, ct, zs, tile_shape = [2,4], out_shape = [6,5], stream = s)
+scores := launch(add_position, qr, krt, content, tile_shape = [2,4], out_shape = [6,5], stream = s)
+p := launch(probabilities, scores, lengths, tile_shape = [4,8], stream = s)
+
+# Combine in the low-rank space before applying each V projection. Avoid expanding K and V per head.
+summary := launch(product, p, cache, zc, tile_shape = [2,2], out_shape = [6,2], stream = s)
+heads := layout.contiguous(layout.view(summary, layout.make([2,3,2], [6,2,1])))
+y := launch(product, heads, wv, zh, tile_shape = [2,2], out_shape = [2,3,2], stream = s)
+print(to_cpu(y))

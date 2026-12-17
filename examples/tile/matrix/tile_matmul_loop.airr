@@ -1,0 +1,20 @@
+use std::gpu::tile
+
+# Loop over three full K blocks on the device. Accumulate the last element separately.
+#[tile]
+fn ordered(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(x, y, bias, block = 16))
+}
+
+#[tile]
+fn grouped(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.mma(x, y, bias, block = 16))
+}
+
+a := ones([3,49], dtype = BF16)
+b := ones([49,5], dtype = BF16)
+c := ones([3,5], dtype = f32)
+p := launch(ordered, a, b, c, tile_shape = [2,8], out_shape = [3,5], device = "cuda:0")
+q := launch(grouped, a, b, c, tile_shape = [2,8], out_shape = [3,5], device = "cuda:0")
+print(p)
+print(q)

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "mathlib_revision": "1748a5294ba31904ea733d2a355efc95074b5fa3",
+  "lake_manifest_git_blob": "0743b22cef578101f95e49e9e8bef97babd6cb46",
+  "source_sha256": "a3bf46358bb8d3c1c4aafd253f9e63210bf723f1d86ac1c4341005b83e242fd3",
+  "origins_sha256": "39afbb39fbbb673778a95ee5960aa5ffb3bdc03883ce99f451d76da2693ef016",
+  "toolchain": {
+    "exporter": {
+      "name": "lean4export",
+      "version": "3.1.0"
+    },
+    "format": {
+      "version": "3.1.0"
+    },
+    "lean": {
+      "githash": "97c12b4b3a30da846df0acb6ea9bedffa21428ea",
+      "version": "4.37.0-rc2"
+    }
+  }
+}

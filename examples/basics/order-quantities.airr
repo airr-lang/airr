@@ -1,0 +1,21 @@
+use std::i64::from_str
+
+fn read_qty(text: String) -> Result<i64, String> {
+    qty := from_str(text).map_err(|error| s"quantity must be an integer")?
+    if (qty < 0) { Err(s"quantity cannot be negative") } else { Ok(qty) }
+}
+
+previous_qty := 3
+qty := match read_qty(s"-1") {
+    Ok(n) => n
+    Err(message) => { print(message); previous_qty }
+}
+print(qty)
+
+results := map(c(s"2", s"-1", s"3"), read_qty).collect()
+for (r in results) {
+    match r {
+        Ok(n) => { print(n); NULL }
+        Err(message) => { print(message); NULL }
+    }
+}

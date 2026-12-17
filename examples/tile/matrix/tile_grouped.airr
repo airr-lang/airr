@@ -1,0 +1,15 @@
+use std::gpu::tile
+
+# Each groups row holds [M,N,K]. Pack each operand by group in row-major order.
+#[tile]
+fn grouped(ref a, ref b, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(a, b, bias, block = 2))
+}
+
+a := tensor([1,2,3, -1,0,2, 1,-1,2,1,3], dtype = FP16)
+b := tensor([1,2,3, 1,0,0, 0,1,0, 0,0,1, 1,1,1, 2,1,-1], dtype = FP16)
+bias := tensor([1,-2, 1,2,3, -1,2,3,-4], dtype = f32)
+y := launch(grouped, a, b, bias, tile_shape = [2,2],
+            groups = [[2,1,3], [1,3,5], [2,2,0]], device = "cuda:0")
+# The first two groups produce two and three entries. The last has K = 0 and preserves four bias values.
+print(y)

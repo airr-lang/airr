@@ -1,0 +1,25 @@
+use std::gpu
+
+# Two CPU squaring steps separate three GPU stages. Each stage needs only four f32 values.
+fn transform(ref x, ref bias) {
+    a := x + bias
+    b := a * a
+    c1 := b + bias
+    d := c1 * c1
+    relu(d)
+}
+
+g := trace(transform, tensor_spec(f32, 4), tensor_spec(f32, 4))
+f := jit(g, device = "cuda:0", fallback = "cpu")
+s := gpu.stream()
+gpu.set_pool_limit(s, bytes = 64)
+x := tensor([0, 1, 2, 3], dtype = f32, device = "cuda:0")
+bias := ones([4], dtype = f32, device = "cuda:0")
+y := f(x, bias, stream = s)
+print(to_cpu(y))
+println!("{}", gpu.memory_info(s))
+
+# Release idle storage only. Published results must remain readable.
+gpu.set_pool_limit(s, bytes = 0)
+println!("{}", gpu.memory_info(s))
+print(to_cpu(y))

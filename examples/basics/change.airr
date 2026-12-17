@@ -1,0 +1,6 @@
+// Pay 50 for three items costing 12 each.
+unit_price := 12
+quantity := 3
+paid := 50
+change := paid - unit_price * quantity
+print(change)

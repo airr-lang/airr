@@ -1,0 +1,35 @@
+use std::gpu
+use std::gpu::tile
+
+# Reduce whole rows and broadcast each result to all its tiles. Keep intermediates on one device stream.
+#[tile]
+fn maxima(ref x, mut out) {
+    tile.store(mut out, tile.max(x, axis = 1, block = 16))
+}
+
+#[tile]
+fn numerator(ref x, ref maxima, mut out) {
+    a := tile.load(x, like = out)
+    m := tile.broadcast(maxima, axis = 0)
+    tile.store(mut out, tile.exp(a - m))
+}
+
+#[tile]
+fn totals(ref x, mut out) {
+    tile.store(mut out, tile.sum(x, axis = 1, block = 16))
+}
+
+#[tile]
+fn normalize(ref x, ref totals, mut out) {
+    a := tile.load(x, like = out)
+    s := tile.broadcast(totals, axis = 0)
+    tile.store(mut out, a / s)
+}
+
+side := gpu.stream(device = "cuda:0")
+x := ones([3,257], dtype = f32, device = "cuda:0")
+m := launch(maxima, x, tile_shape = [2], out_shape = [3], stream = side)
+e := launch(numerator, x, m, tile_shape = [2,16], stream = side)
+s := launch(totals, e, tile_shape = [2], out_shape = [3], stream = side)
+y := launch(normalize, e, s, tile_shape = [2,16], stream = side)
+print(to_cpu(launch(totals, y, tile_shape = [2], out_shape = [3], stream = side)))

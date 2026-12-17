@@ -1,0 +1,8 @@
+# Rust std::ffi
+# Rust source library/std/src/ffi/os_str.rs
+# https://doc.rust-lang.org/std/ffi/
+
+pub mod c_str
+pub mod os_str
+
+pub use self::os_str::OsString

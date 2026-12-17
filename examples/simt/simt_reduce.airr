@@ -1,0 +1,21 @@
+use std::gpu
+
+# Use 64 threads per block. The first thread of each warp and block writes its respective result.
+fn dot(ref x, ref y, n, mut by_warp, mut by_block) {
+    i := gpu.global_idx(0)
+    b := gpu.block_idx(0)
+    value := if i < n { x[i] * y[i] } else { 0.0 }
+    w := gpu.warp.sum(value)
+    total := gpu.block.sum(value)
+    if gpu.lane_id() == 0 { by_warp[2 * b + gpu.warp_id()] = w }
+    if gpu.thread_idx(0) == 0 { by_block[b] = total }
+    ()
+}
+
+x := ones([70], dtype = f32)
+y := tensor(std::vec::from_elem(2, 70), dtype = f32)
+warps := zeros([4], dtype = f32)
+blocks := zeros([2], dtype = f32)
+gpu.launch(dot, x, y, 70, mut warps, mut blocks, grid_dim = 2, block_dim = 64)
+print(warps)
+print(blocks)

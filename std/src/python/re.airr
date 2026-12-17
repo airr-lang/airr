@@ -1,0 +1,72 @@
+pub struct Pattern { source: String }
+pub struct Match { text: String, start: i64, end: i64 }
+
+impl Match {
+    pub fn group(ref self) -> String { self$text.clone() }
+    pub fn span(ref self) -> (i64, i64) { (self$start, self$end) }
+}
+
+fn validate(pattern: String) -> Result<String, String> {
+    # SAFETY: Validate the expression and return its owned source.
+    unsafe rust { airr_host_std::text_pattern::validate(pattern) }
+}
+
+pub fn compile(pattern: String) -> Result<Pattern, String> {
+    Ok(Pattern(source = validate(pattern)?))
+}
+
+pub fn escape(text: String) -> String {
+    # SAFETY: The escaped expression owns its text.
+    unsafe rust { airr_host_std::text_pattern::escape(text) }
+}
+
+fn locate(pattern: String, text: String, full: bool) -> Result<Option<(String, i64, i64)>, String> {
+    # SAFETY: Matched text is copied and offsets count Unicode scalars.
+    unsafe rust { airr_host_std::text_pattern::search(pattern, text, full) }
+}
+
+fn matched(hit: Option<(String, i64, i64)>) -> Option<Match> {
+    match hit {
+        Some(m) => Some(Match(text = m.0, start = m.1, end = m.2))
+        None => None
+    }
+}
+
+/// Returns None on a miss. Invalid patterns return Err.
+/// re.search("[0-9]+", "N12")?
+pub fn search(pattern: String, text: String) -> Result<Option<Match>, String> {
+    Ok(matched(locate(pattern, text, false)?))
+}
+
+pub fn fullmatch(pattern: String, text: String) -> Result<Option<Match>, String> {
+    Ok(matched(locate(pattern, text, true)?))
+}
+
+pub fn finditer(pattern: String, text: String) -> Result<Vec<(String, i64, i64)>, String> {
+    # SAFETY: All match texts are owned and offsets count Unicode scalars.
+    unsafe rust { airr_host_std::text_pattern::finditer(pattern, text) }
+}
+
+pub fn findall(pattern: String, text: String) -> Result<Vec<String>, String> {
+    # SAFETY: The adapter rejects captures and copies each match.
+    unsafe rust { airr_host_std::text_pattern::findall(pattern, text) }
+}
+
+pub fn split(pattern: String, text: String) -> Result<Vec<String>, String> {
+    # SAFETY: The adapter returns owned substrings.
+    unsafe rust { airr_host_std::text_pattern::split(pattern, text) }
+}
+
+pub fn sub(pattern: String, repl: String, text: String) -> Result<String, String> {
+    # SAFETY: The replacement is literal and the result is owned.
+    unsafe rust { airr_host_std::text_pattern::sub(pattern, repl, text) }
+}
+
+impl Pattern {
+    pub fn search(ref self, text: String) -> Result<Option<Match>, String> { search(self$source.clone(), text) }
+    pub fn fullmatch(ref self, text: String) -> Result<Option<Match>, String> { fullmatch(self$source.clone(), text) }
+    pub fn findall(ref self, text: String) -> Result<Vec<String>, String> { findall(self$source.clone(), text) }
+    pub fn finditer(ref self, text: String) -> Result<Vec<(String, i64, i64)>, String> { finditer(self$source.clone(), text) }
+    pub fn split(ref self, text: String) -> Result<Vec<String>, String> { split(self$source.clone(), text) }
+    pub fn sub(ref self, repl: String, text: String) -> Result<String, String> { sub(self$source.clone(), repl, text) }
+}

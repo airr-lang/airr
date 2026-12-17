@@ -1,0 +1,128 @@
+use crate::python::numbers::Real
+
+/// The ratio of a circle's circumference to its diameter, rounded to f64.
+pub const pi: f64 = 3.141592653589793
+/// Euler's number, rounded to f64.
+pub const e: f64 = 2.718281828459045
+/// Twice pi, rounded to f64.
+pub const tau: f64 = 6.283185307179586
+
+/// Rounds up to i64. Non-finite or out-of-range values return Err.
+/// Accepts i64 or f64.
+/// math.ceil(-1.2)?
+pub fn ceil<T: Real>(x: T) -> Result<i64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::ceil(x) }
+}
+
+/// Rounds down to i64. Non-finite or out-of-range values return Err.
+/// Accepts i64 or f64.
+/// math.floor(-1.2)?
+pub fn floor<T: Real>(x: T) -> Result<i64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::floor(x) }
+}
+
+/// Square root. Negative values return Err.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.sqrt(9)?
+pub fn sqrt<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::sqrt(x) }
+}
+
+/// Natural exponential. Finite input that overflows returns Err.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.exp(1)?
+pub fn exp<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::exp(x) }
+}
+
+/// Natural logarithm or log to a positive f64 base other than 1. Requires x > 0.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.log(8, 2.0)?
+pub fn log<T: Real>(x: T, base: f64 = 2.718281828459045) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::log(x, base) }
+}
+
+/// Base-2 logarithm. Requires x > 0.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.log2(8)?
+pub fn log2<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::log2(x) }
+}
+
+/// Base-10 logarithm. Requires x > 0.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.log10(100)?
+pub fn log10<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::log10(x) }
+}
+
+/// Sine in radians. Infinite angles return Err.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.sin(math.pi / 2.0)?
+pub fn sin<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::sin(x) }
+}
+
+/// Cosine in radians. Infinite angles return Err.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.cos(0)?
+pub fn cos<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::cos(x) }
+}
+
+/// Tangent in radians. Infinite angles return Err.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.tan(0)?
+pub fn tan<T: Real>(x: T) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::tan(x) }
+}
+
+/// Euclidean length of two coordinates.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.hypot(3, 4.0)?
+pub fn hypot<T: Real, U: Real>(x: T, y: U) -> Result<f64, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::hypot(x, y) }
+}
+
+/// Compares with non-negative relative and absolute tolerances. NaN never matches.
+/// Accepts i64 or f64. Inexact i64 conversion to f64 returns Err.
+/// math.isclose(0, 0.0001, abs_tol = 0.001)?
+pub fn isclose<T: Real, U: Real>(a: T, b: U, rel_tol: f64 = 1e-9, abs_tol: f64 = 0.0) -> Result<bool, String> {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::isclose(a, b, rel_tol, abs_tol) }
+}
+
+/// True for finite values, including all i64 values.
+/// Accepts i64 or f64.
+/// math.isfinite(42)
+pub fn isfinite<T: Real>(x: T) -> bool {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::isfinite(x) }
+}
+
+/// True for positive and negative infinity.
+/// Accepts i64 or f64.
+/// math.isinf(Inf)
+pub fn isinf<T: Real>(x: T) -> bool {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::isinf(x) }
+}
+
+/// True for NaN.
+/// Accepts i64 or f64.
+/// math.isnan(NaN)
+pub fn isnan<T: Real>(x: T) -> bool {
+    # SAFETY: Only scalar values cross the boundary.
+    unsafe rust { airr_host_std::numbers::isnan(x) }
+}

@@ -1,0 +1,111 @@
+pub struct TextStream { state: StreamState }
+pub struct BinaryStream { state: StreamState }
+
+fn file(path: String, mode: String, binary: bool) -> Result<StreamState, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::Stream::open(path, mode, binary) }
+}
+
+fn memory(ref data: Vec<u8>) -> StreamState {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::Stream::memory(data) }
+}
+
+fn memory_text(text: String) -> StreamState {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::Stream::text_memory(text) }
+}
+
+/// Opens a UTF-8 file. Modes r, w, a and x accept + for updating.
+pub fn open(path: String, mode: String = "r") -> Result<TextStream, String> {
+    Ok(TextStream(state = file(path, mode, false)?))
+}
+
+/// Opens a file as bytes. Newlines and non-UTF-8 data are preserved.
+pub fn open_bytes(path: String, mode: String = "rb") -> Result<BinaryStream, String> {
+    Ok(BinaryStream(state = file(path, mode, true)?))
+}
+
+/// Creates a UTF-8 memory stream positioned at the start.
+pub fn StringIO(initial_value: String = "") -> TextStream { TextStream(state = memory_text(initial_value)) }
+
+/// Creates a binary memory stream positioned at the start.
+pub fn BytesIO(ref initial_bytes: Vec<u8> = c()) -> BinaryStream { BinaryStream(state = memory(initial_bytes)) }
+
+fn read_text(ref state: StreamState, size: i64, line: bool) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.text(size, line) }
+}
+
+fn read_bytes(ref state: StreamState, size: i64, line: bool) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.read(size, line) }
+}
+
+fn write_text(ref state: StreamState, data: String) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write_text(data) }
+}
+
+fn write_bytes(ref state: StreamState, ref data: Vec<u8>) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write(data) }
+}
+
+fn seek(ref state: StreamState, offset: i64, whence: i64) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.seek(offset, whence) }
+}
+
+fn tell(ref state: StreamState) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.tell() }
+}
+
+fn flush(ref state: StreamState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.flush() }
+}
+
+fn close(ref state: StreamState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.close() }
+}
+
+fn getvalue(ref state: StreamState) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.getvalue() }
+}
+
+fn get_text(ref state: StreamState) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.getvalue().and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())) }
+}
+
+impl TextStream {
+    /// Reads up to size characters, or all remaining data.
+    pub fn read(ref self, size: i64 = -1) -> Result<String, String> { read_text(self$state, size, false) }
+    pub fn readline(ref self, size: i64 = -1) -> Result<String, String> { read_text(self$state, size, true) }
+    pub fn write(ref self, data: String) -> Result<i64, String> { write_text(self$state, data) }
+    /// Seek from start (0), current position (1) or end (2). StringIO counts characters, files count bytes.
+    pub fn seek(ref self, offset: i64, whence: i64 = 0) -> Result<i64, String> { seek(self$state, offset, whence) }
+    pub fn tell(ref self) -> Result<i64, String> { tell(self$state) }
+    pub fn flush(ref self) -> Result<Null, String> { flush(self$state) }
+    pub fn close(ref self) -> Result<Null, String> { close(self$state) }
+    /// Available on memory streams only.
+    pub fn getvalue(ref self) -> Result<String, String> { get_text(self$state) }
+}
+
+impl BinaryStream {
+    /// Reads up to size bytes, or all remaining data.
+    pub fn read(ref self, size: i64 = -1) -> Result<Vec<u8>, String> { read_bytes(self$state, size, false) }
+    pub fn readline(ref self, size: i64 = -1) -> Result<Vec<u8>, String> { read_bytes(self$state, size, true) }
+    pub fn write(ref self, ref data: Vec<u8>) -> Result<i64, String> { write_bytes(self$state, data) }
+    /// Byte offset from start (0), current position (1) or end (2).
+    pub fn seek(ref self, offset: i64, whence: i64 = 0) -> Result<i64, String> { seek(self$state, offset, whence) }
+    pub fn tell(ref self) -> Result<i64, String> { tell(self$state) }
+    pub fn flush(ref self) -> Result<Null, String> { flush(self$state) }
+    pub fn close(ref self) -> Result<Null, String> { close(self$state) }
+    /// Available on memory streams only.
+    pub fn getvalue(ref self) -> Result<Vec<u8>, String> { getvalue(self$state) }
+}

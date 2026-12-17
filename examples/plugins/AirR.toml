@@ -1,0 +1,11 @@
+[compiler.plugins]
+algebra = { package = "example-algebra", path = "./algebra" }
+contracts = { package = "example-contracts", path = "./contracts" }
+placement = { package = "example-placement", path = "./placement" }
+
+[compiler.syntax]
+verified = "contracts/verified"
+
+[compiler.pipeline]
+after_check = ["algebra/fold_add_zero"]
+offload = "placement/local"

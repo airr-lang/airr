@@ -1,0 +1,16 @@
+# Rust std::thread
+# Rust source library/std/src/thread/functions.rs
+# https://doc.rust-lang.org/std/thread/
+
+pub struct Thread { thread_id: i64, label: (bool, String) }
+pub fn current() -> Thread { Thread(thread_id = thread_id(), label = thread_name()) }
+pub use thread_spawn as spawn
+pub use JoinHandle
+pub use thread_scope as scope
+
+pub trait ThreadExt { fn name(ref self) -> Option<Ref<String>> }
+impl ThreadExt for Thread {
+    fn name(ref self) -> Option<Ref<String>> {
+        if (self$label.0) { Some(self$label.1.as_str()) } else { None::<Ref<String>> }
+    }
+}

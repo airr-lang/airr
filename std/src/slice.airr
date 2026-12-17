@@ -1,0 +1,254 @@
+# Rust std::slice
+# Rust source library/core/src/slice/raw.rs
+# https://doc.rust-lang.org/std/slice/
+
+use std::ops::Callable
+use std::cmp::Ord
+use std::cmp::Ordering
+use std::cmp::TotalPreorder
+use std::cmp::Ordering::Less
+use std::cmp::Ordering::Equal
+use std::cmp::Ordering::Greater
+
+pub use slice_first as first
+pub use ByteView
+
+#[derive(Clone)]
+pub struct IndexError { pub message: String }
+
+pub trait ToVec<T> {
+    fn to_vec(ref self) -> Vec<T>
+}
+
+impl<T: Clone> ToVec<T> for Vec<T> {
+    fn to_vec(ref self) -> Vec<T> { self.clone() }
+}
+
+pub trait ByteViewExt {
+    fn len(self) -> i64
+    fn to_vec(self) -> Vec<u8>
+}
+
+impl ByteViewExt for ByteView {
+    fn len(self) -> i64 { length(self) }
+    fn to_vec(self) -> Vec<u8> { copy_bytes(self) }
+}
+
+pub struct ByteIter { bytes: ByteView, index: i64 }
+
+impl IntoIterator for ByteView {
+    type Item = u8
+    type IntoIter = ByteIter
+    fn into_iter(self) -> ByteIter { ByteIter(bytes = self, index = 0) }
+}
+
+impl Iterator for ByteIter {
+    type Item = u8
+    fn next(mut self) -> Option<u8> {
+        i := self$index
+        if (i < 0) { None } else {
+            if (i < length(self$bytes)) {
+                byte := self$bytes[i]
+                self$index = i + 1
+                Some(byte)
+            } else { None }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Iter<T> { pub values: Vec<T>, pub index: i64 }
+
+pub fn iter<T>(values: Vec<T>) -> Iter<T> { Iter(values = values, index = 0) }
+
+# Each pass merges adjacent sorted runs. Taking the left item on a tie
+# preserves input order among equal elements.
+fn run_end(start: i64, width: i64, n: i64) -> i64 {
+    match start.checked_add(width) {
+        Some(end) => if (end < n) { end } else { n }
+        None => n
+    }
+}
+
+pub fn sorted_by<T, F: Callable(T, T) -> Ordering>(values: Vec<T>, compare: F) raises F::Error | IndexError -> Vec<T> {
+    source := values
+    n := length(source)
+    width := 1
+    while (width < n) {
+        out := reserve_hint(c::<T>(), n)
+        start := 0
+        while (start < n) {
+            middle := run_end(start, width, n)
+            end := run_end(middle, width, n)
+            left := start
+            right := middle
+            while (left < middle) {
+                if (right < end) {
+                    if (compare(source[left], source[right]) == Greater) {
+                        out = append(out, source[right])
+                        right = right + 1
+                    } else {
+                        out = append(out, source[left])
+                        left = left + 1
+                    }
+                } else {
+                    out = append(out, source[left])
+                    left = left + 1
+                }
+            }
+            while (right < end) {
+                out = append(out, source[right])
+                right = right + 1
+            }
+            start = end
+        }
+        source = out
+        width = run_end(width, width, n)
+    }
+    source
+}
+
+pub fn sort<T: Ord>(x: Vec<T>) -> Vec<T> {
+    sorted_by(x, |a, b| a.cmp(b))
+}
+
+pub trait Sort {
+    fn sort(mut self) -> Null
+}
+impl<T: Ord> Sort for Vec<T> {
+    fn sort(mut self) -> Null {
+        self = std::slice::sort(self)
+        NULL
+    }
+}
+
+pub trait SortBy<T> {
+    fn sort_by<F: Callable(T, T) -> Ordering>(mut self, compare: F) raises F::Error | IndexError -> Null
+}
+
+impl<T> SortBy<T> for Vec<T> {
+    fn sort_by<F: Callable(T, T) -> Ordering>(mut self, compare: F) raises F::Error | IndexError -> Null {
+        self = sorted_by(self, compare)
+        NULL
+    }
+}
+
+# The checked refinement validates the output separately. A callable's
+# result type is inferred at the call to TotalPreorder::le.
+pub trait SortByKey<T> {
+    fn sort_by_key<K, F: Callable(T) -> K>(mut self, key: F) raises F::Error | IndexError -> Null
+}
+impl<T> SortByKey<T> for Vec<T> {
+    fn sort_by_key<K, F: Callable(T) -> K>(mut self, key: F) raises F::Error | IndexError -> Null {
+        self = sorted_by(self, |a, b| {
+            x := key(a)
+            y := key(b)
+            if TotalPreorder::le(x, y) {
+                if TotalPreorder::le(y, x) { Equal } else { Less }
+            } else { Greater }
+        })
+        NULL
+    }
+}
+
+impl<T> Iterator for Iter<T> {
+    type Item = T
+
+    fn size_hint(self) -> (i64, Option<i64>) {
+        i := self$index
+        n := length(self$values)
+        remaining := if (i < 0) { 0 } else { if (i > n) { 0 } else { n - i } }
+        (remaining, Some(remaining))
+    }
+
+    fn next(mut self) -> Option<T> {
+        i := self$index
+        if (i < 0) { None } else {
+            if (i < length(self$values)) {
+                value := self$values[i]
+                self$index = i + 1
+                Some(value)
+            } else { None }
+        }
+    }
+
+    fn fold<A, F: Callable(A, T) -> A>(self, init: A, f: F) raises F::Error -> A {
+        values := self$values
+        i := self$index
+        acc := init
+        while (i >= 0) {
+            if (i < length(values)) {
+                value := values[i]
+                i = i + 1
+                acc = f(acc, value)
+            } else { break }
+        }
+        acc
+    }
+}
+
+pub struct Chunks<T> { values: Vec<T>, width: i64, offset: i64 }
+
+pub trait SliceIter<T> {
+    fn iter(ref self) -> Iter<T>
+    fn chunks(ref self, width: i64) raises LengthError -> Chunks<T>
+}
+
+impl<T> SliceIter<T> for Vec<T> {
+    fn iter(ref self) -> Iter<T> { std::slice::iter(self) }
+    fn chunks(ref self, width: i64) raises LengthError -> Chunks<T> {
+        if (width <= 0) { checked_length(-1) }
+        Chunks(values = self, width = width, offset = 0)
+    }
+}
+
+impl<T> Iterator for Chunks<T> {
+    type Item = Vec<T>
+    fn next(mut self) -> Option<Vec<T>> {
+        start := self$offset
+        n := length(self$values)
+        if (start >= 0 && start < n) {
+            end := run_end(start, self$width, n)
+            self$offset = end
+            Some(self$values[start..end])
+        } else { None }
+    }
+}
+
+# Source identifies the original writable slice during borrow checking.
+pub struct IterMut<T, Source> { index: i64, length: i64 }
+pub struct MutElement<T, Source> { index: i64 }
+
+impl<T, Source> Iterator for IterMut<T, Source> {
+    type Item = MutElement<T, Source>
+    fn next(mut self) -> Option<Self::Item> {
+        i := self$index
+        self$index = i.checked_add(1).unwrap_or(i)
+        if (i >= 0 && i < self$length) {
+            Some(MutElement::<T, Source>(index = i))
+        } else { None }
+    }
+}
+
+# A yielded window borrows both the slice and this particular step of the cursor.
+pub struct WindowsMut<T, Source> { index: i64, length: i64, width: i64 }
+pub struct MutWindow<T, Source> { start: i64, end: i64 }
+
+pub trait LendingIterator {
+    type Item
+    fn next(mut self) -> Option<Self::Item>
+}
+
+impl<T, Source> LendingIterator for WindowsMut<T, Source> {
+    type Item = MutWindow<T, Source>
+    fn next(mut self) -> Option<Self::Item> {
+        start := self$index
+        self$index = start.saturating_add(1)
+        match start.checked_add(self$width) {
+            Some(end) => if (self$width > 0 && start >= 0 && end <= self$length) {
+                Some(MutWindow::<T, Source>(start = start, end = end))
+            } else { None }
+            None => None
+        }
+    }
+}

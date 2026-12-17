@@ -1,0 +1,13 @@
+# Arbitrary precision signed integers backed by num-bigint.
+pub use BigInt
+pub fn parse(text: String) raises ParseError -> BigInt { bigint_parse(text) }
+pub fn from_i64(value: i64) -> BigInt { bigint_from_i64(value) }
+pub trait BigIntExt {
+    fn to_string(self) -> String
+    fn div_rem(self, rhs: BigInt) raises DivisionByZeroError -> (BigInt, BigInt)
+}
+impl BigIntExt for BigInt {
+    fn to_string(self) -> String { bigint_text(self) }
+    fn div_rem(self, rhs: BigInt) raises DivisionByZeroError -> (BigInt, BigInt) { (self / rhs, self % rhs) }
+}
+impl Clone for BigInt { fn clone(self) -> Self { self } }

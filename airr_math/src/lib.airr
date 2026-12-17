@@ -1,0 +1,58 @@
+pub mod logic
+pub mod function
+pub mod set
+pub mod nat
+pub mod sequence
+pub mod sum
+pub mod monoid
+pub mod semiring
+pub mod ordered
+pub mod rat
+pub mod tactic
+#[cfg(feature = "int-algebra")]
+pub mod int
+
+# Specialize the monoid law to real multiplication.
+#[cfg(feature = "real")]
+pub proof fn pow_add(a: Real, m: Nat)
+    ensures forall |n: Nat|
+        Real::pow(a, m + n) == Real::pow(a, m) * Real::pow(a, n)
+by {
+    intro(n)
+    exact(monoid::pow_add(Real, 1, |x| |y| x * y, |x| |k| Real::pow(x, k),
+        a, m, Real::mul_one, Real::mul_assoc, Real::pow_zero, Real::pow_succ, n))
+}
+
+#[cfg(feature = "real")]
+pub proof fn bernoulli(x: Real)
+    requires above: -2 <= x
+    ensures forall |n: Nat| 1 + Real::ofNat(n) * x <= Real::pow(1 + x, n)
+by {
+    apply(ordered::one_add_mul_le_pow, Real, 0, 1, |a| |b| a + b, |a| |b| a * b,
+        |a| |b| a <= b, |i| Real::ofNat(i), |a| |k| Real::pow(a, k), x, Real::add_zero,
+        Real::add_comm, Real::add_assoc, Real::mul_assoc, Real::zero_mul, Real::one_mul,
+        Real::mul_one, Real::add_mul, Real::mul_add, Real::le_trans, Real::le_refl,
+        Real::le_add_of_nonneg_right, Real::mul_le_mul_of_nonneg_right, Eq::refl(Real::ofNat(0)),
+        Real::ofNat_succ, Real::pow_zero, Real::pow_succ, Real::sq_nonneg(x), Real::sq_nonneg(1 + x))
+    rw(Real::add_assoc(1, 1, x).symm(), Real::one_add_one())
+    exact(Real::nonneg_of_neg_le(above))
+}
+
+# The sum includes both 0 and n.
+#[cfg(feature = "real")]
+pub proof fn sum_mul_left(f: fn(Nat) -> Real, c: Real)
+    ensures forall |n: Nat|
+        Real::sum_from_zero(|i| c * f(i), n) == c * Real::sum_from_zero(f, n)
+by {
+    intro(n)
+    induction(n) {
+        zero => {
+            rw(Real::sum_from_zero_base(|i| c * f(i)), Real::sum_from_zero_base(f))
+        },
+        succ(k, ih) => {
+            rw(Real::sum_from_zero_step(|i| c * f(i), k), ih)
+            rw(Real::sum_from_zero_step(f, k),
+                Real::mul_add(c, Real::sum_from_zero(f, k), f(Nat::succ(k))))
+        },
+    }
+}

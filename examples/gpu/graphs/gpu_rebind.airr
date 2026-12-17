@@ -1,0 +1,31 @@
+use std::gpu
+
+fn inc(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] + 1.0 }
+    ()
+}
+
+fn twice(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] * 2.0 }
+    ()
+}
+
+fn step(mut x) {
+    # Allocate scratch space once during capture. Each launch uses different input and output buffers.
+    side := gpu.stream(device = "cuda:0")
+    tmp := x.clone()
+    gpu.launch(inc, x, mut tmp, 1, grid_dim = 1, block_dim = 4)
+    gpu.launch(twice, tmp, mut x, 1, grid_dim = 1, block_dim = 4, stream = side)
+    ()
+}
+
+x := tensor([1], dtype = f32, device = "cuda:0")
+commands := gpu.capture(step, mut x, device = "cuda:0")
+other := tensor([9], dtype = f32, device = "cuda:0")
+gpu.replay(commands, mut x)
+gpu.rebind(mut commands, from = x, to = mut other)
+gpu.replay(commands, mut other)
+print(to_cpu(x))
+print(to_cpu(other))

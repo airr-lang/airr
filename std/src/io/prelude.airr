@@ -1,0 +1,7 @@
+# Rust std::io::prelude
+# Rust source library/std/src/io/prelude.rs
+# https://doc.rust-lang.org/std/io/prelude/
+
+pub use std::io::Read
+pub use std::io::BufRead
+pub use std::io::Write

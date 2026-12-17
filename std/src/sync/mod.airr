@@ -1,0 +1,18 @@
+# Rust std::sync
+# Rust source library/std/src/sync/poison/mutex.rs
+# https://doc.rust-lang.org/std/sync/
+
+pub mod atomic
+pub mod mpsc
+
+pub struct PoisonError<T>(T)
+
+pub trait PoisonRecovery<T> {
+    fn into_inner(self) -> T
+}
+impl<T> PoisonRecovery<T> for PoisonError<T> {
+    fn into_inner(self) -> T {
+        let PoisonError(value) = move(self)
+        move(value)
+    }
+}

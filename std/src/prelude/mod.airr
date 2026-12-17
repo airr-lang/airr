@@ -1,0 +1,78 @@
+# Rust std::prelude
+# Rust source library/std/src/prelude/mod.rs
+# https://doc.rust-lang.org/std/prelude/
+
+pub mod rust_2015
+pub mod rust_2018
+pub mod rust_2021
+pub mod rust_2024
+pub mod v1
+
+pub use crate::string::String
+pub use crate::string::StringExt
+pub use crate::string::ToString
+pub use crate::string::JoinText
+pub use crate::fmt::Write as FormatWrite
+pub use crate::str::CharIndicesExt
+pub use crate::char::CharExt
+pub use crate::clone::Clone
+pub use crate::math::sqrt
+pub use crate::math::abs
+pub use crate::nat::Nat
+pub use crate::list::List
+pub use crate::num::OverflowError
+pub use crate::num::I64Arithmetic
+pub use crate::num::UsizeArithmetic
+pub use crate::process::CommandExt
+pub use crate::process::ExitStatusExt
+pub use crate::thread::ThreadExt
+pub use crate::ffi::os_str::OsStringExt
+pub use crate::marker::Send
+pub use crate::marker::Sync
+pub use crate::ops::Fn
+pub use crate::ops::Index
+pub use crate::ops::IndexSet
+pub use crate::convert::Into
+pub use crate::convert::From
+pub use crate::io::readLines
+pub use crate::path::PathExt
+pub use crate::path::PathBufExt
+pub use crate::vec::Vec
+pub use crate::vec::VecExt
+pub use crate::vec::ExtendFromSlice
+pub use crate::slice::ByteViewExt
+pub use crate::slice::IndexError
+pub use crate::slice::ToVec
+pub use crate::slice::SliceIter
+pub use crate::slice::Sort
+pub use crate::slice::SortBy
+pub use crate::slice::sort
+pub use crate::collections::MapOps
+pub use crate::boxed::Box
+pub use crate::regex::RegexExt
+pub use crate::bigint::BigIntExt
+pub use crate::collections::SetOps
+pub use crate::borrow::Copied
+pub use crate::borrow::Cloned
+pub use crate::iter::map
+pub use crate::iter::filter
+pub use crate::iter::reduce
+pub use crate::iter::Iterator
+pub use crate::iter::IntoIterator
+pub use crate::option::Option
+pub use crate::option::OptionExt
+pub use crate::option::Option::Some
+pub use crate::option::Option::None
+
+pub const fn vec(items: syntax::ExprList) -> syntax::Expr {
+    quote { c(splice(items)) }
+}
+
+pub const fn vec(value: syntax::Expr, count: syntax::Expr) -> syntax::Expr {
+    quote { std::vec::from_elem(splice(value), splice(count)) }
+}
+
+pub use crate::result::Result
+pub use crate::result::ResultExt
+pub use crate::result::Result::Ok
+pub use crate::result::Result::Err

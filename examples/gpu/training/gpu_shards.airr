@@ -1,0 +1,37 @@
+use std::gpu
+use std::ops
+
+fn dense(ref x, ref w, ref b) { relu(x %*% w + b) }
+fn sum_pair(ref a, ref b) { a + b }
+
+# Each local computation takes one of two rows. Share a single copy of the weights and bias.
+g := trace(dense, tensor_spec(f32, 2, 4), tensor_spec(f32, 4, 2), tensor_spec(f32, 2))
+op := ops.register("example.dense.v1", forward = g)
+local := ops.shard_rows(op, parts = 2)
+f := jit(local, device = "cuda:0")
+dw := jit(ops.vjp(local, 1, saved = true), device = "cuda:0")
+db := jit(ops.vjp(local, 2, saved = true), device = "cuda:0")
+add_w := jit(trace(sum_pair, tensor_spec(f32, 4, 2), tensor_spec(f32, 4, 2)), device = "cuda:0")
+add_b := jit(trace(sum_pair, tensor_spec(f32, 2), tensor_spec(f32, 2)), device = "cuda:0")
+
+a := gpu.stream()
+b := gpu.stream()
+w := tensor([[1, 0], [0, 2], [4, -1], [1, 1]], dtype = f32, device = "cuda:0")
+bias := tensor([1, -2], dtype = f32, device = "cuda:0")
+x0 := tensor([[1, 2, -1, 1]], dtype = f32, device = "cuda:0")
+x1 := tensor([[2, 0, 1, -1]], dtype = f32, device = "cuda:0")
+seed := ones([1, 2], dtype = f32, device = "cuda:0")
+y0 := f(x0, w, bias, stream = a)
+y1 := f(x1, w, bias, stream = b)
+w0 := dw(x0, w, bias, y0, seed, stream = a)
+w1 := dw(x1, w, bias, y1, seed, stream = b)
+b0 := db(x0, w, bias, y0, seed, stream = a)
+b1 := db(x1, w, bias, y1, seed, stream = b)
+
+# Combine the contributions of both streams to the shared parameters before reading back to the host.
+gw := add_w(w0, w1, stream = a)
+gb := add_b(b0, b1, stream = a)
+print(to_cpu(y0))
+print(to_cpu(y1))
+print(to_cpu(gw))
+print(to_cpu(gb))

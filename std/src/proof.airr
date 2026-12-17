@@ -1,0 +1,29 @@
+pub mod seq
+pub mod order
+
+# Return the first local hypothesis whose type matches the goal.
+pub const fn find_assumption(goal: Goal) -> Option<Expr> {
+    for (i in 0..goal.hypothesis_count()) {
+        h := goal.hypothesis(i)
+        if h.ty().same_expr(goal.target()) || goal.is_def_eq(h.ty(), goal.target()) {
+            return Some(h.term())
+        }
+    }
+    None
+}
+
+# If both sides are definitionally equal, prove reflexivity using the left side.
+pub const fn rfl(goal: Goal) -> Option<Expr> {
+    lhs := match goal.eq_lhs() {
+        Some(x) => x,
+        None => return None,
+    }
+    rhs := match goal.eq_rhs() {
+        Some(x) => x,
+        None => return None,
+    }
+    if goal.is_def_eq(lhs, rhs) {
+        return goal.mk_app("Eq::refl", lhs)
+    }
+    None
+}

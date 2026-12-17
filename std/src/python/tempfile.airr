@@ -1,0 +1,97 @@
+/// Returns the host temporary directory as a UTF-8 path.
+/// tempfile.gettempdir()?
+pub fn gettempdir() -> Result<String, String> {
+    # SAFETY: The returned path is owned and checked for UTF-8.
+    unsafe rust { std::env::temp_dir().into_os_string().into_string().map_err(|_| "temporary directory path is not UTF-8".to_owned()) }
+}
+
+pub struct TempDirectory { pub name: String, owner: TempOwner }
+pub struct TempFile { pub name: String, owner: TempOwner }
+
+fn create_temp(dir: String, prefix: String, suffix: String, directory: bool) -> Result<TempOwner, String> {
+    # SAFETY: The guard owns the fresh directory or file and its original path.
+    unsafe rust { airr_host_std::temporary::create(dir, prefix, suffix, directory) }
+}
+
+fn anonymous_temp(dir: String) -> Result<TempOwner, String> {
+    # SAFETY: The native guard owns the newly opened anonymous file.
+    unsafe rust { airr_host_std::temporary::anonymous(dir) }
+}
+
+fn temp_name(ref resource: TempOwner) -> String {
+    # SAFETY: Copy the path from the borrowed guard.
+    unsafe rust { resource.name() }
+}
+
+/// Creates a directory that is removed on scope exit or explicit cleanup.
+/// d := tempfile.TemporaryDirectory(prefix = "demo-")?
+/// d$name
+pub fn TemporaryDirectory(suffix: String = "", prefix: String = "tmp", dir: String = "") -> Result<TempDirectory, String> {
+    resource := create_temp(dir, prefix, suffix, true)?
+    path := temp_name(resource)
+    Ok(TempDirectory(name = path, owner = move(resource)))
+}
+
+/// Creates a named UTF-8 file. Its path is available as f$name until close or scope exit.
+/// f := tempfile.NamedTemporaryFile(suffix = ".txt")?
+pub fn NamedTemporaryFile(suffix: String = "", prefix: String = "tmp", dir: String = "") -> Result<TempFile, String> {
+    resource := create_temp(dir, prefix, suffix, false)?
+    path := temp_name(resource)
+    Ok(TempFile(name = path, owner = move(resource)))
+}
+
+/// Opens an anonymous UTF-8 file with an empty name. Use seek(0) before reading back.
+/// f := tempfile.TemporaryFile()?
+pub fn TemporaryFile(dir: String = "") -> Result<TempFile, String> {
+    Ok(TempFile(name = "", owner = anonymous_temp(dir)?))
+}
+
+fn close_temp(ref resource: TempOwner) -> Result<Null, String> {
+    # SAFETY: The guard removes only its own resource and can be closed repeatedly.
+    unsafe rust { resource.close() }
+}
+
+impl TempDirectory {
+    /// Removes this owned directory and its contents. Repeated cleanup succeeds.
+    /// d.cleanup()?
+    pub fn cleanup(ref self) -> Result<Null, String> { close_temp(self$owner) }
+}
+
+fn write_temp(ref resource: TempOwner, text: String) -> Result<i64, String> {
+    # SAFETY: Borrow UTF-8 text for a synchronous write to the open file.
+    unsafe rust { resource.write(text) }
+}
+
+fn read_temp(ref resource: TempOwner) -> Result<String, String> {
+    # SAFETY: The adapter returns owned UTF-8 text from the current position.
+    unsafe rust { resource.read() }
+}
+
+fn seek_temp(ref resource: TempOwner, offset: i64) -> Result<i64, String> {
+    # SAFETY: The adapter rejects negative byte offsets.
+    unsafe rust { resource.seek(offset) }
+}
+
+fn tell_temp(ref resource: TempOwner) -> Result<i64, String> {
+    # SAFETY: The adapter checks that the current byte offset fits i64.
+    unsafe rust { resource.tell() }
+}
+
+fn flush_temp(ref resource: TempOwner) -> Result<Null, String> {
+    # SAFETY: Flush only the file held by the borrowed guard.
+    unsafe rust { resource.flush() }
+}
+
+impl TempFile {
+    /// Writes UTF-8 and returns the number of characters.
+    pub fn write(ref self, text: String) -> Result<i64, String> { write_temp(self$owner, text) }
+    /// Reads the remaining UTF-8 text from the current position.
+    pub fn read(ref self) -> Result<String, String> { read_temp(self$owner) }
+    /// Sets the absolute byte offset. Use seek(0) to rewind.
+    pub fn seek(ref self, offset: i64) -> Result<i64, String> { seek_temp(self$owner, offset) }
+    /// Returns the current byte offset.
+    pub fn tell(ref self) -> Result<i64, String> { tell_temp(self$owner) }
+    pub fn flush(ref self) -> Result<Null, String> { flush_temp(self$owner) }
+    /// Closes the file and removes its name, if any.
+    pub fn close(ref self) -> Result<Null, String> { close_temp(self$owner) }
+}

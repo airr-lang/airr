@@ -1,0 +1,72 @@
+use std::ops
+use std::rng
+use std::train
+use std::rng::Replay
+
+struct Weights { w: Tensor<f32>, b: Tensor<f32> }
+struct State { model: Weights, delta: Tensor<f32>, progress: Replay }
+
+fn dense(ref x, ref w, ref b) { relu(x %*% w + b) }
+fn difference(ref y, ref neg_target) { y + neg_target }
+fn update(ref p, ref delta, ref g) { p + delta %*% g }
+
+#[panic]
+fn step(ref state: State) raises OverflowError -> State {
+    batch := tensor_spec(f32, 2, 1)
+    param := tensor_spec(f32, 1, 1)
+    op := ops.register("example.dense.v1", trace(dense, batch, param, param))
+    predict := jit(op, device = "cuda:0")
+    residual := jit(trace(difference, batch, batch), device = "cuda:0")
+    dw := jit(ops.vjp(op, 1, saved = true), device = "cuda:0")
+    db := jit(ops.vjp(op, 2, saved = true), device = "cuda:0")
+    sgd := jit(trace(update, param, param, param), device = "cuda:0")
+
+    # Shuffle two samples per step. The mean squared error gradient is 2 * (y - target) / 2.
+    p := state$progress
+    draw := rng.bits(rng.key(p$seed, 1, p$step, 0), p$consumed, 0)
+    swap := draw < 2147483648
+    xs := if swap { [[2], [1]] } else { [[1], [2]] }
+    ys := if swap { [[-4], [-2]] } else { [[-2], [-4]] }
+    x := tensor(xs, dtype = f32, device = "cuda:0")
+    neg := tensor(ys, dtype = f32, device = "cuda:0")
+    w := state$model$w
+    b := state$model$b
+    y := predict(x, w, b)
+    g := residual(y, neg)
+    gw := dw(x, w, b, y, g)
+    gb := db(x, w, b, y, g)
+    next_w := sgd(w, state$delta, gw)
+    next_b := sgd(b, state$delta, gb)
+    errors := to_cpu(g)
+    loss := tensor([[0.5, 0.5]], dtype = f32) %*% (errors * errors)
+    print(draw)
+    print(as_vector(loss)[0])
+    print(to_cpu(next_w))
+    print(to_cpu(next_b))
+    State(model = Weights(w = next_w, b = next_b), delta = state$delta,
+          progress = Replay(seed = p$seed, step = p$step + 1, consumed = p$consumed + 2))
+}
+
+initial := State(model = Weights(w = ones([1, 1], dtype = f32, device = "cuda:0"),
+                                 b = zeros([1, 1], dtype = f32, device = "cuda:0")),
+                 delta = tensor([[-0.125]], dtype = f32, device = "cuda:0"),
+                 progress = Replay(seed = 42, step = 0, consumed = 0))
+
+# Run two steps by default, or use save DIR and resume DIR in separate processes.
+args := process_args()
+if len(args) == 1 {
+    first := step(initial)?
+    step(first)?
+    ()
+} else {
+    assert_eq(len(args), 3)
+    if args[1] == "save" {
+        done := step(initial)?
+        train.save_checkpoint(done, args[2])
+    } else {
+        assert_eq(args[1], "resume")
+        resumed := train.load_checkpoint(initial, args[2])
+        step(resumed)?
+        ()
+    }
+}

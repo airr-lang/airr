@@ -1,0 +1,16 @@
+# Rust std::marker
+# Rust source library/core/src/marker.rs
+# https://doc.rust-lang.org/std/marker/
+
+pub trait Copy {}
+impl Copy for bool {}
+impl Copy for i64 {}
+impl Copy for f64 {}
+impl Copy for u8 {}
+impl Copy for char {}
+impl Copy for Null {}
+
+impl Copy for usize {}
+
+pub trait Send {}
+pub trait Sync {}

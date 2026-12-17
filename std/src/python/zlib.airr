@@ -1,0 +1,21 @@
+/// Compresses bytes. Levels range from 0 to 9.
+pub fn compress(ref data: Vec<u8>, level: i64 = -1) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::compress(data, level, false) }
+}
+
+/// Returns the decompressed bytes, or Err for malformed data.
+pub fn decompress(ref data: Vec<u8>) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::decompress(data, false) }
+}
+
+pub fn crc32(ref data: Vec<u8>, value: i64 = 0) -> i64 {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::crc32(data, value) }
+}
+
+pub fn adler32(ref data: Vec<u8>, value: i64 = 1) -> i64 {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::adler32(data, value) }
+}

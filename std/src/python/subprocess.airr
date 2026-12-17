@@ -1,0 +1,27 @@
+pub struct CompletedProcess { pub returncode: i64, pub stdout: String, pub stderr: String }
+
+fn execute(ref args: Vec<String>, capture_output: bool, check: bool, timeout: f64, cwd: String) -> Result<(i64, String, String), String> {
+    # SAFETY: Borrow argv and cwd only for this command and return owned UTF-8 output.
+    unsafe rust { airr_host_std::subprocess::run(args, capture_output, check, timeout, cwd) }
+}
+
+/// Runs argv directly. Use capture_output to collect UTF-8 stdout and stderr separately.
+/// Without capture the child inherits both streams and the fields are empty strings.
+/// check rejects nonzero exits. timeout is in seconds (-1.0 disables it). Empty cwd inherits the current directory.
+/// p := subprocess.run(c("printf", "%s", "hello world"), capture_output = true)?
+/// p$stdout
+pub fn run(ref args: Vec<String>, capture_output: bool = false, check: bool = false, timeout: f64 = -1.0, cwd: String = "") -> Result<CompletedProcess, String> {
+    output := execute(args, capture_output, check, timeout, cwd)?
+    Ok(CompletedProcess(returncode = output.0, stdout = output.1, stderr = output.2))
+}
+
+fn check_status(code: i64) -> Result<Null, String> {
+    # SAFETY: Only a signed exit status crosses the boundary.
+    unsafe rust { airr_host_std::subprocess::check_returncode(code) }
+}
+
+impl CompletedProcess {
+    /// Returns Err for a nonzero returncode, including a negative signal number.
+    /// p.check_returncode()?
+    pub fn check_returncode(ref self) -> Result<Null, String> { check_status(self$returncode) }
+}

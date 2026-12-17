@@ -1,0 +1,18 @@
+use std::gpu::tile
+
+# Concatenate matrices of different widths. The boundary can fall inside a block.
+#[tile]
+fn columns(ref x, ref y, mut out) {
+    tile.store(mut out, tile.cat(x, y, axis = 1))
+}
+
+#[tile]
+fn rows(ref x, ref y, mut out) {
+    tile.store(mut out, tile.cat(x, y, axis = 0))
+}
+
+x := tensor([[1,2,3], [4,5,6], [7,8,9]], dtype = f32)
+y := tensor([[10,11], [12,13], [14,15]], dtype = f32)
+z := tensor([[16,17,18]], dtype = f32)
+print(launch(columns, x, y, tile_shape = [2,4], device = "cuda:0"))
+print(launch(rows, z, x, tile_shape = [2,4], device = "cuda:0"))

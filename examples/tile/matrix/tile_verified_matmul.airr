@@ -1,0 +1,133 @@
+# Check inputs and the graph on CPU by default. Pass auto, 8 or 16 to run on cuda:0.
+use std::python::time
+use std::gpu::tile
+
+# Generate kernels only for plans that cover K. Zero marks a rejected plan.
+const K: i64 = 49
+const fn plan(width: i64, tail: i64) -> i64 {
+    const assert width == 8 || width == 16
+    const if tail == K % width { width } else { 0 }
+}
+const SMALL: i64 = plan(8, 1)
+const LARGE: i64 = plan(16, 1)
+const MISSING: i64 = plan(16, 0)
+const assert SMALL == 8 && LARGE == 16
+const assert MISSING == 0
+
+#[tile]
+fn small(ref x, ref y, ref bias, mut out) {
+    v := tile.matmul(x, y, bias, block = SMALL)
+    tile.store(mut out, tile.where(v > 0, v, 0))
+}
+#[tile]
+fn large(ref x, ref y, ref bias, mut out) {
+    v := tile.matmul(x, y, bias, block = LARGE)
+    tile.store(mut out, tile.where(v > 0, v, 0))
+}
+
+fn forward(ref a: Tensor<f32>, ref b: Tensor<f32>, ref bias: Tensor<f32>) -> Tensor<f32> {
+    relu(a %*% b + bias)
+}
+
+fn eligible(width: i64, fixed: i64) -> bool {
+    (width == SMALL || width == LARGE) && (fixed == 0 || fixed == width)
+}
+
+fn choose(fixed: i64, small_ns: i64, large_ns: i64) -> i64 {
+    if fixed != 0 { fixed } else { if small_ns <= large_ns { SMALL } else { LARGE } }
+}
+
+fn product(width: i64, ref a: Tensor<f32>, ref b: Tensor<f32>, ref bias: Tensor<f32>) raises AssertionError -> Tensor<f32> {
+    assert(eligible(width, 0))
+    if width == SMALL {
+        launch(small, a, b, bias, tile_shape = [16,8], out_shape = [16,8], k = K, device = "cuda:0")
+    } else {
+        launch(large, a, b, bias, tile_shape = [16,8], out_shape = [16,8], k = K, device = "cuda:0")
+    }
+}
+
+a := ones([16,K], dtype = f32)
+b := ones([K,8], dtype = f32)
+bias := ones([16,8], dtype = f32)
+expected := forward(a, b, bias)
+missing := forward(ones([16,48], dtype = f32), ones([48,8], dtype = f32), bias)
+correct := as_vector(expected)
+wrong := as_vector(missing)
+want := as_vector(tensor([50,49], dtype = f32))
+for (i in 0..128) {
+    assert_eq(correct[i], want[0])
+    assert_eq(wrong[i], want[1])
+}
+# Vary magnitudes and signs on both axes so each row exercises positive and clamped values.
+rows := tensor([[-8],[-7],[-6],[-5],[-4],[-3],[-2],[-1],[1],[2],[3],[4],[5],[6],[7],[8]], dtype = f32)
+cols := tensor([[-4,-3,-2,-1,1,2,3,4]], dtype = f32)
+x := rows %*% ones([1,K], dtype = f32)
+y := ones([K,1], dtype = f32) %*% cols
+mixed := forward(x, y, bias)
+corners := as_vector(tensor([1569,0], dtype = f32))
+assert_eq(as_vector(mixed)[0], corners[0])
+assert_eq(as_vector(mixed)[7], corners[1])
+g := trace(forward, tensor_spec(f32,16,K), tensor_spec(f32,K,8), tensor_spec(f32,16,8))
+cpu := jit(g, device = "cpu")
+assert_eq(cpu(a, b, bias), expected)
+assert_eq(cpu(x, y, bias), mixed)
+println!("cpu outputs=128 complete={} missing_tail={}", correct[0], wrong[0])
+if !eligible(MISSING, 0) { println!("explain block=16 tail=0 rejected=missing_k_49") }
+
+args := process_args()
+if len(args) > 1 {
+    assert(len(args) == 2 || len(args) == 3)
+    bench := len(args) == 3
+    if bench { assert_eq(args[2], "bench") }
+    mode := args[1]
+    assert(mode == "auto" || mode == "8" || mode == "16")
+    fixed := if mode == "auto" { 0 } else { if mode == "8" { SMALL } else { LARGE } }
+    f := jit(g, device = "cuda:0", backend = "tensor_ir")
+    assert_eq(f(a,b,bias), expected)
+    assert_eq(f(x,y,bias), mixed)
+    # Use separate outputs for warmup and timing. For host inputs, launch must finish readback before returning.
+    t8 := 0
+    t16 := 0
+    first8 := 0
+    first16 := 0
+    start_selection := time.perf_counter_ns()
+    for (width in c(SMALL, LARGE, MISSING)) {
+        if eligible(width, fixed) {
+            start_first := time.perf_counter_ns()
+            first := product(width, a, b, bias)
+            first_ns := time.perf_counter_ns() - start_first
+            assert_eq(first, expected)
+            elapsed := 0
+            for (sample in 0..5) {
+                start := time.perf_counter_ns()
+                actual := product(width, x, y, bias)
+                elapsed = elapsed + (time.perf_counter_ns() - start)
+                assert_eq(actual, mixed)
+            }
+            if width == SMALL {
+                t8 = elapsed
+                first8 = first_ns
+            } else {
+                t16 = elapsed
+                first16 = first_ns
+            }
+        }
+    }
+    best := choose(fixed, t8, t16)
+    selection_ns := time.perf_counter_ns() - start_selection
+    if eligible(SMALL, fixed) { println!("explain block=8 samples=5 total_ns={}", t8) }
+    if eligible(LARGE, fixed) { println!("explain block=16 samples=5 total_ns={}", t16) }
+    println!("explain selected={} mode={}", best, mode)
+    assert_eq(product(best, x, y, bias), mixed)
+    if bench {
+        # Selection includes the first call and five samples per candidate. Time the winner separately from checks and printing.
+        println!("selection_ns={} first8_ns={} first16_ns={}", selection_ns, first8, first16)
+        for (i in 0..24) {
+            start := time.perf_counter_ns()
+            actual := product(best, x, y, bias)
+            elapsed := time.perf_counter_ns() - start
+            assert_eq(actual, mixed)
+            if i >= 3 { println!("hot sample={} ns={}", i - 2, elapsed) }
+        }
+    }
+}

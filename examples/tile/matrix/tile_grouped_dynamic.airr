@@ -1,0 +1,22 @@
+use std::gpu::tile
+
+# Pack each group in row-major order. The host checks [M,N,K] and computes offsets.
+#[tile]
+fn grouped(ref a, ref b, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(a, b, bias, block = 2))
+}
+
+a := tensor([1,2,3, -1,0,2, 1,-1,2,1,3], dtype = FP16)
+b := tensor([1,2,3, 1,0,0, 0,1,0, 0,0,1, 1,1,1, 2,1,-1], dtype = FP16)
+bias := tensor([1,-2, 1,2,3, -1,2,3,-4], dtype = f32)
+table := tensor([[2,1,3], [1,3,5], [2,2,0]], dtype = i64)
+y := launch(grouped, a, b, bias, tile_shape = [2,2],
+            groups = table, device = "cuda:0")
+print(y)
+
+# Reuse one kernel across group counts, shapes and K values. The second group writes only bias.
+other := tensor([[3,2,1], [1,1,0]], dtype = i64)
+x := tensor([2,3,4], dtype = FP16)
+w := tensor([-1,2], dtype = FP16)
+b2 := tensor([1,0,1,0,1,0,9], dtype = f32)
+print(launch(grouped, x, w, b2, tile_shape = [2,2], groups = other, device = "cuda:0"))

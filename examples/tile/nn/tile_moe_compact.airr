@@ -1,0 +1,112 @@
+use std::gpu
+use std::gpu::layout
+use std::gpu::tile
+
+# Pack valid records by expert. Preserve input order within each expert.
+#[tile]
+fn count_experts(ref ids, mut out) {
+    tile.store(mut out, tile.histogram(ids))
+}
+
+#[tile]
+fn counts_row(ref counts, mut out) {
+    tile.store(mut out, tile.broadcast(counts, axis = 1))
+}
+
+#[tile]
+fn expert_ends(ref counts, mut out) {
+    tile.store(mut out, tile.cumsum(counts, axis = 1))
+}
+
+#[tile]
+fn ends_vector(ref ends, mut out) {
+    tile.store(mut out, tile.sum(ends, axis = 0, block = 1))
+}
+
+#[tile]
+fn identity(ref keys, mut out) {
+    x := tile.load(keys, like = out)
+    tile.store(mut out, tile.coord(x, axis = 0))
+}
+
+# Invalid IDs read zero and sort after all five valid experts.
+#[tile]
+fn encode(ref codes, ref ids, mut out) {
+    c := tile.gather(codes, rows = ids)
+    tile.store(mut out, tile.where(c > 0, c - 1, 5))
+}
+
+#[tile]
+fn low_bit(ref keys, ref order, scale, mut out) {
+    x := tile.floor(tile.gather(keys, rows = order) / scale)
+    tile.store(mut out, 1 - (x - 2 * tile.floor(x / 2)))
+}
+
+#[tile]
+fn count_low(ref low, mut out) {
+    tile.store(mut out, tile.sum(low, axis = 0, block = 4))
+}
+
+#[tile]
+fn prefix(ref low, mut out) {
+    tile.store(mut out, tile.cumsum(low, axis = 0))
+}
+
+# Look up prefixes by original record. Place zero bits first and preserve order in both partitions.
+#[tile]
+fn positions(ref pos, ref low, ref prefix, ref count, ref index, mut out) {
+    p := tile.load(pos, like = out)
+    zero := tile.gather(low, rows = index)
+    before := tile.gather(prefix, rows = index)
+    total := tile.broadcast(count, axis = 1)
+    tile.store(mut out, tile.where(zero > 0, before - 1, total + (p - before)))
+}
+
+#[tile]
+fn inverse(ref ids, mut out) {
+    tile.store(mut out, tile.last_index(ids))
+}
+
+#[tile]
+fn as_indices(ref slot, mut out) {
+    tile.store(mut out, tile.indices(slot))
+}
+
+#[tile]
+fn slots(ref pos, ref keys, mut out) {
+    value := tile.load(pos, like = out)
+    key := tile.load(keys, like = out)
+    tile.store(mut out, tile.where(key < 5, value, -1))
+}
+
+s := gpu.stream(device = "cuda:0")
+ids := tensor([2,0,2,4,0,2,2,-1,5,4,3,2], dtype = i64, device = "cuda:0")
+codes := tensor([[1],[2],[3],[4],[5]], dtype = f32, device = "cuda:0")
+counts := launch(count_experts, ids, tile_shape = [4], out_shape = [5], stream = s)
+row := launch(counts_row, counts, tile_shape = [1,2], out_shape = [1,5], stream = s)
+e := launch(expert_ends, row, tile_shape = [1,2], stream = s)
+ends := launch(ends_vector, e, tile_shape = [4], out_shape = [5], stream = s)
+keys := launch(encode, codes, ids, tile_shape = [4,1], stream = s)
+pos := launch(identity, keys, tile_shape = [4,1], stream = s)
+
+# Partition stably three times from the low bit up. Map old positions to new with index and back with order.
+for (scale in c(1,2,4)) {
+    vector := layout.contiguous(layout.view(pos, layout.make([12], [1])))
+    index := launch(as_indices, vector, tile_shape = [4], out_dtype = i64, stream = s)
+    order := launch(inverse, index, tile_shape = [4], out_shape = [12], out_dtype = i64, stream = s)
+    table := layout.contiguous(layout.view(keys, layout.make([12,1], [1,1])))
+    low := launch(low_bit, table, order, scale, tile_shape = [4,1], out_shape = [12,1], stream = s)
+    left := launch(prefix, low, tile_shape = [4,1], stream = s)
+    count := launch(count_low, low, tile_shape = [4], out_shape = [1], stream = s)
+    pos = launch(positions, pos, low, left, count, index, tile_shape = [4,1], stream = s)
+}
+
+valid := launch(slots, pos, keys, tile_shape = [4,1], stream = s)
+flat := layout.contiguous(layout.view(valid, layout.make([12], [1])))
+index := launch(as_indices, flat, tile_shape = [4], out_dtype = i64, stream = s)
+packed := launch(inverse, index, tile_shape = [4], out_shape = [12], out_dtype = i64, stream = s)
+
+# Expert end offsets are exclusive. Repeated boundaries indicate empty experts. Invalid records get -1.
+print(to_cpu(ends))
+print(to_cpu(index))
+print(to_cpu(packed))

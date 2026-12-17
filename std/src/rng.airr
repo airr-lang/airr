@@ -1,0 +1,78 @@
+# Derive keys by purpose, training step and call. CPU and SIMT use global coordinates.
+pub use rng_key as key
+pub use rng_bits as bits
+
+# Store the next random input. The global consumed count excludes prefetch.
+use std::i64::from_str
+
+#[derive(Clone, Copy)]
+pub struct Replay { pub seed: i64, pub step: i64, pub consumed: i64 }
+
+fn version() -> String { s"airr.philox4x32-10.v1" }
+
+fn checked(seed: i64, step: i64, consumed: i64) -> Result<Replay, String> {
+    if step < 0 || consumed < 0 {
+        Err(s"negative step or consumed sample count")
+    } else {
+        Ok(Replay(seed = seed, step = step, consumed = consumed))
+    }
+}
+
+pub fn encode_replay(seed: i64, step: i64, consumed: i64) -> Result<String, String> {
+    state := checked(seed, step, consumed)?
+    Ok(paste0(version(), "\n", state$seed, "\n", state$step, "\n", state$consumed, "\n"))
+}
+
+pub fn decode_replay(ref lines: Vec<String>) -> Result<Replay, String> {
+    if len(lines) != 4 {
+        Err(s"expected four replay fields")
+    } else {
+        if lines[0] != version() {
+            Err(s"unsupported random replay version")
+        } else {
+            seed := from_str(lines[1]).map_err(|e| s"invalid replay seed")?
+            step := from_str(lines[2]).map_err(|e| s"invalid replay step")?
+            consumed := from_str(lines[3]).map_err(|e| s"invalid consumed sample count")?
+            checked(seed, step, consumed)
+        }
+    }
+}
+
+# Record the sampler version and dataset ID. Advance progress only after a complete update.
+#[derive(Clone, Copy)]
+pub struct Sampler { pub progress: Replay, pub size: i64, pub revision: i64, pub version: i64 }
+pub struct Epoch { pub number: i64, pub offset: i64, pub order: Vec<i64> }
+
+pub fn sampler(progress: Replay, size: i64, revision: i64) -> Sampler {
+    Sampler(progress = progress, size = size, revision = revision, version = 1)
+}
+
+# Check the dataset size and version. Generate the order once per epoch or restore, then resume at offset.
+#[panic]
+pub fn epoch(s: Sampler, size: i64, revision: i64) -> Result<Epoch, String> {
+    p := s$progress
+    if s$version != 1 { return Err(s"unsupported sampler version") }
+    if size != s$size || revision != s$revision { return Err(s"dataset size or revision changed") }
+    if size < 1 || size > 4294967296 { return Err(s"shuffle requires 1 to 2^32 samples") }
+    checked(p$seed, p$step, p$consumed)?
+    number := p$consumed / size
+    offset := p$consumed % size
+    k := rng_key(p$seed, 1, number, 0)
+    order: Vec<i64> := vec![]
+    for (i in 0..size) { order.push(i) }
+    n := size
+    while n > 1 {
+        # Fisher-Yates accepts a range divisible by n. Retries affect only the current swap counter.
+        limit := (4294967296).wrapping_sub(4294967296 % n)
+        retry := 0
+        draw := rng_bits(k, n, retry)
+        while draw >= limit {
+            retry = retry.wrapping_add(1)
+            draw = rng_bits(k, n, retry)
+        }
+        last := n.wrapping_sub(1)
+        order.swap(last, draw % n)
+        n = last
+    }
+    Ok(Epoch(number = number, offset = offset, order = order))
+}

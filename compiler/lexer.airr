@@ -1,0 +1,170 @@
+use std::str::CharIndices
+
+pub enum Kind { Skip, Newline, Name, Number, Text, Symbol, End }
+use self::Kind::*
+
+pub struct Span { pub file: String, pub start: i64, pub end: i64, pub line: i64, pub column: i64 }
+pub struct Token { pub kind: Kind, pub span: Span }
+
+pub fn spelling(bytes: ByteView, token: Token) -> String {
+    from_utf8(bytes[token$span$start..token$span$end])
+}
+
+# column counts consumed characters on this line. Each increment consumes at least
+# one byte, so this zero-based count fits in the source string length.
+struct Reader { chars: CharIndices, column: i64 }
+
+fn take_if(mut input: Reader, predicate) -> bool {
+    ahead := input$chars
+    let Some(item) = ahead.next() else { return false }
+    if (!predicate(item.1)) { return false }
+    input$chars = ahead
+    input$column = input$column.wrapping_add(1)
+    true
+}
+
+fn take_while(mut input: Reader, predicate) -> bool {
+    taken := false
+    while (take_if(mut input, predicate)) { taken = true }
+    taken
+}
+
+fn space(ch: char) -> bool {
+    n := as_i64(ch)
+    if (n == 32) { true } else { n == 9 }
+}
+
+fn line_end(ch: char) -> bool {
+    n := as_i64(ch)
+    if (n == 10) { true } else { n == 13 }
+}
+
+fn digit(ch: char) -> bool {
+    n := as_i64(ch)
+    if (n < 48) { false } else { n <= 57 }
+}
+
+fn name_start(ch: char) -> bool {
+    if (ch.is_alphabetic()) { true } else { ch.to_string() == "_" }
+}
+
+fn name_continue(ch: char) -> bool {
+    if (ch.is_alphanumeric()) { true } else { ch.to_string() == "_" }
+}
+
+fn exponent(mut input: Reader) {
+    ahead := input
+    marker := take_fixed(mut ahead, "e")
+    if (marker == false) { marker = take_fixed(mut ahead, "E") }
+    if (marker) {
+        if (take_fixed(mut ahead, "+") == false) { take_fixed(mut ahead, "-") }
+        if (take_while(mut ahead, digit)) { input = ahead }
+    }
+    NULL
+}
+
+fn number_tail(mut input: Reader) {
+    take_while(mut input, digit)
+    fraction := input
+    if (take_fixed(mut fraction, ".")) {
+        ahead := fraction
+        # Both dots in 1..3 belong to the range operator.
+        if (take_fixed(mut ahead, ".") == false) {
+            input = fraction
+            take_while(mut input, digit)
+        }
+    }
+    exponent(mut input)
+}
+
+fn quoted(mut input: Reader, quote: char) -> bool {
+    ahead := input$chars
+    count := 0
+    escaped := false
+    while let Some(item) = ahead.next() {
+        ch := item.1
+        if (line_end(ch)) { break }
+        count = count.wrapping_add(1)
+        if (escaped) { escaped = false } else {
+            if (ch == quote) {
+                input$chars = ahead
+                input$column = input$column.wrapping_add(count)
+                return true
+            }
+            escaped = ch.to_string() == "\\"
+        }
+    }
+    # Keep the cursor at the opening quote so the parser can report an unterminated string.
+    false
+}
+
+fn take_fixed(mut input: Reader, suffix: String) -> bool {
+    ahead := input$chars
+    for (byte in suffix.as_bytes()) {
+        let Some(item) = ahead.next() else { return false }
+        if (as_i64(item.1) != as_i64(byte)) { return false }
+    }
+    input$chars = ahead
+    input$column = input$column.wrapping_add(suffix.len())
+    true
+}
+
+fn punctuation(mut input: Reader, first: char, fixed: Vec<(String, String)>) -> Kind {
+    head := first.to_string()
+    matched := false
+    for (pair in fixed) {
+        if (head == pair.0) {
+            if (take_fixed(mut input, pair.1)) { matched = true; break }
+        }
+    }
+    comment := if (head == "#") { matched == false } else {
+        if (head == "/") { matched } else { false }
+    }
+    kind := Symbol
+    if (comment) {
+        take_while(mut input, |ch| line_end(ch) == false)
+        kind = Skip
+    }
+    if (head == ".") {
+        if (matched == false) {
+            if (take_while(mut input, digit)) { exponent(mut input); kind = Number }
+        }
+    }
+    is_quote := if (head == "'") { true } else { head == "\"" }
+    if (is_quote) { if (quoted(mut input, first)) { kind = Text } }
+    kind
+}
+
+pub fn tokenize(file: String, source: String, first_line: i64) raises OverflowError -> Vec<Token> {
+    fixed := vec![("#", "["), ("#", "!["), ("/", "/"), (".", "."),
+                  ("-", ">"), ("=", ">"), (":", ":"), (":", "="), ("=", "="), ("!", "="),
+                  ("<", "="), (">", "=")]
+    input := Reader(chars = source.char_indices(), column = 0)
+    line := first_line
+    tokens: Vec<Token> := vec![]
+    while (true) {
+        start := input$chars.offset()
+        column := input$column + 1
+        kind := End
+        if let Some(item) = input$chars.next() {
+            ch := item.1
+            input$column = input$column.wrapping_add(1)
+            kind = Symbol
+            if (space(ch)) { take_while(mut input, space); kind = Skip }
+            if (line_end(ch)) {
+                if (as_i64(ch) == 13) { take_if(mut input, |c| as_i64(c) == 10) }
+                kind = Newline
+            }
+            if (name_start(ch)) { take_while(mut input, name_continue); kind = Name }
+            if (digit(ch)) { number_tail(mut input); kind = Number }
+            if (kind == Symbol) { kind = punctuation(mut input, ch, fixed) }
+        }
+        if (kind != Skip) {
+            span := Span(file = file, start = start, end = input$chars.offset(), line = line, column = column)
+            tokens.push(Token(kind = kind, span = span))
+        }
+        if (kind == End) { break }
+        if (kind == Newline) { line = line + 1; input$column = 0 }
+    }
+    tokens
+}

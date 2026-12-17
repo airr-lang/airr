@@ -1,0 +1,26 @@
+# The worker suggests two natural numbers. The proof still has to show
+# that their cubes add up to the number in the current goal.
+pub const fn find_cubes(mut ctx: ProofContext, total: Expr) -> Result<Null, ProofError> {
+    n := ctx.nat_value(total)?
+    candidate := ctx.offload("cubes", n, device = "auto")?
+    code := candidate.value()?
+    if code <= 0 { return ctx.fail("no pair in the search range") }
+    x := code / 1000
+    y := code % 1000
+    if x < 1 || x > y || y > 128 { return ctx.fail("invalid pair") }
+    ctx.witness(x)?
+    ctx.witness(y)?
+    equation := ctx.get_main_target()?
+    let (lhs, rhs) = equation.as_eq()?
+    proof := ctx.mk_eq_refl(lhs)?
+    ctx.close_main_goal(proof)
+}
+
+pub proof fn two_pairs()
+    ensures (exists |x: Nat, y: Nat| x*x*x + y*y*y == 1729) &&
+            (exists |a: Nat, b: Nat| a*a*a + b*b*b == 91)
+by {
+    apply(And::intro)
+    find_cubes(1729)
+    find_cubes(91)
+}

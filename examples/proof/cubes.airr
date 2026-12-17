@@ -1,0 +1,68 @@
+# Find x^3 + y^3 = total with 1 <= x <= y <= 128. Prefer the largest x.
+# Encode the pair as 1000*x + y. Zero means no match in the box.
+#[cfg(cuda)]
+use std::gpu
+
+fn cube(x: i64) -> i64 {
+    x.wrapping_mul(x).wrapping_mul(x)
+}
+
+#[cfg(not(cuda))]
+pub fn solve(total: i64) raises OverflowError -> i64 {
+    best := 0
+    for (x in 1..129) {
+        for (y in x..129) {
+            if cube(x) + cube(y) == total { best = 1000 * x + y }
+        }
+    }
+    best
+}
+
+#[cfg(cuda)]
+fn pairs(left, right, mut hits) {
+    # Each group of 128 blocks covers x = 1..128 for one total.
+    index := gpu.block_idx(0)
+    total := if index < 128 { left } else { right }
+    x := if index < 128 { index + 1 } else { index.wrapping_sub(127) }
+    y := gpu.thread_idx(0) + 1
+    hit := x <= y && cube(x).wrapping_add(cube(y)) == total
+    # For a fixed x at most one thread matches.
+    code := gpu.block.sum(if hit { x.wrapping_mul(1000).wrapping_add(y) } else { 0 })
+    if gpu.thread_idx(0) == 0 { hits[gpu.block_idx(0)] = code }
+    ()
+}
+
+#[cfg(cuda)]
+pub fn solve(total: i64) -> i64 {
+    out := zeros([128], dtype = i64, device = "cuda:0")
+    gpu.launch(pairs, total, total, mut out, grid_dim = 128, block_dim = 128)
+    hits := as_vector(to_cpu(out))
+    best := 0
+    for (i in 0..128) {
+        if hits[i] != 0 { best = hits[i] }
+    }
+    best
+}
+
+# Two seven-digit fields per request and reply. Search the same box twice.
+#[cfg(not(cuda))]
+pub fn solve_two(totals: i64) raises OverflowError -> i64 {
+    left := solve(totals / 10000000)?
+    right := solve(totals % 10000000)?
+    left * 10000000 + right
+}
+
+#[cfg(cuda)]
+pub fn solve_two(totals: i64) raises OverflowError -> i64 {
+    out := zeros([256], dtype = i64, device = "cuda:0")
+    gpu.launch(pairs, totals / 10000000, totals % 10000000, mut out,
+               grid_dim = 256, block_dim = 128)
+    hits := as_vector(to_cpu(out))
+    left := 0
+    right := 0
+    for (i in 0..128) {
+        if hits[i] != 0 { left = hits[i] }
+        if hits[i + 128] != 0 { right = hits[i + 128] }
+    }
+    left * 10000000 + right
+}

@@ -1,0 +1,14 @@
+pub fn check_name(ref name: String) -> Result<(), String> {
+    underscore := 95
+    chars := name.chars()
+    first := match chars.next() {
+        Some(ch) => ch.is_ascii_alphabetic() || as_i64(ch) == underscore
+        None => false
+    }
+    if (first && chars.all(|ch| ch.is_ascii_alphanumeric() || as_i64(ch) == underscore)
+            && !name.starts_with("__airr_") && !name.starts_with("airr_native_")) {
+        Ok(())
+    } else {
+        Err(format!("invalid native symbol {name:?}"))
+    }
+}

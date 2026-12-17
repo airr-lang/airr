@@ -1,0 +1,36 @@
+pub fn isleap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+pub fn monthrange(year: i64, month: i64) -> Result<(i64, i64), String> {
+    # SAFETY: Only integer values cross into the checked calendar adapter.
+    unsafe rust { airr_host_std::dates::monthrange(year, month) }
+}
+
+pub fn weekday(year: i64, month: i64, day: i64) -> Result<i64, String> {
+    # SAFETY: The adapter checks the date before computing its weekday.
+    unsafe rust { airr_host_std::dates::weekday(year, month, day) }
+}
+
+pub fn leapdays(y1: i64, y2: i64) -> i64 {
+    # SAFETY: Widened arithmetic covers both endpoints.
+    unsafe rust { airr_host_std::dates::leapdays(y1, y2) }
+}
+
+pub fn month(year: i64, month: i64) -> Result<String, String> {
+    # SAFETY: The adapter returns an owned calendar after validating the date.
+    unsafe rust { airr_host_std::dates::month(year, month) }
+}
+
+pub fn monthcalendar(year: i64, month: i64) -> Result<Vec<(i64, i64, i64, i64, i64, i64, i64)>, String> {
+    # SAFETY: Each validated week is an owned tuple of day numbers.
+    unsafe rust { airr_host_std::dates::monthcalendar(year, month) }
+}
+
+pub fn day_name() -> Vec<String> {
+    vec!["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+}
+
+pub fn month_name() -> Vec<String> {
+    vec!["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+}

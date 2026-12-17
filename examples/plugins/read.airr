@@ -1,0 +1,10 @@
+verified! {
+    spec fn in_bounds(i: i64, n: Nat) -> Prop { 0 <= i && i < n }
+
+    pub fn read_at(implicit n: Nat, ref xs: Slice<i64>(n), i: i64) -> ref i64
+        requires in_bounds(i, n)
+        ensures result == xs[i]
+    {
+        xs[i]
+    }
+}

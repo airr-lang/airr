@@ -1,0 +1,49 @@
+use std::gpu
+
+fn inc(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] + 1.0 }
+    ()
+}
+
+fn twice(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] * 2.0 }
+    ()
+}
+
+fn merge(ref a, ref b, mut out, n) {
+    i := gpu.global_idx(0)
+    if i < n { out[i] = a[i] + b[i] }
+    ()
+}
+
+fn step(mut x) {
+    side := gpu.stream(device = "cuda:0")
+    combine := gpu.stream(device = "cuda:0")
+    a := x.clone()
+    b := x.clone()
+    c := x.clone()
+    d := x.clone()
+    e := x.clone()
+    f := x.clone()
+    gpu.launch(inc, x, mut a, 3, grid_dim = 1, block_dim = 4)
+    # Both streams read a. The second may still be reading it when the first writes d.
+    gpu.launch(twice, a, mut b, 3, grid_dim = 1, block_dim = 4, stream = side)
+    gpu.launch(inc, a, mut c, 3, grid_dim = 1, block_dim = 4)
+    gpu.launch(twice, c, mut d, 3, grid_dim = 1, block_dim = 4)
+    # The third stream waits for b and d before reusing the storage of a.
+    gpu.launch(merge, b, d, mut e, 3, grid_dim = 1, block_dim = 4, stream = combine)
+    gpu.launch(twice, e, mut f, 3, grid_dim = 1, block_dim = 4, stream = combine)
+    gpu.launch(inc, f, mut x, 3, grid_dim = 1, block_dim = 4)
+    ()
+}
+
+x := tensor([1, -2, 7, -99], dtype = f32, device = "cuda:0")
+graph := gpu.capture(step, mut x, device = "cuda:0")
+other := tensor([9, 8, 7, 42], dtype = f32, device = "cuda:0")
+gpu.replay(graph, mut x)
+gpu.rebind(mut graph, from = x, to = mut other)
+gpu.replay(graph, mut other)
+print(to_cpu(x))
+print(to_cpu(other))

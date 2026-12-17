@@ -1,0 +1,9 @@
+pub fn ZoneInfo(key: String) -> Result<String, String> {
+    # SAFETY: Validate the borrowed name and return an owned key.
+    unsafe rust { airr_host_std::dates::zone(key) }
+}
+
+pub fn available_timezones() -> Vec<String> {
+    # SAFETY: Each IANA key is copied into an owned string.
+    unsafe rust { airr_host_std::dates::available_timezones() }
+}

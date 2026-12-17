@@ -1,0 +1,16 @@
+# Rust std::collections
+# Rust source library/std/src/collections/mod.rs
+# https://doc.rust-lang.org/std/collections/
+
+pub mod binary_heap
+pub mod btree_map
+pub mod btree_set
+pub mod hash_map
+pub mod hash_set
+pub mod linked_list
+pub mod vec_deque
+
+pub use HashMap
+pub use HashSet
+pub use self::hash_set::SetOps
+pub use self::hash_map::MapOps

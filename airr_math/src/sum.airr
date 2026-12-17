@@ -1,0 +1,95 @@
+# The prefix s(n) covers 0..n. Nat::sum_from_zero(f, n) also includes n.
+pub proof fn sum_range_succ(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    ensures forall |n: Nat| s(Nat::succ(n)) == Nat::sum_from_zero(f, n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(step(0), base, Nat::zero_add(f(0)), Nat::sum_from_zero_base(f)) },
+        succ(k, ih) => { rw(step(Nat::succ(k)), ih, Nat::sum_from_zero_step(f, k)) },
+    }
+}
+
+pub proof fn sum_range_unique(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat, t: fn(Nat) -> Nat)
+    requires s0: s(0) == 0
+    requires t0: t(0) == 0
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == t(k) + f(k)
+    ensures forall |n: Nat| s(n) == t(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(s0, t0) },
+        succ(k, ih) => { rw(step_s(k), step_t(k), ih) },
+    }
+}
+
+pub proof fn sum_range_const(s: fn(Nat) -> Nat, c: Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + c
+    ensures forall |n: Nat| s(n) == c * n
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, Nat::mul_zero(c)) },
+        succ(k, ih) => { rw(step(k), ih, Nat::mul_succ(c, k)) },
+    }
+}
+
+pub proof fn mul_sum_range(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat, t: fn(Nat) -> Nat, c: Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires scaled_base: t(0) == 0
+    requires scaled_step: forall |k: Nat| t(Nat::succ(k)) == t(k) + c * f(k)
+    ensures forall |n: Nat| t(n) == c * s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(scaled_base, base, Nat::mul_zero(c)) },
+        succ(k, ih) => { rw(scaled_step(k), step(k), ih, Nat::mul_add(c, s(k), f(k))) },
+    }
+}
+
+# Clear the factor of two and move n to the left to avoid truncated subtraction.
+pub proof fn twice_sum_range_id(s: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + k
+    ensures forall |n: Nat| (s(n) + s(n)) + n == n * n
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, Nat::mul_zero(0), Nat::add_zero(0), Nat::add_zero(0)) },
+        succ(k, ih) => {
+            rw(step(k), Nat::add_add_add_comm(s(k), k, s(k), k),
+                Nat::add_assoc(s(k) + s(k), k, k).symm(), ih,
+                Nat::succ_mul(k, Nat::succ(k)), Nat::mul_succ(k, k))
+        },
+    }
+}
+
+# Number of adjacent comparisons in a full bubble sort with no early exit.
+pub fn comparisons(n: Nat) -> Nat {
+    match n {
+        Nat::zero => 0,
+        Nat::succ(k) => comparisons(k) + k,
+    }
+}
+
+pub proof fn comparisons_zero()
+    ensures comparisons(0) == 0
+{ Eq::refl(0) }
+
+pub proof fn comparisons_succ(n: Nat)
+    ensures comparisons(Nat::succ(n)) == comparisons(n) + n
+{ Eq::refl(comparisons(n) + n) }
+
+pub proof fn twice_comparisons(n: Nat)
+    ensures 2 * comparisons(n) + n == n * n
+by {
+    rw(Nat::two_mul(comparisons(n)))
+    apply(twice_sum_range_id, |i| comparisons(i), comparisons_zero)
+    intro(k)
+    exact(comparisons_succ(k))
+    exact(n)
+}

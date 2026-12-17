@@ -1,0 +1,13 @@
+pub fn fnmatchcase(name: String, pattern: String) -> Result<bool, String> {
+    # SAFETY: Matching borrows both inputs and performs no directory reads.
+    unsafe rust { airr_host_std::filesearch::matches(name, pattern) }
+}
+
+pub fn fnmatch(name: String, pattern: String) -> Result<bool, String> {
+    fnmatchcase(name, pattern)
+}
+
+pub fn filter(names: Vec<String>, pattern: String) -> Result<Vec<String>, String> {
+    # SAFETY: Matched names are copied into an owned vector.
+    unsafe rust { airr_host_std::filesearch::filter(names, pattern) }
+}

@@ -1,0 +1,2 @@
+# Construction and matching insert and remove the tail box automatically.
+pub enum List<T> -> Type { nil, cons(T, List<T>) }

@@ -1,0 +1,9 @@
+# Converting 2^53 + 1 to f64 rounds the value.
+n := 9007199254740993
+f := 9007199254740992.0
+print(n == as_i64(f))
+print(n > as_i64(f))
+print(as_i64(f) < n)
+print(-n < -as_i64(f))
+print(as_f64(n) == f)
+print(n / 3 == 3002399751580331)

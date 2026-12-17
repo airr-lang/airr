@@ -1,0 +1,14 @@
+use std::gpu
+use std::gpu::tile
+
+# Count by expert. Multiple blocks may hit the same ID without sorting first.
+#[tile]
+fn count_experts(ref ids, mut out) {
+    tile.store(mut out, tile.histogram(ids))
+}
+
+s := gpu.stream(device = "cuda:0")
+ids := tensor([2,0,2,4,0,2,2,-1,5,4,3,2], dtype = i64, device = "cuda:0")
+counts := launch(count_experts, ids, tile_shape = [4], out_shape = [5], stream = s)
+# Expert 1 is empty. Skip IDs -1 and 5.
+print(to_cpu(counts))

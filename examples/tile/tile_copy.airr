@@ -1,0 +1,22 @@
+use std::gpu::tile
+
+#[tile]
+fn copy_matrix(ref x, mut out) {
+    r := tile.id(0)
+    s := tile.id(1)
+    a := tile.load(x, index = [r, s], shape = [2, 4], padding = 0)
+    tile.store(mut out, a)
+}
+
+x := tensor([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15]], dtype = f32)
+y := launch(copy_matrix, x, tile_shape = [2, 4], out_shape = [3, 5], device = "cuda:0")
+print(y)
+
+# Write five values at offset one in each row of eight. Leave the other slots at -1.
+old := tensor([[-1,-1,-1,-1,-1,-1,-1,-1], [-1,-1,-1,-1,-1,-1,-1,-1], [-1,-1,-1,-1,-1,-1,-1,-1]], dtype = f32)
+p := launch(copy_matrix, y, tile_shape = [2, 4], out_shape = [3, 5],
+            out_stride = 8, out_offset = 1, initial = old, device = "cuda:0")
+print(p)
+z := launch(copy_matrix, p, tile_shape = [2, 4], out_shape = [3, 5],
+            input_stride = 8, input_offset = 1, device = "cuda:0")
+assert_eq(z, x)

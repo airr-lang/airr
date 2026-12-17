@@ -1,0 +1,21 @@
+# Rust std::char
+# Rust source library/core/src/char/mod.rs
+# https://doc.rust-lang.org/std/char/
+
+pub trait CharExt {
+    fn is_alphabetic(self) -> bool
+    fn is_alphanumeric(self) -> bool
+    fn is_ascii_alphabetic(self) -> bool
+    fn is_ascii_alphanumeric(self) -> bool
+    fn len_utf8(self) -> i64
+    fn to_string(self) -> String
+}
+
+impl CharExt for char {
+    fn is_alphabetic(self) -> bool { char_is_alphabetic(self) }
+    fn is_alphanumeric(self) -> bool { char_is_alphanumeric(self) }
+    fn is_ascii_alphabetic(self) -> bool { char_is_ascii_alphabetic(self) }
+    fn is_ascii_alphanumeric(self) -> bool { char_is_ascii_alphanumeric(self) }
+    fn len_utf8(self) -> i64 { char_len_utf8(self) }
+    fn to_string(self) -> String { char_to_string(self) }
+}

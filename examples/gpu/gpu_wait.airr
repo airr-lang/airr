@@ -1,0 +1,19 @@
+use std::gpu
+
+fn twice(ref x, mut out, n) {
+    i := gpu.global_idx(0)
+    if i < n { out[i] = x[i].wrapping_add(x[i]) }
+    ()
+}
+
+x := tensor([21], device = "cuda:0")
+out := zeros([1], dtype = i64, device = "cuda:0")
+gpu.launch(twice, x, mut out, 1, grid_dim = 1, block_dim = 32)
+
+# Two waiters remember the same write. Read the original results in reverse order after reassignment.
+values := to_cpu_async(out)
+value := item_async(out)
+out = tensor([0])
+print(value.await)
+print(values.await)
+print(out)

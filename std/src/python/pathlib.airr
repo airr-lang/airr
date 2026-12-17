@@ -1,0 +1,89 @@
+use crate::python::os
+use crate::python::io
+use crate::python::io::TextStream
+use crate::python::io::BinaryStream
+
+pub struct PathBuf { path: String }
+
+fn normalize(path: String) -> String {
+    # SAFETY: The adapter preserves parent components and returns owned text.
+    unsafe rust { airr_host_std::script_io::normalize_path(path, false) }
+}
+
+/// Path(".").rglob("*.airr")?
+pub fn Path(path: String) -> PathBuf { PathBuf(path = normalize(path)) }
+
+pub fn cwd() -> Result<PathBuf, String> { Ok(Path(os::getcwd()?)) }
+
+fn home_dir() -> Result<String, String> {
+    # SAFETY: The adapter validates the home directory as UTF-8.
+    unsafe rust { airr_host_std::script_io::home() }
+}
+
+pub fn home() -> Result<PathBuf, String> { Ok(Path(home_dir()?)) }
+
+fn read_utf8(path: String) -> Result<String, String> {
+    # SAFETY: The path is borrowed for one read and the result owns the text.
+    unsafe rust { airr_host_std::script_io::read_text(path) }
+}
+
+fn write_utf8(path: String, text: String) -> Result<i64, String> {
+    # SAFETY: Count Unicode scalars only after a successful complete write.
+    unsafe rust { airr_host_std::write_text(path, text).map(|_| text.chars().count() as i64).map_err(|e| e.to_string()) }
+}
+
+fn read_raw(path: String) -> Result<Vec<u8>, String> {
+    # SAFETY: The read returns an owned byte vector.
+    unsafe rust { std::fs::read(path).map_err(|e| format!("{path}: {e}")) }
+}
+
+fn write_raw(path: String, data: Vec<u8>) -> Result<i64, String> {
+    # SAFETY: The byte slice is borrowed for the synchronous write.
+    unsafe rust { std::fs::write(path, &data).map(|_| data.len() as i64).map_err(|e| format!("{path}: {e}")) }
+}
+
+fn entries(path: String) -> Result<Vec<String>, String> {
+    # SAFETY: The adapter returns owned UTF-8 paths, including the parent.
+    unsafe rust { airr_host_std::script_io::listdir(path, true) }
+}
+
+fn create_dir(path: String, parents: bool, exist_ok: bool) -> Result<Null, String> {
+    # SAFETY: All file system errors are returned to the caller.
+    unsafe rust { airr_host_std::script_io::mkdir(path, parents, exist_ok) }
+}
+
+fn filename(path: String) -> String {
+    # SAFETY: A normalized current directory has no final name.
+    unsafe rust { if path == "." { String::new() } else { path.rsplit('/').next().unwrap_or("").to_owned() } }
+}
+
+impl PathBuf {
+    pub fn open(ref self, mode: String = "r") -> Result<TextStream, String> { io::open(self$path.clone(), mode) }
+    pub fn open_bytes(ref self, mode: String = "rb") -> Result<BinaryStream, String> { io::open_bytes(self$path.clone(), mode) }
+    pub fn read_text(ref self) -> Result<String, String> { read_utf8(self$path.clone()) }
+    pub fn write_text(ref self, text: String) -> Result<i64, String> { write_utf8(self$path.clone(), text) }
+    pub fn read_bytes(ref self) -> Result<Vec<u8>, String> { read_raw(self$path.clone()) }
+    pub fn write_bytes(ref self, data: Vec<u8>) -> Result<i64, String> { write_raw(self$path.clone(), data) }
+    pub fn joinpath(ref self, child: String) -> PathBuf { Path(os::path::join(self$path.clone(), child)) }
+    pub fn parent(ref self) -> PathBuf { Path(os::path::dirname(self$path.clone())) }
+    pub fn name(ref self) -> String { filename(self$path.clone()) }
+    pub fn stem(ref self) -> String { os::path::splitext(filename(self$path.clone())).0 }
+    pub fn suffix(ref self) -> String { os::path::splitext(filename(self$path.clone())).1 }
+    pub fn exists(ref self) -> bool { os::path::exists(self$path.clone()) }
+    pub fn is_dir(ref self) -> bool { os::path::isdir(self$path.clone()) }
+    pub fn is_file(ref self) -> bool { os::path::isfile(self$path.clone()) }
+    pub fn mkdir(ref self, parents: bool, exist_ok: bool) -> Result<Null, String> {
+        create_dir(self$path.clone(), parents, exist_ok)
+    }
+    pub fn iterdir(ref self) -> Result<Vec<String>, String> { entries(self$path.clone()) }
+}
+
+fn matching(path: String, pattern: String, recursive: bool) -> Result<Vec<String>, String> {
+    # SAFETY: The adapter returns owned UTF-8 paths and skips recursive symlinks.
+    unsafe rust { airr_host_std::filesearch::glob(path, pattern, recursive, true) }
+}
+
+impl PathBuf {
+    pub fn glob(ref self, pattern: String) -> Result<Vec<String>, String> { matching(self$path.clone(), pattern, false) }
+    pub fn rglob(ref self, pattern: String) -> Result<Vec<String>, String> { matching(self$path.clone(), pattern, true) }
+}

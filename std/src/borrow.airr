@@ -1,0 +1,24 @@
+# Rust std::borrow
+# Rust source library/core/src/borrow.rs
+# https://doc.rust-lang.org/std/borrow/
+
+pub use Ref
+
+# Copy a shared borrow. Both copies refer to the same source.
+impl<T> Clone for Ref<T> {
+    fn clone(self) -> Self { self }
+}
+impl<T> std::marker::Copy for Ref<T> {}
+
+pub trait Copied<T> { fn copied(self) -> Option<T> }
+impl<T: std::marker::Copy> Copied<T> for Option<Ref<T>> {
+    fn copied(self) -> Option<T> {
+        match self { Some(v) => Some(copy_borrowed(v)), None => None }
+    }
+}
+pub trait Cloned<T> { fn cloned(self) -> Option<T> }
+impl<T: Clone> Cloned<T> for Option<Ref<T>> {
+    fn cloned(self) -> Option<T> {
+        match self { Some(v) => Some(v.clone()), None => None }
+    }
+}

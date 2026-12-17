@@ -1,0 +1,49 @@
+use crate::python::collections::Key
+
+/// Rearranges the vector into a min-heap.
+pub fn heapify<T: Key>(mut heap: Vec<T>) -> Null {
+    # SAFETY: Update only the owned copy and write it back once.
+    output: Vec<T> := unsafe rust(heap) {
+        let mut items = heap.to_vec();
+        airr_host_std::containers::heapify(&mut items);
+        items
+    }
+    heap = output
+    NULL
+}
+
+/// Adds one item to a min-heap.
+pub fn heappush<T: Key>(mut heap: Vec<T>, item: T) -> Null {
+    # SAFETY: Update only the owned copy and write it back once.
+    output: Vec<T> := unsafe rust(heap, item) {
+        let mut items = heap.to_vec();
+        airr_host_std::containers::heappush(&mut items, item.to_owned());
+        items
+    }
+    heap = output
+    NULL
+}
+
+/// Removes the minimum or returns Err on an empty heap.
+pub fn heappop<T: Key>(mut heap: Vec<T>) -> Result<T, String> {
+    # SAFETY: Update only the owned copy and write it back once.
+    output: (Vec<T>, Result<T, String>) := unsafe rust(heap) {
+        let mut items = heap.to_vec();
+        let first = airr_host_std::containers::heappop(&mut items);
+        (items, first)
+    }
+    heap = output.0
+    output.1
+}
+
+/// Selects up to n items without modifying the input vector.
+pub fn nsmallest<T: Key>(n: i64, ref iterable: Vec<T>) -> Vec<T> {
+    # SAFETY: The result owns all selected items.
+    unsafe rust { airr_host_std::containers::nsmallest(n, iterable) }
+}
+
+/// Selects up to n items without modifying the input vector.
+pub fn nlargest<T: Key>(n: i64, ref iterable: Vec<T>) -> Vec<T> {
+    # SAFETY: The result owns all selected items.
+    unsafe rust { airr_host_std::containers::nlargest(n, iterable) }
+}

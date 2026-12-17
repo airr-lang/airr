@@ -1,0 +1,49 @@
+use crate::python::numbers::Real
+
+/// Arithmetic mean of at least one value.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.mean(c(7, 2, 4, 9))?
+pub fn mean<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::mean(data) }
+}
+
+/// Median of at least one value. Averages the middle pair without sorting the input in place.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.median(c(7, 2, 4, 9))?
+pub fn median<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::median(data) }
+}
+
+/// Sample variance with divisor n - 1. Requires two or more values.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.variance(c(7, 2, 4, 9))?
+pub fn variance<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::variance(data) }
+}
+
+/// Sample standard deviation with divisor n - 1. Requires two or more values.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.stdev(c(7, 2, 4, 9))?
+pub fn stdev<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::stdev(data) }
+}
+
+/// Population variance with divisor n. Requires at least one value.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.pvariance(c(7, 2, 4, 9))?
+pub fn pvariance<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::pvariance(data) }
+}
+
+/// Population standard deviation with divisor n. Requires at least one value.
+/// Requires finite f64 values or i64 values exactly representable as f64.
+/// statistics.pstdev(c(7, 2, 4, 9))?
+pub fn pstdev<T: Real>(ref data: Vec<T>) -> Result<f64, String> {
+    # SAFETY: The adapter borrows the numeric slice only for this call.
+    unsafe rust { airr_host_std::statistics::pstdev(data) }
+}

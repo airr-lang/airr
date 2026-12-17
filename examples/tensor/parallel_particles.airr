@@ -1,0 +1,49 @@
+use std::parallel
+
+fn integrate(mut x, ref vx, dt) {
+    i := parallel.index(0)
+    x[i] = x[i] + vx[i] * dt
+}
+
+# Store each field contiguously. Each task writes only its own x coordinate.
+struct Particles {
+    x: Tensor<f32>,
+    vx: Tensor<f32>,
+    mass: Tensor<f32>,
+}
+
+fn particles() -> Particles {
+    Particles(
+        x = tensor([0, 1, 2, 3, 4, -1, -2, -3], dtype = f32),
+        vx = tensor([2, 2, 2, 2, 2, 2, 2, 2], dtype = f32),
+        mass = tensor([1, 2, 3, 4, 5, 6, 7, 8], dtype = f32),
+    )
+}
+
+# The last three sentinels reveal writes past the active range.
+initial := particles()
+host := particles()
+parallel.launch(integrate, mut host$x, host$vx, 0.5, dim = 5, device = "cpu")
+assert_eq(host$x, tensor([1, 2, 3, 4, 5, -1, -2, -3], dtype = f32))
+assert_eq(host$vx, initial$vx)
+assert_eq(host$mass, initial$mass)
+print(host$x)
+
+# Pass -- cuda to compare both paths from the same initial state.
+args := process_args()
+if len(args) > 1 {
+    assert_eq(len(args), 2)
+    assert_eq(args[1], "cuda")
+    dev := Particles(
+        x = to_device(initial$x, "cuda:0"),
+        vx = to_device(initial$vx, "cuda:0"),
+        mass = to_device(initial$mass, "cuda:0"),
+    )
+    parallel.launch(integrate, mut dev$x, dev$vx, 0.5, dim = 5, device = "cuda:0")
+    positions := to_cpu(dev$x)
+    assert_eq(positions, host$x)
+    assert_eq(to_cpu(dev$vx), initial$vx)
+    assert_eq(to_cpu(dev$mass), initial$mass)
+    print(positions)
+    ()
+}

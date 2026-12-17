@@ -1,0 +1,37 @@
+# Rust std::result
+use std::ops::Callable
+use std::option::Option
+
+#[derive(Clone, Copy)]
+pub enum Result<T, E> { Ok(T), Err(E) }
+
+pub trait ResultExt<T, E> {
+    fn is_ok(ref self) -> bool
+    fn is_err(ref self) -> bool
+    fn ok(self) -> Option<T>
+    fn err(self) -> Option<E>
+    fn map<U, F: Callable(T) -> U>(self, f: F) raises F::Error -> Result<U, E>
+    fn map_err<O, F: Callable(E) -> O>(self, f: F) raises F::Error -> Result<T, O>
+    fn and_then<U, F: Callable(T) -> Result<U, E>>(self, f: F) raises F::Error -> Result<U, E>
+    fn unwrap_or(self, default: T) -> T
+}
+
+impl<T, E> ResultExt<T, E> for Result<T, E> {
+    fn is_ok(ref self) -> bool { match self { Ok(_) => true, Err(_) => false } }
+    fn is_err(ref self) -> bool { match self { Ok(_) => false, Err(_) => true } }
+    fn ok(self) -> Option<T> { match self { Ok(x) => Some(x), Err(_) => None } }
+    fn err(self) -> Option<E> { match self { Ok(_) => None, Err(e) => Some(e) } }
+    fn map<U, F: Callable(T) -> U>(self, f: F) raises F::Error -> Result<U, E> {
+        match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) }
+    }
+    fn map_err<O, F: Callable(E) -> O>(self, f: F) raises F::Error -> Result<T, O> {
+        match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) }
+    }
+    fn and_then<U, F: Callable(T) -> Result<U, E>>(self, f: F) raises F::Error -> Result<U, E> {
+        match self { Ok(x) => f(x), Err(e) => Err(e) }
+    }
+    fn unwrap_or(self, default: T) -> T { match self { Ok(x) => x, Err(_) => default } }
+}
+
+pub use self::Result::Ok
+pub use self::Result::Err

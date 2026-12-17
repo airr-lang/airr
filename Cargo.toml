@@ -1,0 +1,82 @@
+[package]
+name = "airr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 WITH LLVM-exception"
+
+[lib]
+name = "airr_native"
+
+[[bin]]
+name = "airr"
+path = "src/main.rs"
+required-features = ["compiler"]
+
+[features]
+# Backend profiles, CLI queries and editor support are independent.
+default = ["core", "lsp", "query"]
+core = ["compiler"]
+analysis = ["core"]
+query = ["analysis"]
+lsp = ["analysis"]
+mlir = ["core", "dep:melior"]
+cuda = ["core", "airr-host-std/cuda-driver"]
+pjrt = ["core", "airr-host-std/pjrt"]
+full = ["mlir", "cuda", "pjrt"]
+compiler = ["airr-host-std/proof-search", "dep:airr-plugin", "dep:sha2", "dep:windows-sys", "dep:tiny_http", "dep:rustix", "dep:percent-encoding", "dep:ignore", "dep:target-lexicon", "dep:airr-embed", "dep:airr-lexer", "dep:airr-proof-ir", "dep:libloading", "dep:pliron", "dep:rustc_parse_format", "dep:rustc_lexer", "dep:typed-arena", "dep:winnow", "dep:toml", "dep:tempfile", "dep:rust-repl", "dep:stacker", "dep:rustyline", "dep:unicode-width", "dep:anyhow"]
+
+[dependencies]
+airr-plugin = { path = "compiler/plugin", optional = true }
+sha2 = { version = "0.10", optional = true }
+tiny_http = { version = "0.12", optional = true }
+rustix = { version = "1", features = ["fs", "process", "system", "net", "event"], optional = true }
+percent-encoding = { version = "2", optional = true }
+rust-repl = { path = "rust-repl", optional = true }
+stacker = { version = "0.1.24", optional = true }
+rustyline = { version = "19", default-features = false, optional = true }
+unicode-width = { version = "0.2", optional = true }
+anyhow = { version = "1", optional = true }
+airr-host-std = { path = "std", features = ["parallel", "regex"] }
+airr-lexer = { optional = true, path = "compiler/seed-lexer" }
+airr-proof-ir = { optional = true, path = "compiler/proof-ir" }
+bytes = { version = "1", features = ["serde"] }
+hashbrown = { version = "0.17", default-features = false, features = ["inline-more", "raw-entry", "serde"] }
+http-body = "1"
+target-lexicon = { version = "0.13", optional = true }
+airr-embed = { path = "compiler/embed", optional = true }
+ignore = { version = "0.4", optional = true }
+indexmap = { version = "2", features = ["serde"] }
+libloading = { optional = true, version = "0.8" }
+melior = { optional = true, version = "0.30.3" }
+num-bigint = { version = "0.4", features = ["serde"] }
+pliron = { optional = true, version = "0.20.0" }
+rayon = "1.11"
+regex = "1"
+rustc_lexer = { package = "ra-ap-rustc_lexer", version = "0.189", optional = true }
+rustc_parse_format = { package = "ra-ap-rustc_parse_format", version = "0.189", optional = true }
+siphasher = "1"
+winnow = { optional = true, version = "1.0.5" }
+typed-arena = { optional = true, version = "2" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tempfile = { optional = true, version = "3" }
+toml = { optional = true, version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Security",
+    "Win32_Storage_FileSystem", "Win32_System_IO",
+] }
+
+[workspace]
+exclude = ["rust-repl"]
+members = ["compiler/plugin", "compiler/embed", "compiler/proof-ir", "compiler/seed-lexer", "std"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[lints]
+workspace = true

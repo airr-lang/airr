@@ -1,0 +1,16 @@
+use std::gpu::tile
+
+# Each group of 16 values in a row shares one FP8 E4M3 scale. Only valid columns count in the tail.
+# Quantize to FP4 E2M1, widen and restore the scale. Use a denominator of 1 for an all-zero group.
+#[tile]
+fn round_block(ref x, mut out) {
+    a := tile.load(x, like = out)
+    peak := tile.max(tile.abs(a), axis = 1, keepdims = true)
+    candidate := tile.widen(tile.round_e4m3fn(peak / 6))
+    scale := tile.where(peak > 0, tile.maximum(candidate, 0.001953125), 1)
+    q := tile.round_e2m1fn(a / scale)
+    tile.store(mut out, tile.widen(q) * scale)
+}
+
+x := tensor([[0,1,2,3,4,5,6,7,8,9,10,11,12,-2,-4,-12,1,2,3], [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,-12,24,48]], dtype = f32)
+print(launch(round_block, x, tile_shape = [2,16], device = "cuda:0"))

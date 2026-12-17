@@ -1,0 +1,46 @@
+# Rust std::str
+# Rust source library/core/src/str/converts.rs
+# https://doc.rust-lang.org/std/str/
+
+#[derive(Clone)]
+pub struct CharIndices { text: String, byte: i64 }
+
+#[derive(Clone)]
+pub struct Chars { inner: CharIndices }
+
+pub fn chars(text: String) -> Chars { Chars(inner = char_indices(text)) }
+
+impl Iterator for Chars {
+    type Item = char
+
+    fn next(mut self) -> Option<char> {
+        match self$inner.next() {
+            Some(item) => Some(item.1)
+            None => None
+        }
+    }
+}
+
+/// Yield each Unicode scalar with its starting byte offset in UTF-8.
+pub fn char_indices(text: String) -> CharIndices { CharIndices(text = text, byte = 0) }
+
+pub trait CharIndicesExt {
+    fn offset(self) -> i64
+}
+
+impl CharIndicesExt for CharIndices {
+    fn offset(self) -> i64 { self$byte }
+}
+
+impl Iterator for CharIndices {
+    type Item = (i64, char)
+
+    fn next(mut self) -> Option<(i64, char)> {
+        start := self$byte
+        decoded := utf8_next_char(self$text, start)
+        if (decoded.0 < 0) { None } else {
+            self$byte = decoded.0
+            Some((start, decoded.1))
+        }
+    }
+}

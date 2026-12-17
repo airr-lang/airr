@@ -1,0 +1,25 @@
+use std::gpu::tile
+
+# Round ties to even inside the tile and widen to f32 on write-back.
+#[tile]
+fn e4(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.widen(tile.round_e4m3fn(a)))
+}
+
+#[tile]
+fn e5(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.widen(tile.round_e5m2(a)))
+}
+
+#[tile]
+fn e2(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.widen(tile.round_e2m1fn(a)))
+}
+
+x := tensor([[0.25,0.75,1.0625,1.1875,1.375,1.75,5.0], [-0.0,-0.25,-3.0,6.0,448.0,-500.0,65536.0]], dtype = f32)
+print(launch(e4, x, tile_shape = [2,8], device = "cuda:0"))
+print(launch(e5, x, tile_shape = [2,8], device = "cuda:0"))
+print(launch(e2, x, tile_shape = [2,8], device = "cuda:0"))

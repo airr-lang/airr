@@ -1,0 +1,35 @@
+# Pack two totals in seven decimal digits each. A pair of cubes in
+# the search box is at most 2 * 128^3 = 4194304.
+pub const fn find_both(mut ctx: ProofContext, split: Expr, left: Expr, right: Expr)
+    -> Result<Null, ProofError>
+{
+    a := ctx.nat_value(left)?
+    b := ctx.nat_value(right)?
+    if a > 4194304 || b > 4194304 { return ctx.fail("outside the search range") }
+    query := a.wrapping_mul(10000000).wrapping_add(b)
+    candidate := ctx.offload("cubes2", query)?
+    reply := candidate.value()?
+    if reply < 0 { return ctx.fail("invalid reply") }
+
+    # Read the candidate on the parent. Check each answer under its own goal.
+    ctx.apply(split)?
+    for (i in 0..2) {
+        code := if i == 0 { reply / 10000000 } else { reply % 10000000 }
+        if code == 0 { return ctx.fail("no pair in the search range") }
+        x := code / 1000
+        y := code % 1000
+        if x < 1 || x > y || y > 128 { return ctx.fail("invalid pair") }
+        ctx.witness(x)?
+        ctx.witness(y)?
+        equation := ctx.get_main_target()?
+        let (lhs, rhs) = equation.as_eq()?
+        proof := ctx.mk_eq_refl(lhs)?
+        ctx.close_main_goal(proof)?
+    }
+    ctx.done()
+}
+
+pub proof fn two_pairs()
+    ensures (exists |x: Nat, y: Nat| x*x*x + y*y*y == 1729) &&
+            (exists |a: Nat, b: Nat| a*a*a + b*b*b == 91)
+by { find_both(And::intro, 1729, 91) }

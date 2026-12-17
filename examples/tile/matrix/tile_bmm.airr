@@ -1,0 +1,13 @@
+use std::gpu::tile
+
+# The third grid axis selects the batch. Each batch has its own matrices and bias.
+#[tile]
+fn batched(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.matmul(x, y, bias, block = 2))
+}
+
+a := tensor([[[1,2,3,4,5], [5,4,3,2,1]], [[0,0,1,0,0], [1,0,0,0,1]]], dtype = FP16)
+b := tensor([[[1,0,1],[0,1,1],[1,1,1],[1,0,1],[0,1,1]], [[0,2,1],[1,1,1],[2,1,0],[1,1,1],[3,0,1]]], dtype = FP16)
+c := tensor([[[1,2,3],[4,5,6]], [[7,8,9],[10,11,12]]], dtype = f32)
+p := launch(batched, a, b, c, tile_shape = [2,2], out_shape = [2,2,3], device = "cuda:0")
+print(p)

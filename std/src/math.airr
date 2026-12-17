@@ -1,0 +1,54 @@
+# Compute square roots on the CPU, in order for vector elements.
+pub trait Sqrt {
+    type Output
+    type Error = Never
+    fn sqrt(self) raises Self::Error -> Self::Output
+}
+
+impl Sqrt for f64 {
+    type Output = f64
+    fn sqrt(self) -> f64 { sqrt_f64(self) }
+}
+
+impl Sqrt for i64 {
+    type Output = f64
+    type Error = PrecisionLossError
+    fn sqrt(self) raises PrecisionLossError -> f64 { sqrt_f64(checked_f64(self)) }
+}
+
+impl<T: Sqrt<Output = f64>> Sqrt for Vec<T> {
+    type Output = Vec<f64>
+    type Error = T::Error
+    fn sqrt(self) raises T::Error -> Vec<f64> { map(self, |x| x.sqrt()).collect() }
+}
+
+pub use self::Sqrt::sqrt
+
+pub trait Abs {
+    type Error = Never
+    fn abs(self) raises Self::Error -> Self
+}
+
+impl Abs for f64 {
+    fn abs(self) -> f64 { abs_f64(self) }
+}
+
+impl Abs for i64 {
+    type Error = OverflowError
+    fn abs(self) raises OverflowError -> i64 { if (self < 0) { -self } else { self } }
+}
+
+impl Abs for Vec<f64> {
+    fn abs(self) -> Vec<f64> { map(self, |x| x.abs()).collect() }
+}
+
+impl Abs for Vec<i64> {
+    type Error = OverflowError
+    fn abs(self) raises OverflowError -> Vec<i64> {
+        out := c::<i64>()
+        for (x in self) { out = append(out, x.abs()?) }
+        out
+    }
+}
+
+pub use self::Abs::abs

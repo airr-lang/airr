@@ -1,0 +1,25 @@
+# Host and device tensors share signatures. tensor(7) has shape [] and tensor([7]) has shape [1].
+# tensor_spec(f32, 2, 3) describes shape and type. Addition and relu infer the output signature.
+pub use Tensor
+pub use TensorSpec
+pub use tensor
+pub use to_device
+pub use to_cpu
+pub use to_cpu_async
+pub use item_async
+pub use tensor_spec
+pub use zeros
+pub use ones
+pub use relu
+pub use matmul
+pub use trace
+pub use jit
+pub use launch
+pub use stablehlo
+pub use explain
+pub use shape
+pub use strides
+pub use dtype
+pub use ndim
+pub use numel
+pub use as_vector

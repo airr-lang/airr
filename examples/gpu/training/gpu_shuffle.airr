@@ -1,0 +1,64 @@
+use std::gpu
+use std::rng
+use std::train
+use std::rng::Replay
+
+# Two branches share w with inputs 1 and 2. Each dropout call has its own key and doubles retained values.
+# The derivative with respect to w is independent of w. Reuse the kernel and both keys for the backward pass.
+fn branches(ref ids, ref values, mut out, a, b, n) {
+    i := gpu.global_idx(0)
+    if i < n {
+        sample := ids[i]
+        twice := values[i] + values[i]
+        left := if rng.bits(a, sample, 0) < 2147483648 { twice } else { 0.0 }
+        right := if rng.bits(b, sample, 0) < 2147483648 { twice } else { 0.0 }
+        out[i] = left + right + right
+    }
+    ()
+}
+
+fn reduce(ref grads, n, mut result) {
+    i := gpu.global_idx(0)
+    value := if i < n { grads[i] } else { 0.0 }
+    total := gpu.block.sum(value)
+    if gpu.thread_idx(0) == 0 { result[gpu.block_idx(0)] = total }
+    ()
+}
+
+# Each epoch has 11 samples. Resume three samples into epoch two using an optional checkpoint directory.
+args := process_args()
+initial := rng.sampler(Replay(seed = 42, step = 9, consumed = 14), size = 11, revision = 123)
+s := if len(args) == 1 { initial } else { train.load_checkpoint(initial, args[1]) }
+match rng.epoch(s, size = 11, revision = 123) {
+    Err(message) => { print(message); assert(false); () }
+    Ok(e) => {
+        assert_eq(e$offset, 3)
+        rows := e$order[e$offset..11].to_vec()
+        print(rows)
+        ids := tensor(rows)
+        p := s$progress
+        a := rng.key(p$seed, 2, p$step, 0)
+        b := rng.key(p$seed, 2, p$step, 1)
+        w := ones([8], dtype = f32)
+        y := zeros([8], dtype = f32)
+        gpu.launch(branches, ids, w, mut y, a, b, 8, grid_dim = 1, block_dim = 8)
+        print(y)
+
+        # For loss sum(y^2)/2, split y by parity on the host. Recompute masks by sample ID in the backward pass.
+        upstream := as_vector(y)
+        dw := zeros([4], dtype = f32)
+        for (rank in 0..2) {
+            positions := c(rank, rank + 2, rank + 4, rank + 6)
+            samples := tensor(rows[positions])
+            seed := tensor(upstream[positions], dtype = f32)
+            grads := zeros([4], dtype = f32)
+            gpu.launch(branches, samples, seed, mut grads, a, b, 4, grid_dim = 2, block_dim = 2)
+            print(grads)
+            dw = dw + grads
+        }
+        total := zeros([1], dtype = f32)
+        gpu.launch(reduce, dw, 4, mut total, grid_dim = 1, block_dim = 4)
+        print(ones([1], dtype = f32) + tensor([-0.0078125], dtype = f32) * total)
+        ()
+    }
+}

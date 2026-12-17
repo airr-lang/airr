@@ -1,0 +1,26 @@
+use std::gpu
+
+# Start each block at zero. The last thread broadcasts the block sum to its peers.
+fn scan(ref x, mut inclusive, mut exclusive, mut totals, n) {
+    i := gpu.global_idx(0)
+    v := if i < n { x[i] } else { 0 }
+    through := gpu.block.prefix_sum(v)
+    before := gpu.block.prefix_sum(v, exclusive = true)
+    total := gpu.block.broadcast(through, source = 63)
+    if i < n {
+        inclusive[i] = through
+        exclusive[i] = before
+        totals[i] = total
+    }
+    ()
+}
+
+x := tensor(std::vec::from_elem(1, 65), device = "cuda:0")
+a := tensor(std::vec::from_elem(-99, 128), device = "cuda:0")
+b := tensor(std::vec::from_elem(-99, 128), device = "cuda:0")
+c1 := tensor(std::vec::from_elem(-99, 128), device = "cuda:0")
+gpu.launch(scan, x, mut a, mut b, mut c1, 65, grid_dim = 2, block_dim = 64)
+indices := c(0, 31, 32, 63, 64, 65)
+print(as_vector(to_cpu(a))[indices])
+print(as_vector(to_cpu(b))[indices])
+print(as_vector(to_cpu(c1))[indices])

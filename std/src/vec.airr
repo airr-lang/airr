@@ -1,0 +1,71 @@
+# Rust std::vec
+# Rust source library/alloc/src/vec/mod.rs
+# https://doc.rust-lang.org/std/vec/
+
+pub use Vec
+pub use append
+pub use indices
+pub use reserve_hint
+
+pub trait VecExt<T> {
+    fn len(ref self) -> i64
+    fn push(mut self, value: T) -> Null
+    fn pop(mut self) -> Option<T>
+}
+
+impl<T> VecExt<T> for Vec<T> {
+    fn len(ref self) -> i64 { length(self) }
+
+    fn push(mut self, value: T) -> Null {
+        self = append(self, value)
+        NULL
+    }
+
+    fn pop(mut self) -> Option<T> {
+        n := length(self)
+        if n == 0 { return None }
+        last := n.wrapping_sub(1)
+        item := self[last]
+        # Reuse the input prefix without cloning elements or allocating extra capacity.
+        self = reserve_hint(self[0..last], 0)
+        Some(item)
+    }
+}
+
+pub trait ExtendFromSlice<S> {
+    fn extend_from_slice(mut self, ref items: S) -> Null
+}
+
+fn append_items<T, S: IntoIterator<Item = T>>(x: Vec<T>, items: S, count: i64) raises S::IntoIter::Error -> Vec<T> {
+    out := reserve_hint(x, count)
+    for (item in items) { out = append(out, item) }
+    out
+}
+
+impl<T> ExtendFromSlice<Vec<T>> for Vec<T> {
+    fn extend_from_slice(mut self, ref items: Vec<T>) -> Null {
+        self = append_items(self, items, length(items))
+        NULL
+    }
+}
+
+impl ExtendFromSlice<ByteView> for Vec<u8> {
+    fn extend_from_slice(mut self, ref items: ByteView) -> Null {
+        self = append_items(self, items, length(items))
+        NULL
+    }
+}
+
+impl<T> IntoIterator for Vec<T> {
+    type Item = T
+    type IntoIter = std::slice::Iter<T>
+    fn into_iter(self) -> std::slice::Iter<T> { std::slice::iter(self) }
+}
+
+pub fn from_elem<T>(value: T, count: i64) raises LengthError -> Vec<T> {
+    fill_vector(value, count)
+}
+
+pub fn len<T>(ref values: Vec<T>) -> i64 { length(values) }
+
+pub fn is_empty<T>(ref values: Vec<T>) -> bool { len(values) == 0 }

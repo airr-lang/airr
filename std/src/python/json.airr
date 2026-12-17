@@ -1,0 +1,75 @@
+use crate::python::io::TextStream
+use crate::python::sys::Input
+use crate::python::sys::Output
+use crate::python::tempfile::TempFile
+
+pub struct Value { text: String }
+
+fn parse(text: String) -> Result<String, String> {
+    # SAFETY: The parser returns validated, owned JSON text.
+    unsafe rust { airr_host_std::json::parse(text) }
+}
+
+/// Invalid JSON and integers outside i64 return Err with line and column.
+/// json.loads("[1,2]")?
+pub fn loads(text: String) -> Result<Value, String> {
+    Ok(Value(text = parse(text)?))
+}
+
+fn render(text: String, indent: i64, sort_keys: bool, ensure_ascii: bool) -> Result<String, String> {
+    # SAFETY: The formatter validates the indentation and returns owned text.
+    unsafe rust { airr_host_std::json::render(text, indent, sort_keys, ensure_ascii) }
+}
+
+/// indent = -1 for one line, 0..64 for spaces. sort_keys sorts recursively. ensure_ascii escapes non-ASCII text. Invalid indentation returns Err.
+/// json.dumps(json.loads("[1,2]")?, indent = 2)?
+pub fn dumps(ref value: Value, indent: i64 = -1, sort_keys: bool = false, ensure_ascii: bool = true) -> Result<String, String> {
+    render(value$text.clone(), indent, sort_keys, ensure_ascii)
+}
+
+fn lookup(text: String, key: String) -> (bool, String) {
+    # SAFETY: The flag distinguishes a missing key from an owned JSON null.
+    unsafe rust { airr_host_std::json::lookup(text, key) }
+}
+
+impl Value {
+    pub fn get(ref self, key: String) -> Option<Value> {
+        item := lookup(self$text.clone(), key)
+        if item.0 { Some(Value(text = item.1)) } else { None }
+    }
+}
+
+pub trait Source {
+    fn read_json(ref self) -> Result<String, String>
+}
+pub trait Sink {
+    fn write_json(ref self, text: String) -> Result<i64, String>
+}
+
+impl Source for TextStream {
+    fn read_json(ref self) -> Result<String, String> { self.read() }
+}
+impl Source for TempFile {
+    fn read_json(ref self) -> Result<String, String> { self.read() }
+}
+impl Source for Input {
+    fn read_json(ref self) -> Result<String, String> { self.read() }
+}
+impl Sink for TextStream {
+    fn write_json(ref self, text: String) -> Result<i64, String> { self.write(text) }
+}
+impl Sink for TempFile {
+    fn write_json(ref self, text: String) -> Result<i64, String> { self.write(text) }
+}
+impl Sink for Output {
+    fn write_json(ref self, text: String) -> Result<i64, String> { self.write(text) }
+}
+
+/// Reads one document from the current stream position.
+pub fn load<T: Source>(ref fp: T) -> Result<Value, String> { loads(fp.read_json()?) }
+
+/// Writes JSON without a trailing newline and leaves the stream open.
+pub fn dump<T: Sink>(ref value: Value, ref fp: T, indent: i64 = -1, sort_keys: bool = false, ensure_ascii: bool = true) -> Result<Null, String> {
+    fp.write_json(dumps(value, indent, sort_keys, ensure_ascii)?)?
+    Ok(NULL)
+}

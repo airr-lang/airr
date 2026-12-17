@@ -1,0 +1,20 @@
+use std::gpu::tile
+
+# Fix only the tile size. Read the matching matrix dimensions at launch.
+#[tile]
+fn combine(ref x, ref y, n, mut out) {
+    a := tile.load(x, like = out, padding = -1)
+    b := tile.load(y, like = out)
+    acc := a + b
+    for (i in 0..n) {
+        acc = acc + b + i
+    }
+    value := if tile.id(1) < 1 { acc + a } else { acc - a }
+    tile.store(mut out, value)
+}
+
+for (cols in c(1,4,5,7,0,5)) {
+    x := ones([3,cols], dtype = f32)
+    y := ones([3,cols], dtype = f32)
+    print(launch(combine, x, y, 2, tile_shape = [2,4], device = "cuda:0"))
+}

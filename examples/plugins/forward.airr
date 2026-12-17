@@ -1,0 +1,16 @@
+fn forward(ref a: Tensor<f32>, ref b: Tensor<f32>, ref bias: Tensor<f32>) -> Tensor<f32> {
+    relu(a %*% b + bias)
+}
+
+g := trace(forward, tensor_spec(f32, 2, 2), tensor_spec(f32, 2, 3), tensor_spec(f32, 3))
+a := tensor([[1, 2], [-1, 0]], dtype = f32)
+a2 := ones([2, 2], dtype = f32)
+b := tensor([[1, 0, -1], [0, 2, 1]], dtype = f32)
+bias := tensor([-1, 1, 2], dtype = f32)
+f := jit(g, device = "cuda:0", fallback = "cpu")
+println!("{}", explain(f, level = "kernel"))
+gb := to_device(b, "cuda:0")
+gc := to_device(bias, "cuda:0")
+assert_eq(to_cpu(f(to_device(a, "cuda:0"), gb, gc)), forward(a, b, bias))
+assert_eq(to_cpu(f(to_device(a2, "cuda:0"), gb, gc)), forward(a2, b, bias))
+println!("forward batches=2 elements=12")

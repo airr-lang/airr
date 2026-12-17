@@ -1,0 +1,98 @@
+{
+  "name": "AirR",
+  "scopeName": "source.airr",
+  "patterns": [
+    { "include": "#manifest" },
+    { "include": "#comments" },
+    {
+      "name": "meta.attribute.airr",
+      "begin": "#!?\\[",
+      "end": "\\]",
+      "patterns": [
+        { "include": "#strings" },
+        { "match": "[\\p{L}_]\\w*", "name": "entity.other.attribute-name.airr" }
+      ]
+    },
+    { "include": "#strings" },
+    {
+      "match": "\\b(fn)\\s+([\\p{L}_]\\w*)",
+      "captures": {
+        "1": { "name": "storage.type.function.airr" },
+        "2": { "name": "entity.name.function.airr" }
+      }
+    },
+    {
+      "match": "\\b(struct|enum|trait|type)\\s+([\\p{L}_]\\w*)",
+      "captures": {
+        "1": { "name": "storage.type.airr" },
+        "2": { "name": "entity.name.type.airr" }
+      }
+    },
+    { "match": "\\b(?:true|false|NULL|Inf|NaN|None)\\b", "name": "constant.language.airr" },
+    { "match": "\\b(?:self|Self|crate|super)\\b", "name": "variable.language.airr" },
+    { "match": "\\b(?:if|else|for|in|while|loop|repeat|match|break|continue|return|try|catch|raise|raises|await|yield)\\b|\\bnext\\b(?!\\s*\\()", "name": "keyword.control.airr" },
+    { "match": "\\b(?:let|fn|impl|use|mod|module|library|as|where|quote|splice)\\b", "name": "keyword.other.airr" },
+    { "match": "\\b(?:pub|async|move|mut|ref|dyn|const|static|extern|unsafe|rust)\\b", "name": "storage.modifier.airr" },
+    { "match": "\\b(?:bool|char|[iu](?:8|16|32|64|128|size)|f(?:16|32|64|128)|String|Null|Vec|Option|Result|Ref|Never|Box)\\b", "name": "support.type.airr" },
+    { "match": "(?<!\\w)(?:[0-9]+(?:\\.(?!\\.)[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\b", "name": "constant.numeric.airr" },
+    { "match": "\\b[\\p{L}_]\\w*!(?=\\s*[\\[({])", "name": "entity.name.function.macro.airr" },
+    { "match": "(?<=[.$])[\\p{L}_]\\w*(?=\\s*(?:::<|\\())", "name": "entity.name.function.member.airr" },
+    { "match": "(?<=[.$])[\\p{L}_]\\w*", "name": "variable.other.property.airr" },
+    { "match": "\\b(?:c|length|print|assert|assert_eq|assert_ne|sqrt|abs|is_nan|is_finite)(?=\\s*\\()", "name": "support.function.airr" },
+    { "match": "\\b[\\p{Lu}]\\w*\\b", "name": "entity.name.type.airr" },
+    { "match": "[\\p{L}_]\\w*(?=\\s*(?:::<|\\())", "name": "entity.name.function.call.airr" },
+    { "match": "[\\p{L}_]\\w*(?=\\s*:(?!:))", "name": "variable.other.definition.airr" },
+    { "match": "[\\p{L}_]\\w*(?=::)", "name": "entity.name.namespace.airr" },
+    { "match": ":=|=>|->|::|\\.\\.|&&|\\|\\||[=!<>]=|[-+*/%=&|<>!?^~]", "name": "keyword.operator.airr" },
+    { "match": "[.$,:;]", "name": "punctuation.separator.airr" },
+    { "match": "[\\[\\](){}]", "name": "punctuation.section.airr" },
+    { "match": "[\\p{L}_]\\w*", "name": "variable.other.airr" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "match": "///.*$", "name": "comment.line.documentation.airr" },
+        { "match": "(?://|#(?!\\!?\\[)).*$", "name": "comment.line.airr" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "begin": "\\bf\"",
+          "end": "\"|$",
+          "name": "string.quoted.double.interpolated.airr",
+          "patterns": [
+            { "include": "#escape" },
+            { "match": "\\{\\{|\\}\\}", "name": "constant.character.escape.airr" },
+            { "match": "\\{[^{}\"\\n]*\\}", "name": "variable.other.interpolated.airr" }
+          ]
+        },
+        {
+          "begin": "(?:\\bs)?\"",
+          "end": "\"|$",
+          "name": "string.quoted.double.airr",
+          "patterns": [{ "include": "#escape" }]
+        },
+        {
+          "begin": "'",
+          "end": "'|$",
+          "name": "string.quoted.single.airr",
+          "patterns": [{ "include": "#escape" }]
+        }
+      ]
+    },
+    "escape": { "match": "\\\\.", "name": "constant.character.escape.airr" },
+    "manifest": {
+      "name": "meta.embedded.manifest.airr",
+      "begin": "^\\s*---\\s*$",
+      "end": "^\\s*---\\s*$",
+      "patterns": [
+        { "include": "#strings" },
+        { "match": "#.*$", "name": "comment.line.number-sign.toml" },
+        { "match": "\\[[^\\]]+\\]", "name": "entity.name.section.toml" },
+        { "match": "[\\w.-]+(?=\\s*=)", "name": "variable.other.key.toml" },
+        { "match": "\\b(?:true|false)\\b", "name": "constant.language.toml" }
+      ]
+    }
+  }
+}

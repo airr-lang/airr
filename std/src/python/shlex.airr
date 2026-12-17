@@ -1,0 +1,17 @@
+/// Splits POSIX shell words without executing them.
+pub fn split(s: String, comments: bool = false) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::split(s, comments) }
+}
+
+/// Quotes a single POSIX shell word.
+pub fn quote(s: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::quote(s) }
+}
+
+/// Joins quoted arguments so split can recover each word.
+pub fn join(ref args: Vec<String>) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::shell::join(args) }
+}

@@ -1,0 +1,13 @@
+pub const ascii_letters: String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+pub const ascii_lowercase: String = "abcdefghijklmnopqrstuvwxyz"
+pub const ascii_uppercase: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+pub const digits: String = "0123456789"
+pub const hexdigits: String = "0123456789abcdefABCDEF"
+pub const punctuation: String = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+pub const whitespace: String = " \t\n\r"
+
+/// Capitalizes words. The default separator collapses whitespace.
+pub fn capwords(s: String, sep: String = "") -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::capwords(s, sep) }
+}

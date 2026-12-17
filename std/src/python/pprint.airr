@@ -1,0 +1,24 @@
+use crate::python::json
+
+fn format_json(text: String, width: i64, depth: i64) -> Result<String, String> {
+    # SAFETY: Validate both layout limits and return the formatted text by value.
+    unsafe rust { airr_host_std::json::pretty(text, width, depth) }
+}
+
+/// Width and depth must be positive. Depth 128 covers the JSON decoder's nesting limit.
+/// pprint.pformat(json.loads("[1, [2]]")?, depth = 1)?
+pub fn pformat(ref value: json::Value, width: i64 = 80, depth: i64 = 128) -> Result<String, String> {
+    format_json(json::dumps(value, -1, false, false)?, width, depth)
+}
+
+fn output(text: String) -> Result<Null, String> {
+    # SAFETY: The stdout lock is scoped to the write and IO failures are returned.
+    unsafe rust { std::io::Write::write_fmt(&mut std::io::stdout().lock(), format_args!("{}\n", text)).map_err(|e| e.to_string()) }
+}
+
+/// Prints a JSON preview with a trailing newline.
+/// pprint.pp(json.loads("[1,2]")?)?
+pub fn pp(ref value: json::Value, width: i64 = 80, depth: i64 = 128) -> Result<Null, String> {
+    text := pformat(value, width, depth)?
+    output(text)
+}

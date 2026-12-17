@@ -1,0 +1,26 @@
+use std::gpu::tile
+
+#[tile]
+fn relu(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.where(a > 0, a, 0))
+}
+
+#[tile]
+fn silu(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, a / (1 + tile.exp(-a)))
+}
+
+# Approximate GELU with tanh.
+#[tile]
+fn gelu(ref x, mut out) {
+    a := tile.load(x, like = out)
+    t := 0.79788456 * (a + 0.044715 * a * a * a)
+    tile.store(mut out, 0.5 * a * (1 + tile.tanh(t)))
+}
+
+x := tensor([[-2,-1,0,1,2]], dtype = f32)
+print(launch(relu, x, tile_shape = [1,4], device = "cuda:0"))
+print(launch(silu, x, tile_shape = [1,4], device = "cuda:0"))
+print(launch(gelu, x, tile_shape = [1,4], device = "cuda:0"))

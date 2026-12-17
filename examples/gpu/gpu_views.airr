@@ -1,0 +1,25 @@
+use std::gpu
+use std::gpu::layout
+
+fn add(ref x, ref y, mut out, n) {
+    i := gpu.global_idx(0)
+    if i < n { out[i] = x[i] + y[i] }
+    ()
+}
+
+# Skip one f32, take the first and third columns of each row and transpose to 2 by 3.
+x := tensor([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            dtype = f32, device = "cuda:0")
+v := layout.view(x, layout.make(shape = (3, 4), stride = (5, 1), byte_offset = 4))
+s := layout.transpose(layout.slice(v, origin = (0, 1), shape = (3, 2), step = (1, 2)))
+
+# Both rows share the addends. Read both views directly and preserve the last two sentinels.
+b := layout.view(x, layout.make((2, 3), (0, 1)))
+out := tensor([-1, -1, -1, -1, -1, -1, -1, -1], dtype = f32, device = "cuda:0")
+gpu.launch(add, s, b, mut out, 6, grid_dim = 2, block_dim = 4)
+print(as_vector(to_cpu(out)))
+
+# Pack in logical order. Write back only positions covered by the destination layout.
+print(as_vector(to_cpu(layout.contiguous(s))))
+layout.copy(s, mut out, layout.make((2, 3), (1, 3)))
+print(as_vector(to_cpu(out)))

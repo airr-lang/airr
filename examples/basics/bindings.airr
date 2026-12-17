@@ -1,0 +1,8 @@
+fn demo() {
+    x: i64 := 1
+    y := x
+    ref r := x
+    r = 2
+    print((x, y, r))  # (2, 1, 2)
+}
+demo()

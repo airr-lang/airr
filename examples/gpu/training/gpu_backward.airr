@@ -1,0 +1,29 @@
+use std::ops
+
+fn dense(ref x, ref w, ref b) { relu(x %*% w + b) }
+
+g := trace(dense, tensor_spec(f32, 2, 4), tensor_spec(f32, 4, 2), tensor_spec(f32, 2))
+op := ops.register("example.dense.v1", forward = g)
+forward := jit(op, device = "cuda:0")
+dx := jit(ops.vjp(op, input = 0), device = "cuda:0")
+dw := jit(ops.vjp(op, input = 1, saved = true), device = "cuda:0")
+db := jit(ops.vjp(op, input = 2, saved = true), device = "cuda:0")
+push := jit(ops.jvp(op, input = 2), device = "cuda:0")
+
+x := tensor([[1, 2, -1, 1], [2, 0, 1, -1]], dtype = f32, device = "cuda:0")
+w := tensor([[1, 0], [0, 2], [4, -1], [1, 1]], dtype = f32, device = "cuda:0")
+b := tensor([1, -2], dtype = f32, device = "cuda:0")
+seed := ones([2, 2], dtype = f32, device = "cuda:0")
+v := tensor([2, 3], dtype = f32, device = "cuda:0")
+
+# Sum the outputs. Recompute the activation for dx and share the forward output for dw and db.
+y := forward(x, w, b)
+gx := dx(x, w, b, seed)
+gw := dw(x, w, b, y, seed)
+gb := db(x, w, b, y, seed)
+dy := push(x, w, b, v)
+print(to_cpu(y))
+print(to_cpu(gx))
+print(to_cpu(gw))
+print(to_cpu(gb))
+print(to_cpu(dy))

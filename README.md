@@ -1,0 +1,120 @@
+# AirR - A Proof-Directed Systems Programming Language for Heterogeneous Computing
+
+**Humans specify. Agents implement. AirR verifies. Rust speed without rewrite.**
+
+> **AirR is under active development.** Its APIs may change frequently.
+
+AirR generates Rust from your checked program, so you can build a native executable without rewriting the code by hand.
+
+```mermaid
+flowchart LR
+    H["Human<br/>Define the contract"] --> A["Agent<br/>Write the function body"]
+    A --> V["AirR<br/>Check the contract"]
+    V -->|Unproved goal| A
+    V -->|Verified| R["Rust compiler<br/>Build native code"]
+    style H fill:#eff6ff,stroke:#2563eb,color:#1e3a8a
+    style A fill:#f5f3ff,stroke:#7c3aed,color:#4c1d95
+    style V fill:#ecfdf5,stroke:#059669,color:#064e3b
+    style R fill:#fff7ed,stroke:#ea580c,color:#7c2d12
+```
+
+The CPU-only `core` build has been
+tested on Linux (arm64 and x86_64), macOS (Apple silicon and Intel) and
+Windows 11 (x86_64 MSVC).
+
+## [Use cases](use-cases/README.md)
+
+Pick a question, check the proof, then change one line to see why it fails.
+
+| Field | Question |
+| --- | --- |
+| Math education | [How many more make ten?](use-cases/math.md) · [Share candy](use-cases/math.md#share-candy) · [Find leap years](use-cases/math.md#find-leap-years) |
+| Cryptography | [Why do two different records give the same digest?](use-cases/cryptography.md) |
+| Economics | [Can bread cost more while a price index stays flat?](use-cases/economics.md) |
+| Physics | [Why does a simulated ball fall too far?](use-cases/physics.md) |
+| Chemistry | [Which coefficients balance the equation for water?](use-cases/chemistry.md) |
+| Biology | [Did the observer see no birds or stay home?](use-cases/biology.md) |
+| Web development | [Can a booking form sell the last seat?](use-cases/web.md) |
+| Database development | [How can an index find every row with the same key?](use-cases/database.md) |
+
+## Guides and tools
+
+**[Develop in VS Code](docs/vscode.md)** · **[Glossary](docs/glossary.md)** · [Quick start](#quick-start)
+
+Follow a name to its definition, edit AirR beside [live Rust output](docs/vscode.md#preview-rust-side-by-side)
+and compare the editor buffer with the saved program. See the [extension overview](vscode-airr/README.md)
+or [configure the editor](docs/vscode.md#editor-settings).
+
+**[AirR by Example](docs/README.md)** takes four orders from a script to a
+verified sort and binary search. Try [breaking a stable sort](docs/by-example/06-sort.md)
+or start with the [Rust quick reference](docs/rust.md).
+The [examples directory](examples/README.md) contains ready-to-run scripts,
+mixed projects and optional backend examples.
+On Linux, [find a second way to make 1729](docs/topics/proof-search.md)
+with a CPU or CUDA worker and replay the proof on the CPU.
+The [agent guide](agent-doc.md) walks through an edit using `airr query`,
+machine-readable diagnostics and a focused test.
+
+## Quick start
+
+Install rustup and a system C compiler/linker. On Ubuntu, install
+`build-essential`. On macOS, run `xcode-select --install` if the
+Command Line Tools are missing. On Windows, install Visual Studio Build
+Tools with the Desktop development with C++ workload and the Windows SDK.
+Use the x86_64 MSVC Rust toolchain.
+
+From this checkout, rustup installs the pinned Rust nightly and rust-docs-json.
+Cargo uses Cargo.lock to fetch the Rust dependencies.
+
+On Linux or macOS, run
+
+```sh
+./tools/build-airr.rs core
+./target/release/airr -c 'print(6 * 7)'
+```
+
+On Windows, run in PowerShell
+
+```powershell
+cargo -Zscript tools/build-airr.rs core
+.\target\release\airr.exe -c "print(6 * 7)"
+```
+
+Expect `42`. Keep the toolchain for compiling and running source files.
+The first `airr repl` session can fetch additional Rust dependencies.
+
+To use `airr` from other directories, add the absolute path to
+`target/release` to your `PATH`. Keep the checkout when using native
+compiler plugins.
+
+### Choose CLI queries and editor support
+
+The build script includes `query` for terminal queries and `lsp` for the
+[language server](docs/glossary.md#lsp) by default for every profile.
+Use `--no-lsp` to keep queries without the language server, or `--no-query`
+to omit CLI queries. Both flags together leave the local compiler service,
+JSON diagnostics and Rust generation available.
+
+With Cargo, choose the features explicitly.
+
+```sh
+cargo build --locked --release --no-default-features --features core --bin airr
+cargo build --locked --release --no-default-features --features core,query --bin airr
+cargo build --locked --release --no-default-features --features core,lsp --bin airr
+```
+
+## Optional builds on ARM64 Linux
+
+Run `./tools/build-airr.rs PROFILE` from the repository root. Each build
+replaces `target/release/airr`. Plain `cargo build --locked` builds debug core with queries and LSP.
+
+| Profile | Adds to core | External tools |
+| --- | --- | --- |
+| `pjrt` | [XLA](docs/glossary.md#xla) tensor execution | [StableHLO](docs/glossary.md#stablehlo) tools and a [PJRT](docs/glossary.md#pjrt) plugin at runtime |
+| `cuda` | CUDA tensors and GPU commands | NVIDIA driver, CUDA toolkit and kernel-specific tools at runtime |
+| `mlir` | CPU JIT and debug source maps | LLVM/MLIR 23 development files and libclang at build time |
+| `full` | All three options | Combined requirements above |
+
+Lean is optional for every profile. Local proof checking uses the bundled
+proof kernel. See [optional tool setup](BUILD.md) to fetch pinned upstream
+sources or use an existing installation. See [NOTICE](NOTICE) for licensing.

@@ -1,0 +1,17 @@
+use std::table::Rows
+use std::table::take
+
+pub struct Orders {
+    pub shop: Vec<String>
+    pub qty: Vec<i64>
+}
+
+pub fn take_orders(orders: Orders, positions: Vec<i64>) raises AssertionError | IndexError -> Orders {
+    rows := Rows(source_len = length(orders$shop), positions = positions)
+    Orders(shop = take(orders$shop, rows), qty = take(orders$qty, rows))
+}
+
+orders := Orders(shop = c(s"North", s"South", s"West"), qty = c(4, 7, 9))
+selected := take_orders(orders, c(2, 0, 2))
+print(selected$shop)
+print(selected$qty)

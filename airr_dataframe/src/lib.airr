@@ -1,0 +1,290 @@
+use std::table::{Named, Positional}
+pub mod expr
+mod combine
+pub use self::expr::Expr
+#[cfg(feature = "engine-polars")]
+mod engine
+#[cfg(not(feature = "engine-polars"))]
+mod disabled
+#[cfg(not(feature = "engine-polars"))]
+use self::disabled as engine
+#[cfg(feature = "engine-polars")]
+use polars::Frame
+#[cfg(feature = "engine-polars")]
+use polars::plan::Source
+#[cfg(not(feature = "engine-polars"))]
+use self::disabled::{Frame, Source}
+
+pub mod io
+pub mod prelude
+#[cfg(feature = "api-direct")]
+pub mod direct
+#[cfg(feature = "api-lazy")]
+pub mod lazy
+#[cfg(all(feature = "api-lazy", feature = "engine-polars"))]
+mod multi
+#[cfg(all(feature = "api-lazy", feature = "engine-polars", feature = "streaming"))]
+mod stream
+#[cfg(feature = "api-pipe")]
+pub mod pipe
+#[cfg(feature = "api-bracket")]
+pub mod bracket
+
+pub enum Column {
+    Int(Vec<Option<i64>>), Float(Vec<Option<f64>>),
+    Text(Vec<Option<String>>), Bool(Vec<Option<bool>>)
+}
+
+impl From<Vec<i64>> for Column {
+    fn from(value: Vec<i64>) -> Self {
+        Self::Int(map(value, |x| Some(x)).collect())
+    }
+}
+impl From<Vec<Option<i64>>> for Column {
+    fn from(value: Vec<Option<i64>>) -> Self { Self::Int(value) }
+}
+impl From<Vec<f64>> for Column {
+    fn from(value: Vec<f64>) -> Self {
+        Self::Float(map(value, |x| Some(x)).collect())
+    }
+}
+impl From<Vec<Option<f64>>> for Column {
+    fn from(value: Vec<Option<f64>>) -> Self { Self::Float(value) }
+}
+impl From<Vec<String>> for Column {
+    fn from(value: Vec<String>) -> Self {
+        Self::Text(map(value, |x| Some(x)).collect())
+    }
+}
+impl From<Vec<Option<String>>> for Column {
+    fn from(value: Vec<Option<String>>) -> Self { Self::Text(value) }
+}
+impl From<Vec<bool>> for Column {
+    fn from(value: Vec<bool>) -> Self {
+        Self::Bool(map(value, |x| Some(x)).collect())
+    }
+}
+impl From<Vec<Option<bool>>> for Column {
+    fn from(value: Vec<Option<bool>>) -> Self { Self::Bool(value) }
+}
+
+pub struct Table { data: Frame }
+pub struct Profile { pub result: Table, pub timings: Table }
+pub fn data_frame(columns: Named<Column>) -> Result<Table, String> {
+    engine::create(columns)
+}
+pub fn nrow(ref x: Table) -> i64 { engine::height(x) }
+pub fn ncol(ref x: Table) -> i64 { engine::width(x) }
+pub fn names(ref x: Table) -> Vec<String> { engine::names(x) }
+fn preview(ref x: Table, n: i64) -> Result<String, String> { engine::glimpse(x, n, false) }
+
+impl Table {
+    pub fn clone(ref self) -> Self { engine::snapshot(self) }
+    pub fn schema(ref self) -> Result<Vec<(String, String)>, String> { engine::schema(self) }
+    pub fn nrow(ref self) -> i64 { nrow(self) }
+    pub fn ncol(ref self) -> i64 { ncol(self) }
+    pub fn names(ref self) -> Vec<String> { names(self) }
+    pub fn column(ref self, name: String) -> Result<Column, String> {
+        engine::column(self, name)
+    }
+    pub fn integers(ref self, name: String) -> Result<Vec<Option<i64>>, String> {
+        match self.column(name)? {
+            Column::Int(values) => Ok(values),
+            _ => Err(paste0("expected i64 column ", name))
+        }
+    }
+    pub fn floats(ref self, name: String) -> Result<Vec<Option<f64>>, String> {
+        match self.column(name)? {
+            Column::Float(values) => Ok(values),
+            _ => Err(paste0("expected f64 column ", name))
+        }
+    }
+    pub fn strings(ref self, name: String) -> Result<Vec<Option<String>>, String> {
+        match self.column(name)? {
+            Column::Text(values) => Ok(values),
+            _ => Err(paste0("expected String column ", name))
+        }
+    }
+    pub fn booleans(ref self, name: String) -> Result<Vec<Option<bool>>, String> {
+        match self.column(name)? {
+            Column::Bool(values) => Ok(values),
+            _ => Err(paste0("expected bool column ", name))
+        }
+    }
+}
+impl Index<i64> for Table {
+    type Output = Result<Column, String>
+    fn index(ref self, key: i64) -> Self::Output {
+        keys := names(self)
+        match keys.get(key) {
+            Some(name) => self.column(name),
+            None => Err(paste0("column index out of bounds: ", key))
+        }
+    }
+}
+
+pub enum KeyOp {
+    Select, Group(bool), Distinct(String), Arrange, Filter, DropNa(bool), DropCols, Relocate,
+    Longer(String, String), Wider(Vec<String>, String, bool)
+}
+pub enum Operation {
+    Ungroup, Across(Vec<expr::Selector>, bool), Row(i64), Rows(i64, bool), Keys(KeyOp),
+    Slice(i64, i64), Take(Vec<i64>), Reverse, Number(String), Edge(i64, bool),
+    Extreme(i64, bool, bool), SampleN(i64, i64, bool), SampleFrac(f64, i64, bool),
+    Branch, Bind(String), Join(String, Vec<String>, Vec<String>, String, bool, String), Complete, Invalid(String),
+    Drop(bool), Aggregate, Mutate, Write(bool), Rename
+}
+pub struct Step { pub op: Operation, pub args: Vec<(String, Expr)> }
+
+fn simple(op: Operation) -> Step { Step(op = op, args = c::<(String, Expr)>()) }
+fn keys(op: KeyOp, columns: Positional<Expr>) -> Step {
+    Step(op = Operation::Keys(op), args = map(columns$items, |e| ("", e)).collect())
+}
+fn named(op: Operation, outputs: Named<Expr>) -> Step {
+    Step(op = op, args = outputs$items)
+}
+pub struct Query { source: Source, steps: Vec<Step> }
+pub trait TableSource { fn query_source(ref self) -> Query }
+impl TableSource for Table {
+    fn query_source(ref self) -> Query {
+        Query(source = engine::source(self), steps = c::<Step>())
+    }
+}
+impl Query {
+    fn then(ref self, step: Step) -> Self {
+        steps := self.steps
+        steps.push(step)
+        Self(source = engine::share(self.source), steps = steps)
+    }
+    fn combine(ref self, ref other: Query, step: Step) -> Self {
+        steps := self.steps
+        steps.push(simple(Operation::Branch))
+        steps.extend_from_slice(other$steps)
+        steps.push(step)
+        Self(source = engine::sources(self.source, other$source), steps = steps)
+    }
+    pub fn join(self, ref other: Query, how: String, by: Expr, options: Named<Expr>) -> Self {
+        self.combine(other, simple(combine::join_op(how, by, options)))
+    }
+    pub fn bind_rows(self, ref other: Query) -> Self { self.combine(other, simple(Operation::Bind("rows"))) }
+    pub fn bind_rows_union(self, ref other: Query) -> Self { self.combine(other, simple(Operation::Bind("union"))) }
+    pub fn bind_cols(self, ref other: Query) -> Self { self.combine(other, simple(Operation::Bind("columns"))) }
+    pub fn complete(self, ref grid: Query, fill: Named<Expr>) -> Self {
+        self.combine(grid, named(Operation::Complete, fill))
+    }
+    pub fn pivot_longer(self, columns: Expr, names_to: String, values_to: String) -> Self {
+        op := KeyOp::Longer(names_to, values_to)
+        self.then(Step(op = Operation::Keys(op), args = c(("", columns))))
+    }
+    pub fn pivot_wider(self, names_from: Expr, values_from: Expr, levels: Vec<String>, options: Named<String>) -> Self {
+        agg := "error"
+        for (pair in options$items) {
+            if (pair.0 != "aggregate") {
+                return self.then(simple(Operation::Invalid(paste0("unknown pivot option ", pair.0))))
+            }
+            agg = pair.1
+        }
+        op := KeyOp::Wider(levels, agg, false)
+        self.then(Step(op = Operation::Keys(op), args = c(("", names_from), ("", values_from))))
+    }
+    pub fn crosstab(self, rows: Expr, columns: Expr, levels: Vec<String>) -> Self {
+        op := KeyOp::Wider(levels, "count", true)
+        self.then(Step(op = Operation::Keys(op), args = c(("", rows), ("", columns))))
+    }
+    pub fn filter(self, p: Positional<Expr>) -> Self { self.then(keys(KeyOp::Filter, p)) }
+    pub fn drop_na(self, e: Positional<Expr>) -> Self { self.then(keys(KeyOp::DropNa(false), e)) }
+    pub fn drop_na_all(self, e: Positional<Expr>) -> Self { self.then(keys(KeyOp::DropNa(true), e)) }
+    pub fn drop_cols(self, e: Positional<Expr>) -> Self { self.then(keys(KeyOp::DropCols, e)) }
+    pub fn relocate(self, e: Positional<Expr>) -> Self { self.then(keys(KeyOp::Relocate, e)) }
+    pub fn ungroup(self) -> Self { self.then(simple(Operation::Ungroup)) }
+    pub fn summarise_across(self, columns: Expr, outputs: Named<Expr>) -> Self {
+        self.then(named(Operation::Across(expr::selector(columns), true), outputs))
+    }
+    pub fn mutate_across(self, columns: Expr, outputs: Named<Expr>) -> Self {
+        self.then(named(Operation::Across(expr::selector(columns), false), outputs))
+    }
+    pub fn row(self, i: i64) -> Self { self.then(simple(Operation::Row(i))) }
+    pub fn head(self, n: i64) -> Self { self.then(simple(Operation::Rows(n, false))) }
+    pub fn tail(self, n: i64) -> Self { self.then(simple(Operation::Rows(n, true))) }
+    pub fn select(self, e: Positional<Expr>) -> Self { self.then(keys(KeyOp::Select, e)) }
+    pub fn rename(self, outputs: Named<Expr>) -> Self { self.then(named(Operation::Rename, outputs)) }
+    pub fn distinct(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Distinct("keys"), key)) }
+    pub fn distinct_by(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Distinct("first"), key)) }
+    pub fn distinct_last(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Distinct("last"), key)) }
+    pub fn distinct_only(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Distinct("only"), key)) }
+    pub fn slice_rows(self, start: i64, end: i64) -> Self { self.then(simple(Operation::Slice(start, end))) }
+    pub fn take_rows(self, indices: Vec<i64>) -> Self { self.then(simple(Operation::Take(indices))) }
+    pub fn reverse_rows(self) -> Self { self.then(simple(Operation::Reverse)) }
+    pub fn with_row_index(self, name: String) -> Self { self.then(simple(Operation::Number(name))) }
+    pub fn slice_head(self, n: i64) -> Self { self.then(simple(Operation::Edge(n, false))) }
+    pub fn slice_tail(self, n: i64) -> Self { self.then(simple(Operation::Edge(n, true))) }
+    pub fn slice_max(self, e: Expr, n: i64, with_ties: bool) -> Self {
+        self.then(Step(op = Operation::Extreme(n, true, with_ties), args = c(("", e))))
+    }
+    pub fn slice_min(self, e: Expr, n: i64, with_ties: bool) -> Self {
+        self.then(Step(op = Operation::Extreme(n, false, with_ties), args = c(("", e))))
+    }
+    pub fn sample_n(self, n: i64, seed: i64, replace: bool) -> Self {
+        self.then(simple(Operation::SampleN(n, seed, replace)))
+    }
+    pub fn sample_frac(self, fraction: f64, seed: i64, replace: bool) -> Self {
+        self.then(simple(Operation::SampleFrac(fraction, seed, replace)))
+    }
+    pub fn group_by(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Group(false), key)) }
+    pub fn key_by(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Group(true), key)) }
+    pub fn drop_groups(self, drop: bool) -> Self { self.then(simple(Operation::Drop(drop))) }
+    pub fn summarise(self, outputs: Named<Expr>) -> Self { self.then(named(Operation::Aggregate, outputs)) }
+    pub fn mutate(self, outputs: Named<Expr>) -> Self { self.then(named(Operation::Mutate, outputs)) }
+    pub fn count(self, key: Positional<Expr>) -> Self {
+        self.group_by(key).summarise(n = expr::n())
+    }
+    pub fn arrange(self, key: Positional<Expr>) -> Self { self.then(keys(KeyOp::Arrange, key)) }
+    pub fn finish(ref self) -> Result<Table, String> {
+        engine::execute(self.source, self.steps)
+    }
+    pub fn collect(ref self) -> Result<Table, String> { self.finish() }
+    pub fn schema(ref self) -> Result<Vec<(String, String)>, String> {
+        engine::query_schema(self.source, self.steps)
+    }
+    pub fn explain(ref self) -> Result<String, String> {
+        engine::explain(self.source, self.steps, true)
+    }
+    pub fn explain_unoptimized(ref self) -> Result<String, String> {
+        engine::explain(self.source, self.steps, false)
+    }
+    pub fn profile(ref self) -> Result<Profile, String> {
+        engine::profile(self.source, self.steps)
+    }
+    pub fn glimpse(ref self, n: i64) -> Result<String, String> {
+        sample := self.then(simple(Operation::Rows(n, false))).finish()?
+        engine::glimpse(sample, n, true)
+    }
+    pub fn describe(ref self) -> Result<Table, String> {
+        engine::describe(self.source, self.steps)
+    }
+}
+
+#[cfg(feature = "api-bracket")]
+impl Query {
+    pub fn select_index<I: bracket::ColumnIndex>(self, index: I) -> Self {
+        self.select(bracket::ColumnIndex::into_selector(index))
+    }
+}
+
+#[cfg(feature = "api-bracket")]
+impl Table {
+    fn write(mut self, name: String, e: Expr, add: bool) -> Result<Null, String> {
+        next := self.query_source().then(Step(op = Operation::Write(add), args = c((name, e)))).finish()?
+        #[cfg(feature = "engine-polars")]
+        self = move(next)
+        #[cfg(not(feature = "engine-polars"))]
+        self = next
+        Ok(NULL)
+    }
+    pub fn add_column(mut self, name: String, e: Expr) -> Result<Null, String> {
+        self.write(name, e, true)
+    }
+    pub fn update_column(mut self, name: String, e: Expr) -> Result<Null, String> {
+        self.write(name, e, false)
+    }
+}

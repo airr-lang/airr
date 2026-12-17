@@ -1,0 +1,10 @@
+# Rust std::boxed
+# Rust source library/alloc/src/boxed.rs
+# https://doc.rust-lang.org/std/boxed/
+
+pub use Box
+pub use box_new as new
+
+impl<T: Clone> Clone for Box<T> {
+    fn clone(self) -> Self { Box::new(self.as_ref().clone()) }
+}

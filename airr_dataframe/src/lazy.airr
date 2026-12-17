@@ -1,0 +1,9 @@
+use super::{Table, TableSource, Query}
+#[cfg(feature = "engine-polars")]
+pub use super::multi::{queries, Queries, Tables}
+#[cfg(all(feature = "engine-polars", feature = "streaming"))]
+pub use super::stream::Batches
+pub trait LazyOps { fn lazy(ref self) -> Query }
+impl LazyOps for Table {
+    fn lazy(ref self) -> Query { self.query_source() }
+}

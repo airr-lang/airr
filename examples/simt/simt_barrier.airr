@@ -1,0 +1,29 @@
+use std::gpu
+
+fn meet() { gpu.barrier() }
+fn publish() { meet() }
+
+# Reverse the first block and copy the others. All threads in a block take the same branch.
+fn reverse_first(ref x, mut out, n) {
+    t := gpu.thread_idx(0)
+    i := gpu.global_idx(0)
+    if gpu.block_idx(0) == 0 {
+        buf := gpu.shared::<f32, 35>()
+        buf[t] = if i < n { x[i] } else { 0.0 }
+        publish()
+        if i < n {
+            used := min(35, n - (i - t))
+            out[i] = buf[used - 1 - t]
+        }
+    } else {
+        if i < n { out[i] = x[i] }
+    }
+    ()
+}
+
+data := std::vec::from_elem(0, 38)
+for (i in 0..38) { data[i] = i + 1 }
+x := tensor(data, dtype = f32)
+out := zeros([40], dtype = f32)
+gpu.launch(reverse_first, x, mut out, 38, grid_dim = 2, block_dim = 35)
+print(out)

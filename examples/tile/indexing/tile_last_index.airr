@@ -1,0 +1,13 @@
+use std::gpu
+use std::gpu::tile
+
+# Find the last record for each slot. Empty slots return -1. Skip invalid IDs.
+#[tile]
+fn inverse(ref ids, mut out) {
+    tile.store(mut out, tile.last_index(ids))
+}
+
+s := gpu.stream(device = "cuda:0")
+ids := tensor([2,0,2,4,0,2,2,-1,5,4,3,2], dtype = i64, device = "cuda:0")
+order := launch(inverse, ids, tile_shape = [4], out_shape = [5], out_dtype = i64, stream = s)
+print(to_cpu(order))

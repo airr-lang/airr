@@ -1,0 +1,31 @@
+use std::gpu
+
+# Each block has 35 threads, one full warp and one warp of three threads.
+fn totals(ref x, n, mut warps, mut blocks) {
+    i := gpu.global_idx(0)
+    b := gpu.block_idx(0)
+    value := if i < n { x[i] } else { 0 }
+    part := gpu.warp.sum(value)
+    total := gpu.block.sum(value)
+    if gpu.lane_id() == 0 { warps[2 * b + gpu.warp_id()] = part }
+    if gpu.thread_idx(0) == 0 { blocks[b] = total }
+    ()
+}
+
+# The two warp sums exceed opposite i64 bounds. They cancel to a block sum of -1.
+data := std::vec::from_elem(0, 38)
+data[0] = 9223372036854775807
+data[1] = 1
+data[2] = -1
+data[32] = -9223372036854775808
+data[33] = -1
+data[34] = 1
+data[35] = 4
+data[36] = -2
+data[37] = 7
+x := tensor(data)
+warps := zeros([4], dtype = i64)
+blocks := zeros([2], dtype = i64)
+gpu.launch(totals, x, 38, mut warps, mut blocks, grid_dim = 2, block_dim = 35)
+print(warps)
+print(blocks)

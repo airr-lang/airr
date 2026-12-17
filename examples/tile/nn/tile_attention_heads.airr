@@ -1,0 +1,56 @@
+use std::gpu
+use std::gpu::layout
+use std::gpu::tile
+
+# Two batches with two heads each. Each head queries the last three positions after two cached positions.
+#[tile]
+fn scores(ref q, ref kt, ref zero, mut out) {
+    tile.store(mut out, tile.matmul(q, kt, zero, block = 2) * 0.5)
+}
+
+# Flatten batch, head and query row only. Blocks may span heads. Reset causal positions for each head.
+#[tile]
+fn probabilities(ref scores, ref lengths, mut out) {
+    a := tile.load(scores, like = out)
+    n := tile.broadcast(lengths, axis = 0)
+    row := tile.coord(a, axis = 0)
+    position := row - tile.floor(row / 3) * 3 + 2
+    j := tile.coord(a, axis = 1)
+    live := tile.logical_and(j <= position, j < n)
+    masked := tile.where(live, a, -Inf)
+    m := tile.max(masked, axis = 1, keepdims = true)
+    e := tile.exp(masked - tile.where(m > -Inf, m, 0))
+    total := tile.sum(e, axis = 1, keepdims = true)
+    tile.store(mut out, e / tile.where(total > 0, total, 1))
+}
+
+#[tile]
+fn weighted(ref p, ref v, ref zero, mut out) {
+    tile.store(mut out, tile.matmul(p, v, zero, block = 2))
+}
+
+s := gpu.stream(device = "cuda:0")
+q := tensor([
+    [[[1,0,0,0],[1,2,0,0],[1,1,1,1]], [[0,1,1,0],[1,0,2,1],[-1,0,2,0]]],
+    [[[2,1,0,1],[0,2,0,1],[2,0,2,0]], [[0,0,1,1],[1,2,1,0],[1,1,2,2]]]
+], dtype = f32, device = "cuda:0")
+kt := tensor([
+    [[[1,0,1,0,-1],[0,1,0,1,2],[1,1,0,-1,2],[0,1,2,3,4]],
+     [[2,0,0,0,1],[1,0,0,2,1],[0,1,1,1,1],[-1,0,2,0,1]]],
+    [[[1,0,-1,2,1],[-2,1,0,1,2],[1,1,-1,0,2],[1,2,3,4,5]],
+     [[0,2,4,6,8],[1,1,2,2,3],[0,-1,1,2,4],[1,0,0,3,-1]]]
+], dtype = f32, device = "cuda:0")
+v := tensor([
+    [[[1,2],[4,5],[0,1],[-1,-2],[2,3]], [[5,2],[1,0],[6,-1],[3,4],[5,7]]],
+    [[[0,1],[1,1],[2,3],[3,5],[5,8]], [[-3,4],[1,4],[0,-1],[5,3],[9,0]]]
+], dtype = f32, device = "cuda:0")
+lengths := tensor([5,4,0, 5,0,5, 2,5,5, 5,1,4], dtype = f32, device = "cuda:0")
+
+z := zeros([2,2,3,5], dtype = f32, device = "cuda:0")
+b := zeros([2,2,3,2], dtype = f32, device = "cuda:0")
+a := launch(scores, q, kt, z, tile_shape = [2,4], out_shape = [2,2,3,5], stream = s)
+rows := layout.contiguous(layout.view(a, layout.make([12,5], [5,1])))
+p := launch(probabilities, rows, lengths, tile_shape = [4,8], stream = s)
+heads := layout.contiguous(layout.view(p, layout.make([2,2,3,5], [30,15,5,1])))
+y := launch(weighted, heads, v, b, tile_shape = [2,2], out_shape = [2,2,3,2], stream = s)
+print(to_cpu(y))

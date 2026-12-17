@@ -1,0 +1,28 @@
+use super::{Table, Query}
+use super::engine::build_plan
+use polars::plan::stream as native
+
+pub struct Batches { reader: native::Batches }
+
+impl Query {
+    pub fn collect_batches(ref self, batch_size: i64) -> Result<Batches, String> {
+        plan := build_plan(self.source, self.steps)?
+        reader := native::batches(plan, batch_size)?
+        Ok(Batches(reader = move(reader)))
+    }
+}
+
+impl Batches {
+    pub fn stop(mut self) { native::stop(mut self.reader) }
+}
+
+impl Iterator for Batches {
+    type Item = Table
+    type Error = String
+    fn next(mut self) raises String -> Option<Table> {
+        match native::read(mut self.reader)? {
+            Some(frame) => Some(Table(data = move(frame))),
+            None => None
+        }
+    }
+}

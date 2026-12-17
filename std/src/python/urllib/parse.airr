@@ -1,0 +1,65 @@
+pub struct SplitResult { pub scheme: String, pub netloc: String, pub path: String, pub query: String, pub fragment: String }
+pub struct Query { raw: String, keep: bool }
+
+fn split(url: String, scheme: String, allow_fragments: bool) -> Result<(String, String, String, String, String), String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::split(url, scheme, allow_fragments) }
+}
+
+fn unsplit(scheme: String, netloc: String, path: String, query: String, fragment: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::unsplit(scheme, netloc, path, query, fragment) }
+}
+
+pub fn urljoin(base: String, url: String) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::urljoin(base, url) }
+}
+
+pub fn quote(string: String, safe: String = "/") -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::quote(string, safe) }
+}
+
+pub fn unquote(string: String) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::unquote(string) }
+}
+
+pub fn urlencode(ref query: Vec<(String, String)>) -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::urlencode(query) }
+}
+
+pub fn parse_qsl(qs: String, keep_blank_values: bool = false) -> Vec<(String, String)> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::parse_qsl(qs, keep_blank_values) }
+}
+
+fn keys(qs: String, keep: bool) -> Vec<String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::keys(qs, keep) }
+}
+
+fn values(qs: String, keep: bool, key: String) -> Vec<String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::urls::values(qs, keep, key) }
+}
+
+/// Separates scheme, network location, path, query and fragment without fetching a URL.
+pub fn urlsplit(url: String, scheme: String = "", allow_fragments: bool = true) -> Result<SplitResult, String> {
+    p := split(url, scheme, allow_fragments)?
+    Ok(SplitResult(scheme = p.0, netloc = p.1, path = p.2, query = p.3, fragment = p.4))
+}
+
+pub fn urlunsplit(ref parts: SplitResult) -> String {
+    unsplit(parts$scheme.clone(), parts$netloc.clone(), parts$path.clone(), parts$query.clone(), parts$fragment.clone())
+}
+
+/// Groups repeated keys. Query.get returns all matching values in order.
+pub fn parse_qs(qs: String, keep_blank_values: bool = false) -> Query { Query(raw = qs, keep = keep_blank_values) }
+
+impl Query {
+    pub fn get(ref self, key: String) -> Vec<String> { values(self$raw.clone(), self$keep, key) }
+    pub fn keys(ref self) -> Vec<String> { keys(self$raw.clone(), self$keep) }
+}

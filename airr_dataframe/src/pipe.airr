@@ -1,0 +1,133 @@
+use super::{Table, TableSource, Expr, preview}
+use std::table::{Named, Positional}
+
+pub fn complete(ref x: Table, ref grid: Table, fill: Named<Expr>) -> Result<Table, String> {
+    x.query_source().complete(grid.query_source(), fill).finish()
+}
+pub fn pivot_longer(ref x: Table, columns: Expr, names_to: String, values_to: String) -> Result<Table, String> {
+    x.query_source().pivot_longer(columns, names_to, values_to).finish()
+}
+pub fn pivot_wider(ref x: Table, names_from: Expr, values_from: Expr, levels: Vec<String>, options: Named<String>) -> Result<Table, String> {
+    x.query_source().pivot_wider(names_from, values_from, levels, options).finish()
+}
+pub fn crosstab(ref x: Table, rows: Expr, columns: Expr, levels: Vec<String>) -> Result<Table, String> {
+    x.query_source().crosstab(rows, columns, levels).finish()
+}
+
+pub fn join(ref x: Table, ref other: Table, how: String, by: Expr, options: Named<Expr>) -> Result<Table, String> {
+    x.query_source().join(other.query_source(), how, by, options).finish()
+}
+pub fn bind_rows(ref x: Table, ref other: Table) -> Result<Table, String> {
+    x.query_source().bind_rows(other.query_source()).finish()
+}
+pub fn bind_rows_union(ref x: Table, ref other: Table) -> Result<Table, String> {
+    x.query_source().bind_rows_union(other.query_source()).finish()
+}
+pub fn bind_cols(ref x: Table, ref other: Table) -> Result<Table, String> {
+    x.query_source().bind_cols(other.query_source()).finish()
+}
+
+pub fn slice_rows(ref x: Table, start: i64, end: i64) -> Result<Table, String> {
+    x.query_source().slice_rows(start, end).finish()
+}
+pub fn take_rows(ref x: Table, indices: Vec<i64>) -> Result<Table, String> {
+    x.query_source().take_rows(indices).finish()
+}
+pub fn reverse_rows(ref x: Table) -> Result<Table, String> {
+    x.query_source().reverse_rows().finish()
+}
+pub fn with_row_index(ref x: Table, name: String) -> Result<Table, String> {
+    x.query_source().with_row_index(name).finish()
+}
+pub fn distinct_last(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().distinct_last(key).finish()
+}
+pub fn distinct_only(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().distinct_only(key).finish()
+}
+pub fn slice_head(ref x: Table, n: i64) -> Result<Table, String> {
+    x.query_source().slice_head(n).finish()
+}
+pub fn slice_tail(ref x: Table, n: i64) -> Result<Table, String> {
+    x.query_source().slice_tail(n).finish()
+}
+pub fn slice_max(ref x: Table, e: Expr, n: i64, with_ties: bool) -> Result<Table, String> {
+    x.query_source().slice_max(e, n, with_ties).finish()
+}
+pub fn slice_min(ref x: Table, e: Expr, n: i64, with_ties: bool) -> Result<Table, String> {
+    x.query_source().slice_min(e, n, with_ties).finish()
+}
+pub fn sample_n(ref x: Table, n: i64, seed: i64, replace: bool) -> Result<Table, String> {
+    x.query_source().sample_n(n, seed, replace).finish()
+}
+pub fn sample_frac(ref x: Table, fraction: f64, seed: i64, replace: bool) -> Result<Table, String> {
+    x.query_source().sample_frac(fraction, seed, replace).finish()
+}
+
+pub fn glimpse(ref x: Table, n: i64) -> Result<String, String> {
+    preview(x, n)
+}
+pub fn describe(ref x: Table) -> Result<Table, String> {
+    x.query_source().describe()
+}
+
+pub fn filter(ref x: Table, p: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().filter(p).finish()
+}
+pub fn drop_na(ref x: Table, e: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().drop_na(e).finish()
+}
+pub fn select(ref x: Table, e: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().select(e).finish()
+}
+pub fn rename(ref x: Table, outputs: Named<Expr>) -> Result<Table, String> {
+    x.query_source().rename(outputs).finish()
+}
+pub fn distinct(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().distinct(key).finish()
+}
+pub fn distinct_by(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().distinct_by(key).finish()
+}
+pub fn group_by(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().group_by(key).finish()
+}
+pub fn key_by(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().key_by(key).finish()
+}
+pub fn summarise(ref x: Table, outputs: Named<Expr>) -> Result<Table, String> {
+    x.query_source().summarise(outputs).finish()
+}
+pub fn head(ref x: Table, n: i64) -> Result<Table, String> {
+    x.query_source().head(n).finish()
+}
+pub fn tail(ref x: Table, n: i64) -> Result<Table, String> {
+    x.query_source().tail(n).finish()
+}
+pub fn arrange(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().arrange(key).finish()
+}
+pub fn count(ref x: Table, key: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().count(key).finish()
+}
+pub fn mutate(ref x: Table, outputs: Named<Expr>) -> Result<Table, String> {
+    x.query_source().mutate(outputs).finish()
+}
+pub fn drop_na_all(ref x: Table, e: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().drop_na_all(e).finish()
+}
+pub fn drop_cols(ref x: Table, e: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().drop_cols(e).finish()
+}
+pub fn relocate(ref x: Table, e: Positional<Expr>) -> Result<Table, String> {
+    x.query_source().relocate(e).finish()
+}
+pub fn ungroup(ref x: Table) -> Result<Table, String> {
+    x.query_source().ungroup().finish()
+}
+pub fn summarise_across(ref x: Table, columns: Expr, outputs: Named<Expr>) -> Result<Table, String> {
+    x.query_source().summarise_across(columns, outputs).finish()
+}
+pub fn mutate_across(ref x: Table, columns: Expr, outputs: Named<Expr>) -> Result<Table, String> {
+    x.query_source().mutate_across(columns, outputs).finish()
+}

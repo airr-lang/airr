@@ -1,0 +1,59 @@
+use std::proof::seq::is_sorted
+
+struct Fin(n: Nat) {
+    value: Nat,
+    proof bounded: value < n,
+}
+
+# Find the first value at least as large as the target, or insert at the end.
+fn binary_search(implicit n: Nat, ref xs: Slice<i64>(n), target: i64)
+    -> Result<Fin(n), Fin(n + 1)>
+    # The insertion bound n + 1 must still fit in i64.
+    requires n < i64::MAX
+    requires is_sorted(xs)
+    ensures match result { Ok(i) => xs[i$value] == target, Err(_) => true }
+    ensures forall(k in indices(xs): match result {
+        Ok(i) => k >= i$value || xs[k] < target,
+        Err(j) => (k < j$value && xs[k] < target) || (k >= j$value && target < xs[k]),
+    })
+{
+    lo := 0
+    hi := n
+    while lo < hi
+        invariant 0 <= lo && lo <= hi && hi <= n
+        invariant forall(k in 0..lo: xs[k] < target)
+        invariant forall(k in hi..n: target <= xs[k])
+        invariant hi == n || target <= xs[hi]
+        decreases hi - lo
+    {
+        mid := lo + (hi - lo) / 2
+        if xs[mid] < target { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < n && xs[lo] == target {
+        Ok(Fin(n, lo))
+    } else {
+        Err(Fin(n + 1, lo))
+    }
+}
+
+fn lookup(target: i64) -> Result<Fin(3), Fin(4)> {
+    i := binary_search(c(1, 3, 5), target)?
+    Ok(i)
+}
+
+const assert lookup(3) == Ok(Fin(3, 1))
+const assert lookup(4) == Err(Fin(4, 2))
+const assert lookup(6) == Err(Fin(4, 3))
+const assert binary_search(c::<i64>(), 7) == Err(Fin(1, 0))
+const assert binary_search(c(1, 3, 3, 5), 3) == Ok(Fin(4, 1))
+const assert lookup(i64::MIN) == Err(Fin(4, 0))
+const assert lookup(i64::MAX) == Err(Fin(4, 3))
+const assert lookup(3).ok() == Some(Fin(3, 1))
+const assert lookup(4).ok() == None
+
+print(lookup(3))
+print(lookup(4))
+print(lookup(6))
+print(binary_search(c::<i64>(), 7))
+print(binary_search(c(1, 3, 3, 5), 3))
+print(lookup(4).ok())

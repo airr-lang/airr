@@ -1,0 +1,25 @@
+use std::ops::Callable
+use crate::python::time
+
+/// A monotonic timer in seconds.
+pub fn default_timer() -> f64 { time::perf_counter() }
+
+/// Measures number calls to a zero-argument function.
+pub fn timeit<T, F: Callable() -> T>(stmt: F, number: i64 = 1000000) raises F::Error -> f64 {
+    start := default_timer()
+    while (number > 0) {
+        stmt()
+        number = number.wrapping_sub(1)
+    }
+    default_timer() - start
+}
+
+/// Returns a duration for each repetition.
+pub fn repeat<T, F: Callable() -> T>(stmt: F, repeat: i64 = 5, number: i64 = 1000000) raises F::Error -> Vec<f64> {
+    times := c::<f64>()
+    while (repeat > 0) {
+        times = append(times, timeit(stmt, number))
+        repeat = repeat.wrapping_sub(1)
+    }
+    times
+}

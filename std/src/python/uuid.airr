@@ -1,0 +1,24 @@
+pub struct Identifier { pub text: String, pub hex: String, pub bytes: Vec<u8>, pub version: i64 }
+
+fn parse(text: String) -> Result<(String, String, Vec<u8>, i64), String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::identifiers::parse(text) }
+}
+
+fn generate(time_ordered: bool) -> (String, String, Vec<u8>, i64) {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::identifiers::generate(time_ordered) }
+}
+
+fn from_parts(parts: (String, String, Vec<u8>, i64)) -> Identifier {
+    Identifier(text = parts.0, hex = parts.1, bytes = parts.2, version = parts.3)
+}
+
+/// Parses an identifier. Use $text for its hyphenated representation.
+pub fn UUID(hex: String) -> Result<Identifier, String> { Ok(from_parts(parse(hex)?)) }
+
+/// Generates a random UUID.
+pub fn uuid4() -> Identifier { from_parts(generate(false)) }
+
+/// Generates a time-ordered UUID.
+pub fn uuid7() -> Identifier { from_parts(generate(true)) }

@@ -1,0 +1,38 @@
+[package]
+name = "airr-dataframe-polars"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0 WITH LLVM-exception"
+
+[workspace]
+
+[dependencies]
+polars = { version = "0.55", default-features = false, features = [
+    "lazy", "dtype-i128", "is_in", "replace", "cum_agg", "rank",
+    "abs", "round_series", "log", "cov", "semi_anti_join", "pivot",
+] }
+rand = { version = "0.10", default-features = false, features = ["alloc"] }
+regex = "1"
+# Keep eager CSV and IPC independent of the lazy scan dependencies.
+polars-io = { version = "0.55", default-features = false }
+tempfile = { version = "3", default-features = false, optional = true }
+
+[features]
+cse = ["polars/cse"]
+streaming = ["polars/streaming", "polars/async"]
+csv = ["polars-io/csv"]
+csv-lazy = ["csv", "polars/csv", "dep:tempfile"]
+ipc = ["polars-io/ipc"]
+# The IPC scanner in Polars 0.55.2 imports a helper gated by its parquet feature.
+ipc-lazy = ["ipc", "polars/ipc", "polars/parquet"]
+parquet = ["polars/parquet", "polars-io/parquet"]
+json = ["polars-io/json"]
+ipc_streaming = ["polars-io/ipc_streaming"]
+avro = ["polars-io/avro"]
+scan_lines = ["polars-io/scan_lines"]
+decompress = ["polars-io/decompress"]
+http = ["polars-io/http"]
+aws = ["polars-io/aws"]
+azure = ["polars-io/azure"]
+gcp = ["polars-io/gcp"]

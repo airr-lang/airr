@@ -1,0 +1,51 @@
+use super::{Table, Query, Step}
+use super::engine::build_plan
+use polars::plan::multi as native
+
+struct Recipe { steps: Vec<Step> }
+pub struct Queries { sources: native::Sources, recipes: Vec<Recipe> }
+pub struct Tables { results: native::Results }
+
+pub fn queries() -> Queries {
+    Queries(sources = native::sources(), recipes = c::<Recipe>())
+}
+
+impl Queries {
+    pub fn push(mut self, ref query: Query) -> Result<Null, String> {
+        # Validate before appending. A prepared scan caches file metadata.
+        build_plan(query$source, query$steps)?
+        native::append(mut self.sources, query$source)
+        self.recipes.push(Recipe(steps = query$steps))
+        Ok(NULL)
+    }
+    fn prepare(ref self) -> Result<native::Plans, String> {
+        plans := native::plans()
+        for (i in 0..length(self.recipes)) {
+            source := native::source(self.sources, i)?
+            plan := build_plan(source, self.recipes[i]$steps)?
+            native::push(mut plans, plan)
+        }
+        Ok(move(plans))
+    }
+    pub fn explain(ref self) -> Result<String, String> {
+        plans := self.prepare()?
+        native::explain(plans)
+    }
+    pub fn collect_all(ref self) -> Result<Tables, String> {
+        plans := self.prepare()?
+        results := native::collect_all(plans)?
+        Ok(Tables(results = move(results)))
+    }
+}
+
+impl Tables {
+    pub fn len(ref self) -> i64 { native::count(self.results) }
+}
+
+impl Index<i64> for Tables {
+    type Output = Result<Table, String>
+    fn index(ref self, key: i64) -> Self::Output {
+        frame := native::get(self.results, key)?
+        Ok(Table(data = move(frame)))
+    }
+}

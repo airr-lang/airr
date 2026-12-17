@@ -1,0 +1,175 @@
+use super::{Table, TableSource, Expr, preview}
+use std::table::{Named, Positional}
+
+pub trait TableOps {
+    fn complete(ref self, ref grid: Table, fill: Named<Expr>) -> Result<Table, String>
+    fn pivot_longer(ref self, columns: Expr, names_to: String, values_to: String) -> Result<Table, String>
+    fn pivot_wider(ref self, names_from: Expr, values_from: Expr, levels: Vec<String>, options: Named<String>) -> Result<Table, String>
+    fn crosstab(ref self, rows: Expr, columns: Expr, levels: Vec<String>) -> Result<Table, String>
+    fn join(ref self, ref other: Table, how: String, by: Expr, options: Named<Expr>) -> Result<Table, String>
+    fn bind_rows(ref self, ref other: Table) -> Result<Table, String>
+    fn bind_rows_union(ref self, ref other: Table) -> Result<Table, String>
+    fn bind_cols(ref self, ref other: Table) -> Result<Table, String>
+    fn slice_rows(ref self, start: i64, end: i64) -> Result<Table, String>
+    fn take_rows(ref self, indices: Vec<i64>) -> Result<Table, String>
+    fn reverse_rows(ref self) -> Result<Table, String>
+    fn with_row_index(ref self, name: String) -> Result<Table, String>
+    fn distinct_last(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn distinct_only(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn slice_head(ref self, n: i64) -> Result<Table, String>
+    fn slice_tail(ref self, n: i64) -> Result<Table, String>
+    fn slice_max(ref self, e: Expr, n: i64, with_ties: bool) -> Result<Table, String>
+    fn slice_min(ref self, e: Expr, n: i64, with_ties: bool) -> Result<Table, String>
+    fn sample_n(ref self, n: i64, seed: i64, replace: bool) -> Result<Table, String>
+    fn sample_frac(ref self, fraction: f64, seed: i64, replace: bool) -> Result<Table, String>
+    fn glimpse(ref self, n: i64) -> Result<String, String>
+    fn describe(ref self) -> Result<Table, String>
+    fn filter(ref self, p: Positional<Expr>) -> Result<Table, String>
+    fn drop_na(ref self, e: Positional<Expr>) -> Result<Table, String>
+    fn select(ref self, e: Positional<Expr>) -> Result<Table, String>
+    fn rename(ref self, outputs: Named<Expr>) -> Result<Table, String>
+    fn distinct(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn distinct_by(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn group_by(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn key_by(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn summarise(ref self, outputs: Named<Expr>) -> Result<Table, String>
+    fn head(ref self, n: i64) -> Result<Table, String>
+    fn tail(ref self, n: i64) -> Result<Table, String>
+    fn arrange(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn count(ref self, key: Positional<Expr>) -> Result<Table, String>
+    fn mutate(ref self, outputs: Named<Expr>) -> Result<Table, String>
+    fn drop_na_all(ref self, e: Positional<Expr>) -> Result<Table, String>
+    fn drop_cols(ref self, e: Positional<Expr>) -> Result<Table, String>
+    fn relocate(ref self, e: Positional<Expr>) -> Result<Table, String>
+    fn ungroup(ref self) -> Result<Table, String>
+    fn summarise_across(ref self, columns: Expr, outputs: Named<Expr>) -> Result<Table, String>
+    fn mutate_across(ref self, columns: Expr, outputs: Named<Expr>) -> Result<Table, String>
+}
+impl TableOps for Table {
+    fn complete(ref self, ref grid: Table, fill: Named<Expr>) -> Result<Table, String> {
+        self.query_source().complete(grid.query_source(), fill).finish()
+    }
+    fn pivot_longer(ref self, columns: Expr, names_to: String, values_to: String) -> Result<Table, String> {
+        self.query_source().pivot_longer(columns, names_to, values_to).finish()
+    }
+    fn pivot_wider(ref self, names_from: Expr, values_from: Expr, levels: Vec<String>, options: Named<String>) -> Result<Table, String> {
+        self.query_source().pivot_wider(names_from, values_from, levels, options).finish()
+    }
+    fn crosstab(ref self, rows: Expr, columns: Expr, levels: Vec<String>) -> Result<Table, String> {
+        self.query_source().crosstab(rows, columns, levels).finish()
+    }
+    fn join(ref self, ref other: Table, how: String, by: Expr, options: Named<Expr>) -> Result<Table, String> {
+        self.query_source().join(other.query_source(), how, by, options).finish()
+    }
+    fn bind_rows(ref self, ref other: Table) -> Result<Table, String> {
+        self.query_source().bind_rows(other.query_source()).finish()
+    }
+    fn bind_rows_union(ref self, ref other: Table) -> Result<Table, String> {
+        self.query_source().bind_rows_union(other.query_source()).finish()
+    }
+    fn bind_cols(ref self, ref other: Table) -> Result<Table, String> {
+        self.query_source().bind_cols(other.query_source()).finish()
+    }
+    fn slice_rows(ref self, start: i64, end: i64) -> Result<Table, String> {
+        self.query_source().slice_rows(start, end).finish()
+    }
+    fn take_rows(ref self, indices: Vec<i64>) -> Result<Table, String> {
+        self.query_source().take_rows(indices).finish()
+    }
+    fn reverse_rows(ref self) -> Result<Table, String> {
+        self.query_source().reverse_rows().finish()
+    }
+    fn with_row_index(ref self, name: String) -> Result<Table, String> {
+        self.query_source().with_row_index(name).finish()
+    }
+    fn distinct_last(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().distinct_last(key).finish()
+    }
+    fn distinct_only(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().distinct_only(key).finish()
+    }
+    fn slice_head(ref self, n: i64) -> Result<Table, String> {
+        self.query_source().slice_head(n).finish()
+    }
+    fn slice_tail(ref self, n: i64) -> Result<Table, String> {
+        self.query_source().slice_tail(n).finish()
+    }
+    fn slice_max(ref self, e: Expr, n: i64, with_ties: bool) -> Result<Table, String> {
+        self.query_source().slice_max(e, n, with_ties).finish()
+    }
+    fn slice_min(ref self, e: Expr, n: i64, with_ties: bool) -> Result<Table, String> {
+        self.query_source().slice_min(e, n, with_ties).finish()
+    }
+    fn sample_n(ref self, n: i64, seed: i64, replace: bool) -> Result<Table, String> {
+        self.query_source().sample_n(n, seed, replace).finish()
+    }
+    fn sample_frac(ref self, fraction: f64, seed: i64, replace: bool) -> Result<Table, String> {
+        self.query_source().sample_frac(fraction, seed, replace).finish()
+    }
+    fn glimpse(ref self, n: i64) -> Result<String, String> {
+        preview(self, n)
+    }
+    fn describe(ref self) -> Result<Table, String> {
+        self.query_source().describe()
+    }
+    fn filter(ref self, p: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().filter(p).finish()
+    }
+    fn drop_na(ref self, e: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().drop_na(e).finish()
+    }
+    fn select(ref self, e: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().select(e).finish()
+    }
+    fn rename(ref self, outputs: Named<Expr>) -> Result<Table, String> {
+        self.query_source().rename(outputs).finish()
+    }
+    fn distinct(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().distinct(key).finish()
+    }
+    fn distinct_by(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().distinct_by(key).finish()
+    }
+    fn group_by(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().group_by(key).finish()
+    }
+    fn key_by(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().key_by(key).finish()
+    }
+    fn summarise(ref self, outputs: Named<Expr>) -> Result<Table, String> {
+        self.query_source().summarise(outputs).finish()
+    }
+    fn head(ref self, n: i64) -> Result<Table, String> {
+        self.query_source().head(n).finish()
+    }
+    fn tail(ref self, n: i64) -> Result<Table, String> {
+        self.query_source().tail(n).finish()
+    }
+    fn arrange(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().arrange(key).finish()
+    }
+    fn count(ref self, key: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().count(key).finish()
+    }
+    fn mutate(ref self, outputs: Named<Expr>) -> Result<Table, String> {
+        self.query_source().mutate(outputs).finish()
+    }
+    fn drop_na_all(ref self, e: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().drop_na_all(e).finish()
+    }
+    fn drop_cols(ref self, e: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().drop_cols(e).finish()
+    }
+    fn relocate(ref self, e: Positional<Expr>) -> Result<Table, String> {
+        self.query_source().relocate(e).finish()
+    }
+    fn ungroup(ref self) -> Result<Table, String> {
+        self.query_source().ungroup().finish()
+    }
+    fn summarise_across(ref self, columns: Expr, outputs: Named<Expr>) -> Result<Table, String> {
+        self.query_source().summarise_across(columns, outputs).finish()
+    }
+    fn mutate_across(ref self, columns: Expr, outputs: Named<Expr>) -> Result<Table, String> {
+        self.query_source().mutate_across(columns, outputs).finish()
+    }
+}

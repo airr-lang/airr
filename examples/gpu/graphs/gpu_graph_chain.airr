@@ -1,0 +1,31 @@
+use std::gpu
+
+fn inc(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] + 1.0 }
+    ()
+}
+
+fn twice(ref a, mut b, n) {
+    i := gpu.global_idx(0)
+    if i < n { b[i] = a[i] * 2.0 }
+    ()
+}
+
+fn step(mut x) {
+    a := x.clone()
+    b := x.clone()
+    gpu.launch(inc, x, mut a, 1, grid_dim = 1, block_dim = 4)
+    gpu.launch(twice, a, mut b, 1, grid_dim = 1, block_dim = 4)
+    gpu.launch(inc, b, mut x, 1, grid_dim = 1, block_dim = 4)
+    ()
+}
+
+# Each call changes only the first element. The last two must keep their original values.
+x := tensor([1, -7, 42], dtype = f32, device = "cuda:0")
+commands := gpu.capture(step, mut x, device = "cuda:0")
+print(to_cpu(x))
+gpu.replay(commands, mut x)
+print(to_cpu(x))
+gpu.replay(commands, mut x)
+print(to_cpu(x))

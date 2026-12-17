@@ -1,0 +1,48 @@
+use std::table::Named
+use super::{Operation, Expr}
+use super::expr::{Node, Selector, selector}
+
+fn key_names(e: Expr) -> Vec<String> {
+    items := selector(e)
+    if (length(items) == 1) {
+        match items[0] {
+            Selector::Names(keys) => return keys,
+            _ => {}
+        }
+    }
+    c::<String>()
+}
+
+pub fn join_op(how: String, by: Expr, options: Named<Expr>) -> Operation {
+    left := key_names(by)
+    right := left.clone()
+    suffix := "_right"
+    nulls := false
+    validate := "m:m"
+    for (pair in options$items) {
+        name := pair.0
+        if (name == "right_by") {
+            right = key_names(pair.1)
+        } else {
+            nodes := pair.1$nodes
+            if (length(nodes) != 1) { return Operation::Invalid(paste0("expected a scalar for ", name)) }
+            match nodes[0] {
+                Node::Text(s) => {
+                    if (name == "suffix") { suffix = s } else {
+                        if (name != "validate") { return Operation::Invalid(paste0("invalid join option ", name)) }
+                        validate = s
+                    }
+                },
+                Node::Boolean(b) => {
+                    if (name != "nulls_equal") { return Operation::Invalid(paste0("invalid join option ", name)) }
+                    nulls = b
+                },
+                _ => return Operation::Invalid(paste0("invalid join option ", name))
+            }
+        }
+    }
+    if (length(left) == 0 || length(left) != length(right)) {
+        return Operation::Invalid("join keys require matching column names or cols(...)")
+    }
+    Operation::Join(how, left, right, suffix, nulls, validate)
+}

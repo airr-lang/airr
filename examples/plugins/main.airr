@@ -1,0 +1,9 @@
+pub fn identity(x: i64) -> i64 { x + 0 }
+
+pub fn keep_float(x: f64) -> f64 { x + 0.0 }
+
+pub fn keep_nonzero(x: i64) -> i64
+    requires x < 9223372036854775807
+{
+    x + 1
+}

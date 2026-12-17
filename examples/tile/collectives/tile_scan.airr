@@ -1,0 +1,25 @@
+use std::gpu::tile
+
+# Restart each row scan every four columns. Read only valid entries. The last tile has three columns.
+#[tile]
+fn forward(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.cumsum(a, axis = 1))
+}
+
+#[tile]
+fn backward(ref x, mut out) {
+    a := tile.load(x, like = out, padding = 99)
+    tile.store(mut out, tile.cumsum(a + 1, axis = 1, reverse = true))
+}
+
+#[tile]
+fn columns(ref x, mut out) {
+    a := tile.load(x, like = out, padding = -Inf)
+    tile.store(mut out, tile.cumsum(a, axis = 0, reverse = true))
+}
+
+x := tensor([[1,2,3,4,5,6,7], [7,6,5,4,3,2,1], [-1,1,-1,1,-1,1,-1]], dtype = f32)
+print(launch(forward, x, tile_shape = [2,4], device = "cuda:0"))
+print(launch(backward, x, tile_shape = [2,4], device = "cuda:0"))
+print(launch(columns, x, tile_shape = [2,4], device = "cuda:0"))

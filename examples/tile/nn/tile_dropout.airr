@@ -1,0 +1,22 @@
+use std::gpu::tile
+use std::rng
+
+#[tile]
+fn training(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.dropout(a, p = 0.5))
+}
+
+# Replay with the original key. Changing tile shape preserves the mask at every coordinate.
+#[tile]
+fn kept(ref x, mut out) {
+    a := tile.load(x, like = out)
+    mask := tile.keep(a, threshold = 2147483648)
+    tile.store(mut out, tile.where(mask, a, 0))
+}
+
+x := tensor([[1,2,3,4,5], [6,7,8,9,10], [11,12,13,14,15]], dtype = f32)
+k := rng.key(seed = 42, purpose = 2, step = 9, invocation = 0)
+print(launch(training, x, tile_shape = [2,4], rng_key = k, device = "cuda:0"))
+print(launch(training, x, tile_shape = [4,2], rng_key = k, device = "cuda:0"))
+print(launch(kept, x, tile_shape = [2,4], rng_key = k, device = "cuda:0"))

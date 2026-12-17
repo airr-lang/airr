@@ -1,0 +1,221 @@
+{
+  "activationEvents": [
+    "onLanguage:airr"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "description": "Only syntax highlighting is active until you trust the workspace.",
+      "restrictedConfigurations": [
+        "airr.server.path"
+      ],
+      "supported": "limited"
+    },
+    "virtualWorkspaces": {
+      "description": "The language server reads local files in the workspace host.",
+      "supported": "limited"
+    }
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "category": "AirR",
+        "command": "airr.toggleInlayHints",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Toggle Inlay Hints"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.previewRust",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(open-preview)",
+        "title": "Preview Rust"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.selectLowering",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(settings-gear)",
+        "title": "Select Rust Lowering"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.compareLowerings",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(diff)",
+        "title": "Compare Rust Lowerings"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.revealSource",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(go-to-file)",
+        "title": "Reveal AirR Source"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.copyBuildCommand",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(copy)",
+        "title": "Copy Rust Build Command"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "airr.inlayHints.enabled": {
+          "default": true,
+          "description": "Show AirR inlay hints.",
+          "type": "boolean"
+        },
+        "airr.inlayHints.parameters": {
+          "default": true,
+          "description": "Name positional literal arguments.",
+          "type": "boolean"
+        },
+        "airr.inlayHints.types": {
+          "default": true,
+          "description": "Show inferred parameter, result and local types.",
+          "type": "boolean"
+        },
+        "airr.server.cacheSizeMB": {
+          "default": "auto",
+          "description": "Reclaimable compiler cache in MiB. Auto uses up to 1/64 of available capacity (max 4096 MiB). Set 0 to disable caching. The local service shares one budget across windows.",
+          "minimum": 0,
+          "pattern": "^auto$",
+          "scope": "machine",
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "airr.server.path": {
+          "default": "airr",
+          "description": "Path to the AirR executable on the workspace host.",
+          "scope": "machine-overridable",
+          "type": "string"
+        }
+      },
+      "title": "AirR"
+    },
+    "grammars": [
+      {
+        "language": "airr",
+        "path": "./syntaxes/airr.tmLanguage.json",
+        "scopeName": "source.airr"
+      },
+      {
+        "language": "airr-lean4",
+        "path": "./syntaxes/lean4.tmLanguage.json",
+        "scopeName": "source.airr-lean4"
+      }
+    ],
+    "languages": [
+      {
+        "aliases": [
+          "AirR",
+          "airr"
+        ],
+        "extensions": [
+          ".airr",
+          ".airrrc"
+        ],
+        "filenames": [
+          ".airrrc"
+        ],
+        "id": "airr",
+        "mimetypes": [
+          "text/x-airr"
+        ]
+      },
+      {
+        "aliases": [
+          "AirR Lean 4",
+          "airr-lean4"
+        ],
+        "extensions": [
+          ".airr-lean"
+        ],
+        "id": "airr-lean4"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "airr.toggleInlayHints",
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
+          "command": "airr.previewRust",
+          "when": "editorLangId == airr && resourceScheme == file"
+        },
+        {
+          "command": "airr.selectLowering",
+          "when": "(editorLangId == airr && resourceScheme == file) || resourceScheme == airr-rust"
+        },
+        {
+          "command": "airr.compareLowerings",
+          "when": "(editorLangId == airr && resourceScheme == file) || resourceScheme == airr-rust"
+        },
+        {
+          "command": "airr.revealSource",
+          "when": "resourceScheme == airr-rust"
+        },
+        {
+          "command": "airr.copyBuildCommand",
+          "when": "resourceScheme == airr-rust"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "airr.previewRust",
+          "group": "navigation@1",
+          "when": "editorLangId == airr && resourceScheme == file"
+        },
+        {
+          "command": "airr.selectLowering",
+          "group": "navigation@2",
+          "when": "resourceScheme == airr-rust"
+        },
+        {
+          "command": "airr.compareLowerings",
+          "group": "navigation@3",
+          "when": "resourceScheme == airr-rust"
+        },
+        {
+          "command": "airr.revealSource",
+          "group": "navigation@4",
+          "when": "resourceScheme == airr-rust"
+        }
+      ]
+    }
+  },
+  "description": "AirR language support with syntax highlighting, type hints, code navigation and live Rust previews.",
+  "devDependencies": {
+    "@types/node": "20.19.25",
+    "@types/vscode": "1.85.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3",
+    "vscode-languageclient": "9.0.1"
+  },
+  "displayName": "AirR",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
+  "license": "Apache-2.0 WITH LLVM-exception",
+  "main": "./dist/extension.js",
+  "name": "airr",
+  "publisher": "airr",
+  "scripts": {
+    "build": "tsc --noEmit --target es2022 --module commonjs --strict --skipLibCheck src/extension.ts && node build.cjs",
+    "package": "mkdir -p ../target && vsce package --no-dependencies --allow-missing-repository --out ../target/",
+    "vscode:prepublish": "npm run build"
+  },
+  "version": "0.2.1"
+}

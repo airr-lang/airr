@@ -1,0 +1,10 @@
+# Adjacent integers near 2^24 can coincide in f32. Regrouping the products changes the result.
+a := tensor([[16777216, 1]], dtype = f32)
+b := tensor([[1, -1], [1, 0]], dtype = f32)
+c := tensor([[1], [1]], dtype = f32)
+left := (a %*% b) %*% c
+right := a %*% (b %*% c)
+assert_eq(left, tensor([[0]], dtype = f32))
+assert_eq(right, tensor([[1]], dtype = f32))
+print(left)
+print(right)

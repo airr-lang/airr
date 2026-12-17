@@ -1,0 +1,31 @@
+/// Supports NFC, NFD, NFKC and NFKD.
+pub fn normalize(form: String, text: String) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::normalize(form, text) }
+}
+
+pub fn is_normalized(form: String, text: String) -> Result<bool, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::normalize(form, text).map(|s| s == text) }
+}
+
+pub fn category(character: String) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::category(character) }
+}
+
+pub fn combining(character: String) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::combining(character) }
+}
+
+pub fn east_asian_width(character: String) -> Result<String, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::east_asian_width(character) }
+}
+
+/// Returns the Unicode version of the normalization tables.
+pub fn unidata_version() -> String {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::pytext::version() }
+}

@@ -1,0 +1,22 @@
+use super::{TableSource, Query, Expr}
+use super::expr::{cols, positions}
+
+pub trait QueryOps { fn query(ref self) -> Query }
+impl<T: TableSource> QueryOps for T {
+    fn query(ref self) -> Query { self.query_source() }
+}
+
+# Only the column slot of x[rows, columns] interprets scalar values as keys.
+pub trait ColumnIndex { fn into_selector(self) -> Expr }
+impl ColumnIndex for i64 {
+    fn into_selector(self) -> Expr { positions(c(self)) }
+}
+impl ColumnIndex for Vec<i64> {
+    fn into_selector(self) -> Expr { positions(self) }
+}
+impl ColumnIndex for String {
+    fn into_selector(self) -> Expr { cols(c(self)) }
+}
+impl ColumnIndex for Vec<String> {
+    fn into_selector(self) -> Expr { cols(self) }
+}

@@ -1,0 +1,4 @@
+# The flag follows its binding through branch joins and loop backedges.
+pub fn flag(ref name: String) -> String {
+    format!("#live:{name}")
+}

@@ -1,0 +1,236 @@
+# Rust std::iter
+# Rust source library/core/src/iter/traits/iterator.rs
+# https://doc.rust-lang.org/std/iter/
+
+use std::ops::Callable
+
+pub struct Repeat<T> { value: T }
+
+pub fn repeat<T: Clone>(value: T) -> Repeat<T> { Repeat(value = value) }
+
+impl<T: Clone> Iterator for Repeat<T> {
+    type Item = T
+    fn next(mut self) -> Option<T> { Some(self$value.clone()) }
+}
+
+pub struct Filter<I, P> { source: I, predicate: P }
+pub struct Map<I, F, B> { source: I, transform: F }
+pub struct Take<I> { source: I, remaining: i64 }
+pub struct Enumerate<I> { source: I, index: i64 }
+pub struct Zip<A, B> { left: A, right: B }
+
+pub trait IntoIterator {
+    type Item
+    type IntoIter: Iterator<Item = Self::Item>
+
+    /// A for loop consumes the converted iterator. Copying an iterator preserves its position.
+    fn into_iter(self) -> Self::IntoIter
+}
+
+impl<I: Iterator> IntoIterator for I {
+    type Item = I::Item
+    type IntoIter = I
+    fn into_iter(self) -> I { self }
+}
+
+pub trait Iterator {
+    type Item
+    type Error = Never
+    fn next(mut self) raises Self::Error -> Option<Self::Item>
+
+    fn nth(mut self, n: i64) raises Self::Error | LengthError -> Option<Self::Item> {
+        n = checked_length(n)
+        while (n > 0) {
+            match self.next() {
+                Some(_) => { n = n - 1 }
+                None => break
+            }
+        }
+        if (n == 0) { self.next() } else { None }
+    }
+
+    fn find<P: Callable(Self::Item) -> bool>(mut self, predicate: P) raises Self::Error | P::Error -> Option<Self::Item> {
+        found: Option<Self::Item> := None
+        while (true) {
+            match self.next() {
+                Some(x) => { if (predicate(x)) { found = Some(x); break } }
+                None => break
+            }
+        }
+        found
+    }
+
+    fn any<P: Callable(Self::Item) -> bool>(mut self, predicate: P) raises Self::Error | P::Error -> bool {
+        self.find(predicate).is_some()
+    }
+
+    fn all<P: Callable(Self::Item) -> bool>(mut self, predicate: P) raises Self::Error | P::Error -> bool {
+        self.find(|x| predicate(x) == false).is_none()
+    }
+
+    fn reduce<F: Callable(Self::Item, Self::Item) -> Self::Item>(self, f: F) raises Self::Error | F::Error -> Option<Self::Item> {
+        it := self
+        match it.next() {
+            Some(first) => Some(it.fold(first, f))
+            None => None
+        }
+    }
+
+    fn count(self) raises Self::Error -> Result<i64, OverflowError> {
+        it := self
+        total := 0
+        while (true) {
+            match it.next() {
+                Some(_) => { total = total + 1 }
+                None => break
+            }
+        }
+        Ok(total)
+    }
+
+    fn take(self, n: i64) raises LengthError -> Take<Self> {
+        Take(source = self, remaining = checked_length(n))
+    }
+
+    fn enumerate(self) -> Enumerate<Self> { Enumerate(source = self, index = 0) }
+
+    fn zip<B: IntoIterator>(self, other: B) -> Zip<Self, B::IntoIter> {
+        Zip(left = self, right = other.into_iter())
+    }
+
+    /// Apply the callback only when the next item is requested.
+    fn map<B, F: Callable(Self::Item) -> B>(self, f: F) -> Map<Self, F, B> {
+        Map::<Self, F, B>(source = self, transform = f)
+    }
+
+    fn size_hint(self) -> (i64, Option<i64>) { (0, None::<i64>) }
+
+    /// Collect remaining items in iteration order.
+    fn collect(self) raises Self::Error -> Vec<Self::Item> {
+        self.fold(c::<Self::Item>(), |items, value| append(items, value))
+    }
+
+    /// Fold from the current position. An empty iterator returns the initial value.
+    fn fold<A, F: Callable(A, Self::Item) -> A>(self, init: A, f: F) raises Self::Error | F::Error -> A {
+        it := self
+        acc := init
+        while (true) {
+            match it.next() {
+                Some(value) => { acc = f(acc, value) }
+                None => break
+            }
+        }
+        acc
+    }
+
+    fn filter<P: Callable(Self::Item) -> bool>(self, predicate: P) -> Filter<Self, P> {
+        Filter(source = self, predicate = predicate)
+    }
+}
+
+impl<I: Iterator> Iterator for Take<I> {
+    type Item = I::Item
+    type Error = I::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        if (self$remaining > 0) {
+            self$remaining = self$remaining - 1
+            self$source.next()
+        } else { None }
+    }
+}
+
+impl<I: Iterator> Iterator for Enumerate<I> {
+    type Item = (i64, I::Item)
+    type Error = I::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        match self$source.next() {
+            Some(x) => {
+                i := self$index
+                self$index = i.wrapping_add(1)
+                Some((i, x))
+            }
+            None => None
+        }
+    }
+}
+
+impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
+    type Item = (A::Item, B::Item)
+    type Error = A::Error | B::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        match self$left.next() {
+            Some(left) => match self$right.next() {
+                Some(right) => Some((left, right))
+                None => None
+            }
+            None => None
+        }
+    }
+}
+
+impl<I: Iterator, F: Callable(I::Item) -> B, B> Iterator for Map<I, F, B> {
+    type Item = B
+    type Error = I::Error | F::Error
+
+    fn size_hint(self) -> (i64, Option<i64>) { self$source.size_hint() }
+
+    fn collect(self) raises Self::Error -> Vec<B> {
+        hint := self.size_hint()
+        out := std::vec::reserve_hint(c::<B>(), hint.0)
+        self.fold(out, |items, value| append(items, value))
+    }
+
+    fn next(mut self) raises Self::Error -> Option<B> {
+        match self$source.next() {
+            Some(value) => Some(self$transform(value))
+            None => None
+        }
+    }
+
+    fn fold<A, G: Callable(A, B) -> A>(self, init: A, f: G) raises Self::Error | G::Error -> A {
+        transform := self$transform
+        self$source.fold(init, |acc, value| f(acc, transform(value)))
+    }
+}
+
+impl<I: Iterator, P: Callable(I::Item) -> bool> Iterator for Filter<I, P> {
+    type Item = I::Item
+    type Error = I::Error | P::Error
+
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        result: Option<I::Item> := None
+        while (true) {
+            match self$source.next() {
+                Some(value) => {
+                    if (self$predicate(value)) {
+                        result = Some(value)
+                        break
+                    }
+                }
+                None => break
+            }
+        }
+        result
+    }
+
+    fn fold<A, F: Callable(A, Self::Item) -> A>(self, init: A, f: F) raises Self::Error | F::Error -> A {
+        predicate := self$predicate
+        self$source.fold(init, |acc, value| {
+            if (predicate(value)) { f(acc, value) } else { acc }
+        })
+    }
+}
+
+/// Run the callback as the iterator is consumed.
+pub fn map<T>(x: Vec<T>, f) {
+    std::slice::iter(x).map(f)
+}
+
+pub fn filter<T>(x: Vec<T>, f) {
+    std::slice::iter(x).filter(f)
+}
+
+# Like Rust Iterator::fold, return the initial value for an empty column.
+pub fn reduce<T, U>(ref x: Vec<T>, f, init: U) -> U {
+    std::slice::iter(x).fold(init, f)
+}

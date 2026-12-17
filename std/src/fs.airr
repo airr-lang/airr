@@ -1,0 +1,21 @@
+# Rust std::fs
+# Rust source library/std/src/fs.rs
+# https://doc.rust-lang.org/std/fs/
+
+pub use File
+pub fn open(path: String) raises IoError -> File { io_open(path) }
+pub fn create(path: String) raises IoError -> File { io_create(path) }
+pub fn read_to_string(path: String) raises IoError -> String { io_read_to_string(path) }
+pub use self::read_to_string as read_text
+pub fn write(path: String, text: String) raises IoError -> Null { io_write_text(path, text) }
+pub use self::write as write_text
+pub use io_close as close
+
+pub trait FileExt {
+    fn try_clone(self) raises IoError -> File
+    fn close(self) raises IoError -> Null
+}
+impl FileExt for File {
+    fn try_clone(self) raises IoError -> File { io_try_clone(self) }
+    fn close(self) raises IoError -> Null { io_close(move(self)) }
+}

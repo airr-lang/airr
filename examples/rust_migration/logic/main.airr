@@ -1,0 +1,12 @@
+use orders
+
+async fn quote(line: String, quantity: i64) raises String -> i64 {
+    ref symbol := crate::symbol(line)
+    pending := crate::price(symbol)
+    price := pending.await?
+    orders.total(price, quantity).map_err(|_| "overflow")?
+}
+
+print(quote("AIR,buy", 2).await)
+print(quote("XYZ,buy", 2).await)
+print(quote("AIR,buy", 9223372036854775807).await)

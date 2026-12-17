@@ -1,0 +1,6 @@
+pub fn read_a(ref a: Vec<i64>, i: i64, n: i64) -> ref i64
+    requires 0 <= i && i < n
+    requires n <= a.len()
+{
+    a[i]
+}

@@ -1,0 +1,43 @@
+# Rust std::process
+# Rust source library/std/src/process.rs
+# https://doc.rust-lang.org/std/process/
+
+pub fn set_exit_code(code: i64) raises ArgumentError -> Null { process_set_exit_code(code) }
+
+pub struct Command { program: String, arguments: Vec<String> }
+pub struct ExitStatus { success: bool, description: String }
+
+pub fn new(program: String) -> Command {
+    Command(program = program, arguments = character(0))
+}
+
+pub trait CommandExt {
+    fn args(mut self, items: Vec<String>) -> Self
+    fn status(ref self) -> Result<ExitStatus, String>
+}
+
+impl CommandExt for Command {
+    fn args(mut self, items: Vec<String>) -> Self {
+        for (item in items) { self$arguments = append(self$arguments, item) }
+        self
+    }
+
+    fn status(ref self) -> Result<ExitStatus, String> {
+        status := process_status(self$program, self$arguments)
+        if (status.0) {
+            Ok(ExitStatus(success = status.1, description = status.2))
+        } else { Err(status.2) }
+    }
+}
+
+pub trait ExitStatusExt { fn success(ref self) -> bool }
+impl ExitStatusExt for ExitStatus { fn success(ref self) -> bool { self$success } }
+
+pub fn run_tool(program: String, args: Vec<String>) -> Result<Null, String> {
+    command := Command::new(program)
+    command.args(args)
+    match command.status() {
+        Ok(status) => if (status.success()) { Ok(NULL) } else { Err(format!("{}: {}", program, status$description)) }
+        Err(message) => Err(format!("{}: {}", program, message))
+    }
+}

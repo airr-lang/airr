@@ -1,0 +1,160 @@
+# Induct on consecutive pairs to advance either parity by two.
+proof fn consecutive(p: fn(Nat) -> Prop)
+    requires first: p(0)
+    requires second: p(Nat::succ(0))
+    requires step: forall |k: Nat| p(k) -> p(Nat::succ(Nat::succ(k)))
+    ensures forall |n: Nat| p(n) && p(Nat::succ(n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { exact(And::intro(first, second)) },
+        succ(k, ih) => { exact(And::intro(And::right(ih), step(k, And::left(ih)))) },
+    }
+}
+
+pub proof fn two_step_induction(p: fn(Nat) -> Prop)
+    requires first: p(0)
+    requires second: p(Nat::succ(0))
+    requires step: forall |k: Nat| p(k) -> p(Nat::succ(Nat::succ(k)))
+    ensures forall |n: Nat| p(n)
+by {
+    intro(n)
+    exact(And::left(consecutive(p, first, second, step, n)))
+}
+
+# Multiplying 1 + c*x by 1 + x leaves the extra term c*(x*x).
+proof fn advance<A: Type>(
+    one: A, add: fn(A, A) -> A, mul: fn(A, A) -> A, x: A, c: A
+)
+    requires add_assoc: forall |u: A, v: A, w: A| add(add(u, v), w) == add(u, add(v, w))
+    requires mul_assoc: forall |u: A, v: A, w: A| mul(mul(u, v), w) == mul(u, mul(v, w))
+    requires one_mul: forall |u: A| mul(one, u) == u
+    requires mul_one: forall |u: A| mul(u, one) == u
+    requires add_mul: forall |u: A, v: A, w: A| mul(add(u, v), w) == add(mul(u, w), mul(v, w))
+    requires mul_add: forall |u: A, v: A, w: A| mul(u, add(v, w)) == add(mul(u, v), mul(u, w))
+    ensures mul(add(one, mul(c, x)), add(one, x)) ==
+        add(add(one, mul(add(c, one), x)), mul(c, mul(x, x)))
+by {
+    rw(mul_add(add(one, mul(c, x)), one, x), mul_one(add(one, mul(c, x))),
+        add_mul(one, mul(c, x), x), add_mul(c, one, x), one_mul(x))
+    rw(mul_assoc(c, x, x), add_assoc(add(one, mul(c, x)), x, mul(c, mul(x, x))).symm(),
+        add_assoc(one, mul(c, x), x))
+}
+
+proof fn nonneg<A: Type>(
+    zero: A, add: fn(A, A) -> A, le: fn(A, A) -> Prop, d: A, e: fn(Nat) -> A
+)
+    requires trans: forall |u: A, v: A, w: A| le(u, v) -> le(v, w) -> le(u, w)
+    requires refl: forall |u: A| le(u, u)
+    requires extend: forall |u: A, v: A| le(zero, v) -> le(u, add(u, v))
+    requires positive: le(zero, d)
+    requires base: e(0) == zero
+    requires step: forall |k: Nat| e(Nat::succ(k)) == add(d, e(k))
+    ensures forall |n: Nat| le(zero, e(n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base) exact(refl(zero)) },
+        succ(k, ih) => {
+            rw(step(k))
+            exact(trans(zero, d, add(d, e(k)), positive, extend(d, e(k), ih)))
+        },
+    }
+}
+
+# For b = 1 + x, d = x*x and e(k) = k*d we have
+# low(k)*b*b = low(k+2) + d + e(k)*(1+b).
+# Both corrections are nonnegative even when b is negative.
+proof fn two_factors<A: Type>(
+    zero: A, one: A, add: fn(A, A) -> A, mul: fn(A, A) -> A, le: fn(A, A) -> Prop,
+    b: A, d: A, p: fn(Nat) -> A, low: fn(Nat) -> A, e: fn(Nat) -> A
+)
+    requires add_assoc: forall |u: A, v: A, w: A| add(add(u, v), w) == add(u, add(v, w))
+    requires mul_assoc: forall |u: A, v: A, w: A| mul(mul(u, v), w) == mul(u, mul(v, w))
+    requires zero_mul: forall |u: A| mul(zero, u) == zero
+    requires one_mul: forall |u: A| mul(one, u) == u
+    requires add_mul: forall |u: A, v: A, w: A| mul(add(u, v), w) == add(mul(u, w), mul(v, w))
+    requires trans: forall |u: A, v: A, w: A| le(u, v) -> le(v, w) -> le(u, w)
+    requires refl: forall |u: A| le(u, u)
+    requires extend: forall |u: A, v: A| le(zero, v) -> le(u, add(u, v))
+    requires mono: forall |u: A, v: A, w: A| le(u, v) -> le(zero, w) -> le(mul(u, w), mul(v, w))
+    requires above: le(zero, add(one, b))
+    requires sq: le(zero, mul(b, b))
+    requires positive: le(zero, d)
+    requires base: p(0) == one
+    requires step: forall |k: Nat| p(Nat::succ(k)) == mul(p(k), b)
+    requires start: low(0) == one
+    requires next_value: low(Nat::succ(0)) == b
+    requires expand: forall |k: Nat| mul(low(k), b) == add(low(Nat::succ(k)), e(k))
+    requires empty: e(0) == zero
+    requires grow: forall |k: Nat| e(Nat::succ(k)) == add(d, e(k))
+    requires factor: forall |u: A| mul(u, add(one, b)) == add(u, mul(u, b))
+    ensures forall |n: Nat| le(low(n), p(n))
+by {
+    apply(two_step_induction, |i| le(low(i), p(i)))
+    rw(start, base)
+    exact(refl(one))
+    rw(next_value, step(0), base, one_mul(b))
+    exact(refl(b))
+    intro(k)
+    intro(ih)
+    rw(step(Nat::succ(k)), step(k), mul_assoc(p(k), b, b))
+    apply(trans, low(Nat::succ(Nat::succ(k))), mul(low(k), mul(b, b)), mul(p(k), mul(b, b)))
+    rw(mul_assoc(low(k), b, b).symm(), expand(k), add_mul(low(Nat::succ(k)), e(k), b),
+        expand(Nat::succ(k)), grow(k))
+    rw(add_assoc(low(Nat::succ(Nat::succ(k))), d, e(k)).symm(),
+        add_assoc(add(low(Nat::succ(Nat::succ(k))), d), e(k), mul(e(k), b)), factor(e(k)).symm())
+    apply(trans, low(Nat::succ(Nat::succ(k))), add(low(Nat::succ(Nat::succ(k))), d),
+        add(add(low(Nat::succ(Nat::succ(k))), d), mul(e(k), add(one, b))))
+    exact(extend(low(Nat::succ(Nat::succ(k))), d, positive))
+    apply(extend, add(low(Nat::succ(Nat::succ(k))), d), mul(e(k), add(one, b)))
+    rw(zero_mul(add(one, b)).symm())
+    exact(mono(zero, e(k), add(one, b),
+        nonneg(A, zero, add, le, d, e, trans, refl, extend, positive, empty, grow, k), above))
+    exact(mono(low(k), p(k), mul(b, b), ih, sq))
+}
+
+# Bernoulli's inequality. In an ordered ring, above says -2 <= x.
+pub proof fn one_add_mul_le_pow<A: Type>(
+    zero: A, one: A, add: fn(A, A) -> A, mul: fn(A, A) -> A, le: fn(A, A) -> Prop,
+    of_nat: fn(Nat) -> A, pow: fn(A, Nat) -> A, x: A
+)
+    requires add_zero: forall |u: A| add(u, zero) == u
+    requires add_comm: forall |u: A, v: A| add(u, v) == add(v, u)
+    requires add_assoc: forall |u: A, v: A, w: A| add(add(u, v), w) == add(u, add(v, w))
+    requires mul_assoc: forall |u: A, v: A, w: A| mul(mul(u, v), w) == mul(u, mul(v, w))
+    requires zero_mul: forall |u: A| mul(zero, u) == zero
+    requires one_mul: forall |u: A| mul(one, u) == u
+    requires mul_one: forall |u: A| mul(u, one) == u
+    requires add_mul: forall |u: A, v: A, w: A| mul(add(u, v), w) == add(mul(u, w), mul(v, w))
+    requires mul_add: forall |u: A, v: A, w: A| mul(u, add(v, w)) == add(mul(u, v), mul(u, w))
+    requires trans: forall |u: A, v: A, w: A| le(u, v) -> le(v, w) -> le(u, w)
+    requires refl: forall |u: A| le(u, u)
+    requires extend: forall |u: A, v: A| le(zero, v) -> le(u, add(u, v))
+    requires mono: forall |u: A, v: A, w: A| le(u, v) -> le(zero, w) -> le(mul(u, w), mul(v, w))
+    requires cast_zero: of_nat(0) == zero
+    requires cast_succ: forall |k: Nat| of_nat(Nat::succ(k)) == add(of_nat(k), one)
+    requires pow_zero: forall |u: A| pow(u, 0) == one
+    requires pow_succ: forall |u: A, k: Nat| pow(u, Nat::succ(k)) == mul(pow(u, k), u)
+    requires sq_x: le(zero, mul(x, x))
+    requires sq_base: le(zero, mul(add(one, x), add(one, x)))
+    requires above: le(zero, add(one, add(one, x)))
+    ensures forall |n: Nat| le(add(one, mul(of_nat(n), x)), pow(add(one, x), n))
+by {
+    apply(two_factors, A, zero, one, add, mul, le, add(one, x), mul(x, x),
+        |i| pow(add(one, x), i), |i| add(one, mul(of_nat(i), x)), |i| mul(of_nat(i), mul(x, x)),
+        add_assoc, mul_assoc, zero_mul, one_mul, add_mul, trans, refl, extend, mono, above,
+        sq_base, sq_x, pow_zero(add(one, x)), pow_succ(add(one, x)))
+    rw(cast_zero, zero_mul(x), add_zero(one))
+    rw(cast_succ(0), cast_zero, add_comm(zero, one), add_zero(one), one_mul(x))
+    intro(k)
+    rw(cast_succ(k))
+    exact(advance(A, one, add, mul, x, of_nat(k), add_assoc, mul_assoc, one_mul,
+        mul_one, add_mul, mul_add))
+    rw(cast_zero, zero_mul(mul(x, x)))
+    intro(j)
+    rw(cast_succ(j), add_comm(of_nat(j), one), add_mul(one, of_nat(j), mul(x, x)),
+        one_mul(mul(x, x)))
+    intro(u)
+    rw(mul_add(u, one, add(one, x)), mul_one(u))
+}

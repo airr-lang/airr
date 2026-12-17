@@ -1,0 +1,27 @@
+use std::gpu
+
+fn add(ref x: Tensor<f32>, ref y: Tensor<f32>) -> Tensor<f32> {
+    x + y
+}
+
+fn twice(ref x: Tensor<f32>, mut out: Tensor<f32>, n: i64) {
+    i := gpu.global_idx(0)
+    if i < n { out[i] = x[i] + x[i] }
+    ()
+}
+
+g := trace(add, x = tensor_spec(f32, 5), y = tensor_spec(f32, 5))
+f := jit(g, device = "cuda:0", backend = "tensor_ir")
+a := gpu.stream(device = "cuda:0")
+b := gpu.stream()
+host := tensor([-2, -1, 0, 1, 2], dtype = f32)
+x := to_device(host, "cuda:0")
+y := ones([5], dtype = f32, device = "cuda:0")
+out := tensor([-99, -99, -99, -99, -99, -99, -99, -99], dtype = f32, device = "cuda:0")
+
+# Stream a hands the first result to b. The next two launches share a stream.
+u := f(x, y, stream = a)
+v := launch(add, u, y, tile_shape = [4], stream = b)
+gpu.launch(twice, v, mut out, 5, grid_dim = 2, block_dim = 4, stream = b)
+print(out.device)
+print(to_cpu(out))

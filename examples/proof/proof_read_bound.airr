@@ -1,0 +1,23 @@
+# Pick a local hypothesis whose type matches the current goal.
+const fn from_local(goal: Goal) -> Option<Expr> {
+    for (i in 0..goal.hypothesis_count()) {
+        h := goal.hypothesis(i)
+        if goal.is_def_eq(h.ty(), goal.target()) {
+            return Some(h.term())
+        }
+    }
+    None
+}
+
+# Try n < lenA first. On failure, restore the goal and try n <= lenA.
+pub proof fn readA(i: Nat, n: Nat, lenA: Nat)
+    requires active: i < n
+    requires ha: n <= lenA
+    ensures i < lenA
+by {
+    apply(Nat::lt_trans, active)
+    from_local()
+  |
+    apply(Nat::lt_of_lt_of_le, active)
+    from_local()
+}

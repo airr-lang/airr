@@ -1,0 +1,22 @@
+# Rust std::collections::hash_map
+# Rust source library/std/src/collections/hash/map.rs
+# https://doc.rust-lang.org/std/collections/hash_map/
+
+use std::collections::HashMap
+
+pub trait MapOps<K,V> {
+    fn len(self) -> i64
+    fn contains_key<Q>(self, ref key: Q) -> bool
+}
+impl<K,V> MapOps<K,V> for HashMap<K,V> {
+    fn len(self) -> i64 { length(self) }
+    fn contains_key<Q>(self, ref key: Q) -> bool { hash_contains(self,key) }
+}
+
+impl<K: Clone, V: Clone> Clone for HashMap<K,V> {
+    fn clone(self) -> Self {
+        out := HashMap::<K,V>()
+        for (pair in hash_entries(self)) { out.insert(pair.0.clone(), pair.1.clone()) }
+        out
+    }
+}

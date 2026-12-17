@@ -1,0 +1,24 @@
+use std::gpu
+use std::gpu::tile
+
+# Read indices on the device. Allow repeats and fill negative or out-of-range positions with zero.
+#[tile]
+fn select_rows(ref x, ref ids, mut out) {
+    a := tile.gather(x, rows = ids)
+    tile.store(mut out, a)
+}
+
+#[tile]
+fn select_both(ref x, ref r, ref c, mut out) {
+    a := tile.gather(x, rows = r, cols = c)
+    tile.store(mut out, a + 1)
+}
+
+s := gpu.stream(device = "cuda:0")
+x := tensor([[1,2,3,4], [5,6,7,8], [9,10,11,12]], dtype = f32, device = "cuda:0")
+r := tensor([2,0,2,-1,3], dtype = i64, device = "cuda:0")
+c := tensor([3,-1,0,2,4,0,9223372036854775807], dtype = i64, device = "cuda:0")
+a := launch(select_rows, x, r, tile_shape = [2,4], stream = s)
+b := launch(select_both, x, r, c, tile_shape = [2,4], stream = s)
+print(to_cpu(a))
+print(to_cpu(b))

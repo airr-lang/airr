@@ -1,0 +1,19 @@
+# Infer the shape first, then evaluate the same operators on data.
+fn forward(ref a: Tensor<f32>, ref bias: Tensor<f32>) -> Tensor<f32> {
+    relu(a + bias)
+}
+
+a_spec := tensor_spec(f32, 2, 3)
+b_spec := tensor_spec(f32, 3)
+out_spec := relu(a_spec + b_spec)
+print(out_spec.shape)
+
+a := tensor([[1, 2, 3], [-2, 0, 4]], dtype = f32)
+bias := tensor([-1, 1, -3], dtype = f32)
+y := forward(a, bias)
+assert_eq(y.shape, out_spec.shape)
+assert_eq(y.dtype, f32)
+assert_eq(y.ndim, 2)
+assert_eq(y.numel(), 6)
+assert_eq(y.strides, c(3, 1))
+print(y)

@@ -1,0 +1,60 @@
+use crate::python::io
+use crate::python::io::BinaryStream
+
+pub struct ZipArchive { state: ZipState }
+
+pub fn is_zipfile(path: String) -> bool {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::archives::Zip::open(path, "r").is_ok() }
+}
+
+fn start(path: String, mode: String) -> Result<ZipState, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::archives::Zip::open(path, mode) }
+}
+
+fn names(ref state: ZipState) -> Result<Vec<String>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.names() }
+}
+
+fn member(ref state: ZipState, name: String) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.read(name) }
+}
+
+fn finish(ref state: ZipState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.close() }
+}
+
+fn add_file(ref state: ZipState, filename: String, arcname: String) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write(filename, arcname) }
+}
+
+fn add_text(ref state: ZipState, name: String, data: String) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write_bytes(name, data.as_bytes()) }
+}
+
+fn add_bytes(ref state: ZipState, name: String, ref data: Vec<u8>) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write_bytes(name, data) }
+}
+
+/// Opens ZIP files in r, w, x or a mode. Close to finish writing the directory.
+pub fn ZipFile(path: String, mode: String = "r") -> Result<ZipArchive, String> {
+    Ok(ZipArchive(state = start(path, mode)?))
+}
+
+impl ZipArchive {
+    pub fn namelist(ref self) -> Result<Vec<String>, String> { names(self$state) }
+    /// Copies one member into an independent memory stream.
+    pub fn open(ref self, name: String) -> Result<BinaryStream, String> { Ok(io::BytesIO(member(self$state, name)?)) }
+    pub fn read(ref self, name: String) -> Result<Vec<u8>, String> { member(self$state, name) }
+    pub fn write(ref self, filename: String, arcname: String = "") -> Result<Null, String> { add_file(self$state, filename, arcname) }
+    pub fn writestr(ref self, name: String, data: String) -> Result<Null, String> { add_text(self$state, name, data) }
+    pub fn writebytes(ref self, name: String, ref data: Vec<u8>) -> Result<Null, String> { add_bytes(self$state, name, data) }
+    pub fn close(ref self) -> Result<Null, String> { finish(self$state) }
+}

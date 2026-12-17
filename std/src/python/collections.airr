@@ -1,0 +1,70 @@
+pub trait Key {}
+impl Key for String {}
+impl Key for i64 {}
+impl Key for bool {}
+impl Key for u8 {}
+impl Key for char {}
+impl Key for usize {}
+
+pub struct Counts<T> { state: ContainerState }
+pub struct Deque<T> { state: ContainerState }
+
+fn count_items<T: Key>(ref values: Vec<T>) -> ContainerState {
+    # SAFETY: Own the ordered counts for the checked item type.
+    unsafe rust { airr_host_std::containers::Storage::counter(values) }
+}
+
+/// Counts keys in their first-seen order.
+/// counts := collections.Counter(c("A", "B", "A"))
+/// counts.most_common(1)
+pub fn Counter<T: Key>(ref values: Vec<T>) -> Counts<T> {
+    Counts::<T>(state = count_items(values))
+}
+
+fn add_counts<T: Key>(ref state: ContainerState, ref values: Vec<T>) -> Null {
+    # SAFETY: The private counter and the borrowed keys share the same type.
+    unsafe rust { state.update(values) }
+}
+fn ranked<T: Key>(ref state: ContainerState, n: i64) -> Vec<(T, i64)> {
+    # SAFETY: Copy keys from the private counter of the same item type.
+    unsafe rust { state.most_common(n) }
+}
+
+fn count_total(ref state: ContainerState) -> i64 {
+    # SAFETY: The total is copied while the collection is locked.
+    unsafe rust { state.total() }
+}
+
+impl<T: Key> Counts<T> {
+    /// Adds occurrences without resetting the original order.
+    pub fn update(mut self, ref values: Vec<T>) -> Null {
+        add_counts(self$state, values)
+        NULL
+    }
+    /// Ties keep their first-seen order. Omitting n returns all keys.
+    pub fn most_common(ref self, n: i64 = -1) -> Vec<(T, i64)> { ranked::<T>(self$state, n) }
+    pub fn total(ref self) -> i64 { count_total(self$state) }
+}
+
+fn queue<T: Key>(ref values: Vec<T>) -> ContainerState {
+    # SAFETY: The queue owns a copy of the input.
+    unsafe rust { airr_host_std::containers::Storage::deque(values) }
+}
+/// Creates a double-ended queue. Use c::<i64>() for an empty integer queue.
+/// q := collections.deque(c(1, 2))
+pub fn deque<T: Key>(ref values: Vec<T>) -> Deque<T> { Deque::<T>(state = queue(values)) }
+
+fn push_item<T: Key>(ref state: ContainerState, value: T, left: bool) -> Null {
+    # SAFETY: Store an owned element of this queue's checked type.
+    unsafe rust { state.push(value.to_owned(), left) }
+}
+fn pop_item<T: Key>(ref state: ContainerState, left: bool) -> Option<T> {
+    # SAFETY: Return the removed item or None for an empty queue.
+    unsafe rust { state.pop(left) }
+}
+impl<T: Key> Deque<T> {
+    pub fn append(mut self, value: T) -> Null { push_item(self$state, value, false) }
+    pub fn appendleft(mut self, value: T) -> Null { push_item(self$state, value, true) }
+    pub fn pop(mut self) -> Option<T> { pop_item::<T>(self$state, false) }
+    pub fn popleft(mut self) -> Option<T> { pop_item::<T>(self$state, true) }
+}

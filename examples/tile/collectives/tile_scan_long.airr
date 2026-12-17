@@ -1,0 +1,31 @@
+use std::gpu
+use std::gpu::tile
+
+# Split 259 columns into 17 tiles with three entries in the last one. All three stages share a stream.
+#[tile]
+fn local_sum(ref x, mut out) {
+    a := tile.load(x, like = out)
+    tile.store(mut out, tile.cumsum(a, axis = 1))
+}
+
+# Group zero has no predecessor. Other groups read the previous tile's last value before scanning each row.
+#[tile]
+fn offsets(ref partial, mut out) {
+    a := tile.gather(partial, cols = [0,15,31,47,63,79,95,111,127,143,159,175,191,207,223,239,255])
+    prior := tile.where(tile.coord(a, axis = 1) == 0, 0, a)
+    tile.store(mut out, tile.cumsum(prior, axis = 1))
+}
+
+#[tile]
+fn add_prefix(ref partial, ref offsets, mut out) {
+    a := tile.load(partial, like = out)
+    p := tile.block_scale(offsets, axis = 1)
+    tile.store(mut out, a + p)
+}
+
+s := gpu.stream(device = "cuda:0")
+x := ones([3,259], dtype = f32, device = "cuda:0")
+partial := launch(local_sum, x, tile_shape = [2,16], stream = s)
+prefix := launch(offsets, partial, tile_shape = [2,32], stream = s)
+y := launch(add_prefix, partial, prefix, tile_shape = [2,16], stream = s)
+print(to_cpu(y))

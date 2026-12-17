@@ -1,0 +1,50 @@
+# Rust std::option
+# Rust source library/core/src/option.rs
+# https://doc.rust-lang.org/std/option/
+
+///
+#[derive(Clone, Copy)]
+pub enum Option<T> {
+    Some(T),
+    None
+}
+
+use std::ops::Callable
+
+pub trait OptionExt<T> {
+    fn is_some(ref self) -> bool
+    fn is_none(ref self) -> bool
+    fn ok_or<E>(self, error: E) -> Result<T, E>
+    fn ok_or_else<E, F: Callable() -> E>(self, error: F) raises F::Error -> Result<T, E>
+    fn unwrap_or(self, default: T) -> T
+    fn unwrap_or_else<F: Callable() -> T>(self, f: F) raises F::Error -> T
+    fn map<U, F: Callable(T) -> U>(self, f: F) raises F::Error -> Option<U>
+    fn and_then<U, F: Callable(T) -> Option<U>>(self, f: F) raises F::Error -> Option<U>
+    fn take(mut self) -> Option<T>
+}
+
+impl<T> OptionExt<T> for Option<T> {
+    fn is_some(ref self) -> bool { match self { Some(_) => true, None => false } }
+    fn is_none(ref self) -> bool { match self { Some(_) => false, None => true } }
+    fn ok_or<E>(self, error: E) -> Result<T, E> {
+        match self { Some(x) => Ok(x), None => Err(error) }
+    }
+    fn ok_or_else<E, F: Callable() -> E>(self, error: F) raises F::Error -> Result<T, E> {
+        match self { Some(x) => Ok(x), None => Err(error()) }
+    }
+    fn unwrap_or(self, default: T) -> T { match self { Some(x) => x, None => default } }
+    fn unwrap_or_else<F: Callable() -> T>(self, f: F) raises F::Error -> T {
+        match self { Some(x) => x, None => f() }
+    }
+    fn map<U, F: Callable(T) -> U>(self, f: F) raises F::Error -> Option<U> {
+        match self { Some(x) => Some(f(x)), None => None }
+    }
+    fn and_then<U, F: Callable(T) -> Option<U>>(self, f: F) raises F::Error -> Option<U> {
+        match self { Some(x) => f(x), None => None }
+    }
+    fn take(mut self) -> Option<T> {
+        previous := self
+        self = None::<T>
+        previous
+    }
+}

@@ -1,0 +1,13 @@
+fn transform(ref x, ref one) {
+    u := x + one
+    relu(u * u - 2)
+}
+
+g := trace(transform, tensor_spec(f32, 5), tensor_spec(f32, 5))
+f := jit(g, device = "cuda:0", fallback = "cpu")
+println!("{}", explain(f, level = "kernel"))
+x := tensor([-2, -1, 0, 1, 2], dtype = f32, device = "cuda:0")
+one := ones([5], dtype = f32, device = "cuda:0")
+result := f(x, one)
+print(result.device)
+print(to_cpu(result))

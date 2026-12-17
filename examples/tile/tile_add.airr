@@ -1,0 +1,19 @@
+use std::gpu::tile
+
+#[tile]
+fn add_tiles(ref x: Tensor<f32>, ref y: Tensor<f32>, mut out: Tensor<f32>) {
+    a := tile.load(x, like = out, padding = 0)
+    b := tile.load(y, like = out, padding = 0)
+    tile.store(mut out, a + b)
+}
+
+fn add(ref x: Tensor<f32>, ref y: Tensor<f32>) -> Tensor<f32> {
+    x + y
+}
+
+x := tensor([4, -2, 7, 0, 11], dtype = f32)
+y := tensor([1, 3, -2, 4, -5], dtype = f32)
+z := launch(add_tiles, x, y, tile_shape = [4], device = "cuda:0", backend = "cutile")
+assert_eq(z, add(x, y))
+assert_eq(z, launch(add, x, y, tile_shape = [4], backend = "cutile"))
+print(z)

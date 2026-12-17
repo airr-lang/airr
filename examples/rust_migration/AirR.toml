@@ -1,0 +1,6 @@
+[package]
+name = "order-reader"
+version = "0.1.0"
+
+[dependencies]
+orders = { path = "orders" }

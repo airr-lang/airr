@@ -1,0 +1,34 @@
+[package]
+name = "airr_dataframe"
+version = "0.1.0"
+
+[rust.dependencies]
+polars = { package = "airr-dataframe-polars", path = "polars", optional = true, default-features = false }
+
+[features]
+default = [
+    "api-bracket", "api-pipe", "api-direct", "api-lazy", "engine-polars",
+    "io-csv", "io-csv-lazy", "io-ipc", "io-ipc-lazy", "io-parquet",
+]
+api-bracket = []
+api-pipe = []
+api-direct = []
+api-lazy = []
+engine-polars = ["dep:polars"]
+polars-cse = ["polars?/cse"]
+streaming = ["polars?/streaming"]
+
+io-csv = ["polars?/csv"]
+io-csv-lazy = ["io-csv", "polars?/csv-lazy"]
+io-ipc = ["polars?/ipc"]
+io-ipc-lazy = ["io-ipc", "polars?/ipc-lazy"]
+io-parquet = ["polars?/parquet"]
+io-json = ["polars?/json"]
+io-ipc-stream = ["polars?/ipc_streaming"]
+io-avro = ["polars?/avro"]
+io-lines = ["polars?/scan_lines"]
+io-decompress = ["polars?/decompress"]
+io-http = ["polars?/http"]
+io-aws = ["polars?/aws"]
+io-azure = ["polars?/azure"]
+io-gcp = ["polars?/gcp"]

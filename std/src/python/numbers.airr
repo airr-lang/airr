@@ -1,0 +1,12 @@
+pub trait Real {}
+impl Real for i64 {}
+impl Real for f64 {}
+
+pub trait SampleItem {}
+impl SampleItem for i64 {}
+impl SampleItem for f64 {}
+impl SampleItem for String {}
+impl SampleItem for u8 {}
+impl SampleItem for bool {}
+impl SampleItem for char {}
+impl SampleItem for usize {}

@@ -1,0 +1,16 @@
+/// Encodes bytes as lowercase ASCII hexadecimal bytes.
+pub fn hexlify(ref data: Vec<u8>) -> Vec<u8> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::hexlify(data) }
+}
+
+/// Decodes an even number of ASCII hex digits.
+pub fn unhexlify(ref data: Vec<u8>) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::unhexlify(data) }
+}
+
+pub fn crc32(ref data: Vec<u8>, value: i64 = 0) -> i64 {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::crc32(data, value) }
+}

@@ -1,0 +1,212 @@
+use std::gpu
+use std::gpu::tile::*
+
+pub struct SSDResult {
+    out: Tensor
+    final_state: Tensor<f32>
+}
+
+# Each thread owns one or more state coordinates. Pass state between time blocks in order.
+fn save_entries(x, a, basis, dt, initial, chunk, heads_per_group, mut entries, mut final_state) {
+    p := gpu.block_idx(0)
+    h := gpu.block_idx(1)
+    batch := gpu.block_idx(2)
+    g := h / heads_per_group
+    s := gpu.thread_idx(0)
+    while (s < basis$shape[3]) {
+        state := initial[batch, h, p, s]
+        t := 0
+        while (t < x$shape[1]) {
+            if (t % chunk == 0) { entries[batch, h, t / chunk, p, s] = state }
+            step := f32(dt[batch, t, h])
+            state = exp(a[h] * step) * state + (step * f32(x[batch, t, h, p])) * f32(basis[batch, t, g, s])
+            t = t + 1
+        }
+        final_state[batch, h, p, s] = state
+        s = s + gpu.block_dim(0)
+    }
+    ()
+}
+
+# Each output block covers Q time steps and 16 features of one head.
+#[tile]
+fn read_chunk<const Q: i64>(x, a, basis, read, skip, dt, entries, heads_per_group, out) {
+    batch := tile.id(0)
+    q := tile.id(1)
+    h := tile.id(2)
+    p := tile.id(3)
+    g := h / heads_per_group
+    rate := load(a, index = c(h), shape = c(1))
+    direct := load(skip, index = c(h), shape = c(1))
+    times := load(dt, index = c(batch, q, h), shape = c(1, Q, 1))
+    step := tile.reshape(tile.cast(times, dtype = f32), c(Q, 1))
+    values := tile.reshape(tile.cast(load(x, like = out, padding = 0), dtype = f32), c(Q, 16))
+
+    row := tile.reshape(tile.iota(Q), c(Q, 1))
+    prefix := tile.zeros(c(Q, 1), dtype = f32)
+    total := tile.zeros(c(1, 1), dtype = f32)
+    j := 0
+    while (j < Q) {
+        total = total + rate * tile.extract(step, index = c(j, 0), shape = c(1, 1))
+        prefix = tile.where(row == j, total, prefix)
+        j = j + 1
+    }
+
+    cb := tile.zeros(c(Q, Q), dtype = f32)
+    previous := tile.zeros(c(Q, 16), dtype = f32)
+    s := 0
+    while (s < basis$shape[3]) {
+        index := c(batch, q, g, s)
+        shape := c(1, Q, 1, 1)
+        ct := tile.reshape(tile.cast(load(read, index = index, shape = shape), dtype = f32), c(Q, 1))
+        bt := tile.reshape(tile.cast(load(basis, index = index, shape = shape), dtype = f32), c(1, Q))
+        entry := load(entries, index = c(batch, h, q, p, s), shape = c(1, 1, 1, 16, 1), padding = 0)
+        cb = cb + ct * bt
+        previous = previous + ct * tile.reshape(entry, c(1, 16))
+        s = s + 1
+    }
+
+    causal := row >= tile.permute(row, axes = c(1, 0))
+    diff := tile.where(causal, prefix - tile.permute(prefix, axes = c(1, 0)), f32(0))
+    weights := tile.where(causal, cb * exp(diff), f32(0))
+    y := exp(prefix) * previous
+    dx := step * values
+    j = 0
+    while (j < Q) {
+        col := tile.extract(weights, index = c(0, j), shape = c(Q, 1))
+        value := tile.extract(dx, index = c(j, 0), shape = c(1, 16))
+        y = y + tile.where(row >= j, col * value, f32(0))
+        j = j + 1
+    }
+    store(out, tile.cast(tile.reshape(y + direct * values, c(1, Q, 1, 16)), dtype = out$dtype))
+}
+
+fn check_inputs<const Q: i64>(x, a, basis, read, skip, dt, initial) {
+    const assert Q > 0
+    if (length(x$shape) != 4 || length(basis$shape) != 4) { raise ShapeError("expected x[B,T,H,P], B[B,T,G,S]") }
+    batches := x$shape[0]
+    tokens := x$shape[1]
+    heads := x$shape[2]
+    width := x$shape[3]
+    groups := basis$shape[2]
+    states := basis$shape[3]
+    if (tokens % Q != 0) { raise ShapeError("tokens must be divisible by chunk size") }
+    if (groups == 0 || heads == 0 || heads % groups != 0) { raise ShapeError("heads must be divisible by groups") }
+    if (!identical(basis$shape, c(batches, tokens, groups, states)) || !identical(read$shape, basis$shape)) {
+        raise ShapeError("B and C must have matching [batch, time, group, state] shapes")
+    }
+    if (!identical(a$shape, c(heads)) || !identical(skip$shape, a$shape) || !identical(dt$shape, c(batches, tokens, heads))) {
+        raise ShapeError("expected A[H], D[H], dt[B,T,H]")
+    }
+    if (!identical(initial$shape, c(batches, heads, width, states))) { raise ShapeError("invalid initial_state shape") }
+    if ((x$dtype != f32 && x$dtype != BF16) || basis$dtype != x$dtype || read$dtype != x$dtype || dt$dtype != x$dtype ||
+        a$dtype != f32 || skip$dtype != f32 || initial$dtype != f32) { raise TypeError("incompatible Mamba2 dtypes") }
+    if (a$device != x$device || basis$device != x$device || read$device != x$device || skip$device != x$device ||
+        dt$device != x$device || initial$device != x$device) { raise BackendError("Mamba2 inputs must share one device") }
+    ()
+}
+
+pub fn forward<const Q: i64>(x, a, basis, read, skip, dt, initial)
+    raises ShapeError | TypeError | BackendError | IndexError | OverflowError -> SSDResult {
+    check_inputs::<Q>(x, a, basis, read, skip, dt, initial)
+    batches := x$shape[0]
+    tokens := x$shape[1]
+    heads := x$shape[2]
+    width := x$shape[3]
+    states := basis$shape[3]
+    if (tokens == 0 || width == 0 || batches == 0) { return SSDResult(out = x, final_state = initial) }
+    per_group := heads / basis$shape[2]
+    entries := zeros(c(batches, heads, tokens / Q, width, states), dtype = f32, device = x$device)
+    final_state := zeros_like(initial)
+    gpu.launch(save_entries, x, a, basis, dt, initial, Q, per_group, mut entries, mut final_state,
+               grid_dim = c(width, heads, batches), block_dim = 32, device = x$device)
+    y := launch(read_chunk::<Q>, x, a, basis, read, skip, dt, entries, per_group,
+                tile_shape = c(1, Q, 1, 16), out_shape = x$shape, out_dtype = x$dtype, device = x$device, backend = "cutile")
+    SSDResult(out = y, final_state = final_state)
+}
+
+pub struct SSDGrad {
+    dx: Tensor<f32>
+    da: Tensor<f32>
+    db: Tensor<f32>
+    dc: Tensor<f32>
+    dd: Tensor<f32>
+    ddt: Tensor<f32>
+    dinitial: Tensor<f32>
+}
+
+# Each worker owns a group. Accumulate shared B and C gradients in head order.
+fn reverse_group(x, a, basis, read, skip, dt, before, dy, dfinal,
+                 mut dx, mut da, mut db, mut dc, mut dd, mut ddt, mut dinitial) {
+    g := gpu.block_idx(0)
+    per_group := x$shape[2] / basis$shape[2]
+    h := g * per_group
+    while (h < (g + 1) * per_group) {
+        batch := 0
+        while (batch < x$shape[0]) {
+            p := 0
+            while (p < x$shape[3]) {
+                t := 0
+                while (t < x$shape[1]) {
+                    seed := dy[batch, t, h, p]
+                    dx[batch, t, h, p] = skip[h] * seed
+                    dd[h] = dd[h] + seed * x[batch, t, h, p]
+                    t = t + 1
+                }
+                s := 0
+                while (s < basis$shape[3]) {
+                    carry := dfinal[batch, h, p, s]
+                    t = x$shape[1] - 1
+                    while (t >= 0) {
+                        prev := before[batch, h, t, p, s]
+                        step := dt[batch, t, h]
+                        v := x[batch, t, h, p]
+                        b := basis[batch, t, g, s]
+                        decay := exp(a[h] * step)
+                        decayed := decay * prev
+                        seed := dy[batch, t, h, p]
+                        adj := carry + seed * read[batch, t, g, s]
+                        dc[batch, t, g, s] = dc[batch, t, g, s] + seed * (decayed + (step * v) * b)
+                        db[batch, t, g, s] = db[batch, t, g, s] + adj * step * v
+                        da[h] = da[h] + adj * decayed * step
+                        dx[batch, t, h, p] = dx[batch, t, h, p] + adj * step * b
+                        ddt[batch, t, h] = ddt[batch, t, h] + adj * (decayed * a[h] + v * b)
+                        carry = adj * decay
+                        t = t - 1
+                    }
+                    dinitial[batch, h, p, s] = carry
+                    s = s + 1
+                }
+                p = p + 1
+            }
+            batch = batch + 1
+        }
+        h = h + 1
+    }
+    ()
+}
+
+pub fn backward<const Q: i64>(x, a, basis, read, skip, dt, initial, dy, dfinal)
+    raises ShapeError | TypeError | BackendError | IndexError | OverflowError -> SSDGrad {
+    check_inputs::<Q>(x, a, basis, read, skip, dt, initial)
+    if (x$dtype != f32 || dy$dtype != f32 || dfinal$dtype != f32) { raise TypeError("backward expects f32") }
+    if (!identical(dy$shape, x$shape) || !identical(dfinal$shape, initial$shape)) { raise ShapeError("invalid output gradient shape") }
+    if (dy$device != x$device || dfinal$device != x$device) { raise BackendError("output gradients must share the input device") }
+    dx := zeros_like(x)
+    da := zeros_like(a)
+    db := zeros_like(basis)
+    dc := zeros_like(read)
+    dd := zeros_like(skip)
+    ddt := zeros_like(dt)
+    di := dfinal
+    if (x$shape[0] > 0 && x$shape[1] > 0 && x$shape[3] > 0) {
+        before := zeros(c(x$shape[0], x$shape[2], x$shape[1], x$shape[3], basis$shape[3]), dtype = f32, device = x$device)
+        di = zeros_like(initial)
+        gpu.launch(save_entries, x, a, basis, dt, initial, 1, x$shape[2] / basis$shape[2], mut before, mut di,
+                   grid_dim = c(x$shape[3], x$shape[2], x$shape[0]), block_dim = 32, device = x$device)
+        gpu.launch(reverse_group, x, a, basis, read, skip, dt, before, dy, dfinal,
+                   mut dx, mut da, mut db, mut dc, mut dd, mut ddt, mut di,
+                   grid_dim = basis$shape[2], block_dim = 1, device = x$device)
+    }
+    SSDGrad(dx = dx, da = da, db = db, dc = dc, dd = dd, ddt = ddt, dinitial = di)
+}

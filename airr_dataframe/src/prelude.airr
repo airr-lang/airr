@@ -1,0 +1,55 @@
+pub use super::{Table, Column, Query, Profile, TableSource, data_frame, nrow, ncol, names}
+pub use super::expr::{Expr, col, n, n_valid, sum, mean, median, sd, desc, is_na, coalesce, as_double}
+pub use super::expr::{cols, starts_with, ends_with, matches, all_cols, positions, of_type, numeric_cols}
+pub use super::expr::{union_cols, intersect_cols, exclude, alias, each, cast, try_cast}
+pub use super::expr::{and, or, not, between, is_in, if_else, replace, replace_strict, replace_na}
+pub use super::expr::{is_nan_col, is_finite_col, is_infinite_col, coalesce_cols, where_values}
+pub use super::expr::{min, max, first, last, n_missing, n_distinct, n_true}
+pub use super::expr::{row_sum, row_mean, row_min, row_max, row_any, row_all}
+pub use super::expr::{is_duplicated, over, lag, lead}
+pub use super::expr::{abs_col, sqrt_col, log_col, pow_col, round_col, trunc_col, clip_col}
+pub use super::expr::{var, quantile, cov, cor, weighted_mean}
+
+#[cfg(feature = "api-bracket")]
+pub use super::bracket::QueryOps
+#[cfg(feature = "api-direct")]
+pub use super::direct::TableOps
+#[cfg(feature = "api-lazy")]
+pub use super::lazy::LazyOps
+#[cfg(all(feature = "api-lazy", feature = "engine-polars"))]
+pub use super::lazy::{queries, Queries, Tables}
+#[cfg(all(feature = "api-lazy", feature = "engine-polars", feature = "streaming"))]
+pub use super::lazy::Batches
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{filter, drop_na, group_by, key_by, select, summarise, head, tail, arrange, count, mutate}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{rename, distinct, distinct_by, glimpse, describe, ungroup}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{drop_na_all, drop_cols, relocate, summarise_across, mutate_across}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{slice_rows, take_rows, reverse_rows, with_row_index, distinct_last, distinct_only}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{slice_head, slice_tail, slice_min, slice_max, sample_n, sample_frac}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{join, bind_rows, bind_rows_union, bind_cols}
+#[cfg(feature = "api-pipe")]
+pub use super::pipe::{pivot_longer, pivot_wider, crosstab, complete}
+
+#[cfg(all(feature = "engine-polars", feature = "io-csv"))]
+pub use super::io::{csv_fields, read_csv, write_csv}
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-csv-lazy"))]
+pub use super::io::scan_csv
+#[cfg(all(feature = "engine-polars", feature = "io-ipc"))]
+pub use super::io::{read_ipc, write_ipc}
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-ipc-lazy"))]
+pub use super::io::scan_ipc
+#[cfg(all(feature = "engine-polars", feature = "io-ipc-stream"))]
+pub use super::io::{read_ipc_stream, write_ipc_stream}
+#[cfg(all(feature = "engine-polars", feature = "io-parquet"))]
+pub use super::io::{read_parquet, write_parquet}
+#[cfg(all(feature = "engine-polars", feature = "api-lazy", feature = "io-parquet"))]
+pub use super::io::scan_parquet
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub use super::io::{read_json, write_json}
+#[cfg(all(feature = "engine-polars", feature = "io-json"))]
+pub use super::io::{read_ndjson, write_ndjson}

@@ -1,0 +1,159 @@
+# The empty value and the next summand determine every prefix.
+pub proof fn sum_range_unique<A: Type>(
+    zero: A, add: fn(A, A) -> A, f: fn(Nat) -> A, s: fn(Nat) -> A, t: fn(Nat) -> A
+)
+    requires s0: s(0) == zero
+    requires t0: t(0) == zero
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == add(s(k), f(k))
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == add(t(k), f(k))
+    ensures forall |n: Nat| s(n) == t(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(s0, t0) },
+        succ(k, ih) => { rw(step_s(k), step_t(k), ih) },
+    }
+}
+
+# sum(f, n) covers 0..n. Its recurrence fixes the order of addition.
+pub proof fn sum_range_zero<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    ensures forall |n: Nat| sum(|i| zero, n) == zero
+by {
+    intro(n)
+    induction(n) {
+        zero => { exact(base(|i| zero)) },
+        succ(k, ih) => { rw(step(|i| zero, k), ih, add_zero(zero)) },
+    }
+}
+
+# Adding c once per index costs c times the length, expressed in A.
+pub proof fn sum_range_const<A: Type>(
+    zero: A, one: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, of_nat: fn(Nat) -> A, c: A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires cast_zero: of_nat(0) == zero
+    requires cast_succ: forall |k: Nat| of_nat(Nat::succ(k)) == add(of_nat(k), one)
+    requires mul_zero: mul(c, zero) == zero
+    requires mul_one: mul(c, one) == c
+    requires mul_add: forall |x: A, y: A| mul(c, add(x, y)) == add(mul(c, x), mul(c, y))
+    ensures forall |n: Nat| sum(|i| c, n) == mul(c, of_nat(n))
+by {
+    apply(sum_range_unique, A, zero, add, |i| c, |n| sum(|i| c, n), |n| mul(c, of_nat(n)))
+    exact(base(|i| c))
+    rw(cast_zero, mul_zero)
+    intro(j)
+    exact(step(|i| c, j))
+    intro(k)
+    rw(cast_succ(k), mul_add(of_nat(k), one), mul_one)
+}
+
+# Split the range at m, preserving the original index of the second part.
+pub proof fn sum_range_append<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A, f: fn(Nat) -> A, m: Nat
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    ensures forall |n: Nat| sum(f, m + n) == add(sum(f, m), sum(|i| f(m + i), n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(Nat::add_zero(m), base(|i| f(m + i)), add_zero(sum(f, m))) },
+        succ(k, ih) => {
+            rw(Nat::add_succ(m, k), step(f, m + k), ih, step(|i| f(m + i), k),
+                assoc(sum(f, m), sum(|i| f(m + i), k), f(m + k)))
+        },
+    }
+}
+
+pub proof fn add_add_add_comm<A: Type>(add: fn(A, A) -> A, a: A, b: A, c: A, d: A)
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    requires comm: forall |x: A, y: A| add(x, y) == add(y, x)
+    ensures add(add(a, b), add(c, d)) == add(add(a, c), add(b, d))
+by {
+    rw(assoc(a, b, add(c, d)), assoc(b, c, d).symm(), comm(b, c),
+        assoc(c, b, d), assoc(a, c, add(b, d)))
+}
+
+pub proof fn sum_range_add<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A,
+    f: fn(Nat) -> A, g: fn(Nat) -> A
+)
+    requires base: forall |h: fn(Nat) -> A| sum(h, 0) == zero
+    requires step: forall |h: fn(Nat) -> A, k: Nat| sum(h, Nat::succ(k)) == add(sum(h, k), h(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    requires comm: forall |x: A, y: A| add(x, y) == add(y, x)
+    ensures forall |n: Nat| sum(|i| add(f(i), g(i)), n) == add(sum(f, n), sum(g, n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base(|i| add(f(i), g(i))), base(f), base(g), add_zero(zero)) },
+        succ(k, ih) => {
+            rw(step(|i| add(f(i), g(i)), k), step(f, k), step(g, k),
+                ih, add_add_add_comm(A, add, sum(f, k), sum(g, k), f(k), g(k), assoc, comm))
+        },
+    }
+}
+
+# A map preserving zero and addition commutes with the prefix sum.
+pub proof fn map_sum_range<A: Type, B: Type>(
+    zero_a: A, zero_b: B, add_a: fn(A, A) -> A, add_b: fn(B, B) -> B,
+    s: fn(fn(Nat) -> A, Nat) -> A, t: fn(fn(Nat) -> B, Nat) -> B,
+    map: fn(A) -> B, f: fn(Nat) -> A
+)
+    requires s0: forall |g: fn(Nat) -> A| s(g, 0) == zero_a
+    requires t0: forall |g: fn(Nat) -> B| t(g, 0) == zero_b
+    requires step_s: forall |g: fn(Nat) -> A, k: Nat| s(g, Nat::succ(k)) == add_a(s(g, k), g(k))
+    requires step_t: forall |g: fn(Nat) -> B, k: Nat| t(g, Nat::succ(k)) == add_b(t(g, k), g(k))
+    requires map_zero: map(zero_a) == zero_b
+    requires map_add: forall |x: A, y: A| map(add_a(x, y)) == add_b(map(x), map(y))
+    ensures forall |n: Nat| t(|i| map(f(i)), n) == map(s(f, n))
+by {
+    apply(sum_range_unique, B, zero_b, add_b, |i| map(f(i)),
+        |n| t(|i| map(f(i)), n), |n| map(s(f, n)))
+    exact(t0(|i| map(f(i))))
+    rw(s0(f), map_zero)
+    intro(j)
+    exact(step_t(|i| map(f(i)), j))
+    intro(k)
+    rw(step_s(f, k), map_add(s(f, k), f(k)))
+}
+
+pub proof fn mul_sum_range<A: Type>(
+    zero: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, c: A, f: fn(Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires mul_zero: mul(c, zero) == zero
+    requires mul_add: forall |x: A, y: A| mul(c, add(x, y)) == add(mul(c, x), mul(c, y))
+    ensures forall |n: Nat| sum(|i| mul(c, f(i)), n) == mul(c, sum(f, n))
+by {
+    intro(n)
+    exact(map_sum_range(A, A, zero, zero, add, add, sum, sum,
+        |x| mul(c, x), f, base, base, step, step, mul_zero, mul_add, n))
+}
+
+pub proof fn sum_range_mul<A: Type>(
+    zero: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, c: A, f: fn(Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires zero_mul: mul(zero, c) == zero
+    requires add_mul: forall |x: A, y: A| mul(add(x, y), c) == add(mul(x, c), mul(y, c))
+    ensures forall |n: Nat| sum(|i| mul(f(i), c), n) == mul(sum(f, n), c)
+by {
+    intro(n)
+    exact(map_sum_range(A, A, zero, zero, add, add, sum, sum,
+        |x| mul(x, c), f, base, base, step, step, zero_mul, add_mul, n))
+}

@@ -1,0 +1,158 @@
+use std::iter::IntoIterator
+use std::ops::Callable
+
+pub struct Progression { current: i64, step: i64 }
+/// Unbounded integer sequence. Use islice to select a finite prefix.
+pub fn count(start: i64 = 0, step: i64 = 1) -> Progression {
+    Progression(current = start, step = step)
+}
+impl Iterator for Progression {
+    type Item = i64
+    fn next(mut self) -> Option<i64> {
+        value := self$current
+        self$current = value.wrapping_add(self$step)
+        Some(value)
+    }
+}
+
+pub struct Repeated<T> { value: T, remaining: i64 }
+/// Omitting times repeats indefinitely.
+pub fn repeat<T>(value: T, times: i64 = -1) -> Repeated<T> {
+    Repeated(value = value, remaining = times)
+}
+impl<T: Clone> Iterator for Repeated<T> {
+    type Item = T
+    fn next(mut self) -> Option<T> {
+        if self$remaining != -1 && self$remaining <= 0 { None }
+        else {
+            if self$remaining > 0 { self$remaining = self$remaining.wrapping_sub(1) }
+            Some(self$value.clone())
+        }
+    }
+}
+
+pub struct Chain<A, B> { left: A, right: B, first: bool }
+/// Reads the second iterable only after exhausting the first.
+pub fn chain<A: IntoIterator, B: IntoIterator<Item = A::Item>>(left: A, right: B) -> Chain<A::IntoIter, B::IntoIter> {
+    Chain(left = left.into_iter(), right = right.into_iter(), first = true)
+}
+impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> {
+    type Item = A::Item
+    type Error = A::Error | B::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        if self$first {
+            match self$left.next() {
+                Some(x) => Some(x)
+                None => {
+                    self$first = false
+                    self$right.next()
+                }
+            }
+        } else { self$right.next() }
+    }
+}
+
+pub struct Sliced<I> { source: I, skip: i64, remaining: i64, step: i64 }
+/// islice(iterable, stop) or islice(iterable, start, stop, step).
+/// itertools.islice(itertools.count(), 1, 6, 2)?.collect()
+pub fn islice<I: IntoIterator>(iterable: I, start: i64 = 0, stop: i64, step: i64 = 1) -> Result<Sliced<I::IntoIter>, String> {
+    if start < 0 || stop < 0 || step <= 0 { Err("islice needs nonnegative bounds and a positive step") }
+    else { Ok(Sliced(source = iterable.into_iter(), skip = start, remaining = stop.wrapping_sub(start), step = step)) }
+}
+impl<I: Iterator> Iterator for Sliced<I> {
+    type Item = I::Item
+    type Error = I::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        while (self$skip > 0 && self$remaining > 0) {
+            self$skip = self$skip.wrapping_sub(1)
+            match self$source.next() {
+                None => { self$remaining = 0 }
+                Some(_) => NULL
+            }
+        }
+        if self$remaining <= 0 { None }
+        else {
+            self$remaining = self$remaining.wrapping_sub(self$step)
+            self$skip = self$step.wrapping_sub(1)
+            self$source.next()
+        }
+    }
+}
+
+pub struct Pairs<I, T> { source: I, previous: Option<T> }
+/// Overlapping adjacent pairs. An input shorter than two yields none.
+pub fn pairwise<I: IntoIterator>(iterable: I) -> Pairs<I::IntoIter, I::Item> {
+    previous: Option<I::Item> := None
+    Pairs(source = iterable.into_iter(), previous = previous)
+}
+impl<I: Iterator<Item = T>, T: Clone> Iterator for Pairs<I, T> {
+    type Item = (T, T)
+    type Error = I::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        prior := match self$previous.clone() {
+            Some(x) => Some(x)
+            None => self$source.next()
+        }
+        match prior {
+            None => None
+            Some(a) => match self$source.next() {
+                Some(b) => {
+                    self$previous = Some(b.clone())
+                    Some((a, b))
+                }
+                None => None
+            }
+        }
+    }
+}
+
+pub struct Batches<I> { source: I, n: i64 }
+/// Groups up to n items. Keeps a short final batch.
+pub fn batched<I: IntoIterator>(iterable: I, n: i64) -> Result<Batches<I::IntoIter>, String> {
+    if n <= 0 { Err("batch size must be positive") }
+    else { Ok(Batches(source = iterable.into_iter(), n = n)) }
+}
+impl<I: Iterator> Iterator for Batches<I> {
+    type Item = Vec<I::Item>
+    type Error = I::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        xs := c::<I::Item>()
+        while length(xs) < self$n {
+            match self$source.next() {
+                Some(value) => { xs = append(xs, value) }
+                None => break
+            }
+        }
+        if length(xs) == 0 { None } else { Some(xs) }
+    }
+}
+
+pub struct Prefix<I, P> { source: I, predicate: P, taking: bool, active: bool }
+/// Stops at the first item that fails the predicate.
+pub fn takewhile<I: IntoIterator, P: Callable(I::Item) -> bool>(predicate: P, iterable: I) -> Prefix<I::IntoIter, P> {
+    Prefix(source = iterable.into_iter(), predicate = predicate, taking = true, active = true)
+}
+/// Skips the leading items satisfying the predicate.
+pub fn dropwhile<I: IntoIterator, P: Callable(I::Item) -> bool>(predicate: P, iterable: I) -> Prefix<I::IntoIter, P> {
+    Prefix(source = iterable.into_iter(), predicate = predicate, taking = false, active = true)
+}
+impl<I: Iterator, P: Callable(I::Item) -> bool> Iterator for Prefix<I, P> {
+    type Item = I::Item
+    type Error = I::Error | P::Error
+    fn next(mut self) raises Self::Error -> Option<Self::Item> {
+        result: Option<I::Item> := None
+        while (self$active || !self$taking) {
+            match self$source.next() {
+                None => break
+                Some(value) => {
+                    if self$active { self$active = self$predicate(value) }
+                    if self$active == self$taking {
+                        result = Some(value)
+                        break
+                    }
+                }
+            }
+        }
+        result
+    }
+}

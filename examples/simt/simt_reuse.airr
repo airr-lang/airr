@@ -1,0 +1,24 @@
+use std::gpu
+
+# Reuse shared memory for two reversals. The barrier lets every thread finish the first read.
+fn twice(ref x, mut out, n) {
+    i := gpu.global_idx(0)
+    t := gpu.thread_idx(0)
+    buf := gpu.shared::<f32, 35>()
+    buf[t] = if i < n { x[i] } else { 0.0 }
+    gpu.barrier()
+    used := min(35, n - (i - t))
+    v := if i < n { buf[used - 1 - t] } else { 0.0 }
+    gpu.barrier()
+    buf[t] = v + v
+    gpu.barrier()
+    if i < n { out[i] = buf[used - 1 - t] }
+    ()
+}
+
+data := std::vec::from_elem(0, 38)
+for (i in 0..38) { data[i] = i + 1 }
+x := tensor(data, dtype = f32)
+out := zeros([38], dtype = f32)
+gpu.launch(twice, x, mut out, 38, grid_dim = 2, block_dim = 35)
+print(out)

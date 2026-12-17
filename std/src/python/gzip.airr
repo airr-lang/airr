@@ -1,0 +1,51 @@
+/// Compresses bytes. Levels range from 0 to 9.
+pub fn compress(ref data: Vec<u8>, compresslevel: i64 = 9) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::compress(data, compresslevel, true) }
+}
+
+/// Returns the decompressed bytes, or Err for malformed data.
+pub fn decompress(ref data: Vec<u8>) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::compression::decompress(data, true) }
+}
+
+fn start(path: String, mode: String, level: i64) -> Result<StreamState, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { airr_host_std::streams::Stream::gzip(path, mode, level) }
+}
+
+pub struct GzipFile { state: StreamState }
+
+/// Opens a sequential binary gzip stream. Close writes the final checksum.
+pub fn open(path: String, mode: String = "rb", compresslevel: i64 = 9) -> Result<GzipFile, String> {
+    Ok(GzipFile(state = start(path, mode, compresslevel)?))
+}
+
+fn read_bytes(ref state: StreamState, size: i64, line: bool) -> Result<Vec<u8>, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.read(size, line).map_err(|e| format!("gzip read: {e}")) }
+}
+
+fn write_bytes(ref state: StreamState, ref data: Vec<u8>) -> Result<i64, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.write(data) }
+}
+
+fn flush(ref state: StreamState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.flush() }
+}
+
+fn close(ref state: StreamState) -> Result<Null, String> {
+    # SAFETY: Inputs are valid for this call and the result owns its data.
+    unsafe rust { state.close() }
+}
+
+impl GzipFile {
+    pub fn read(ref self, size: i64 = -1) -> Result<Vec<u8>, String> { read_bytes(self$state, size, false) }
+    pub fn readline(ref self, size: i64 = -1) -> Result<Vec<u8>, String> { read_bytes(self$state, size, true) }
+    pub fn write(ref self, ref data: Vec<u8>) -> Result<i64, String> { write_bytes(self$state, data) }
+    pub fn flush(ref self) -> Result<Null, String> { flush(self$state) }
+    pub fn close(ref self) -> Result<Null, String> { close(self$state) }
+}

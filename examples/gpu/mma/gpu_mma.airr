@@ -1,0 +1,52 @@
+use std::gpu
+use std::gpu::layout
+use std::gpu::tile
+
+fn product(ref a: Tensor<FP16>, ref b: Tensor<FP16>, ref c: Tensor<f32>) -> Tensor<f32> {
+    matmul(a, b, accum_dtype = f32) + c
+}
+
+# One warp computes C += A * B with A[M,K], B[K,N] and C[M,N].
+fn warp_mma(ref x, ref y, mut out) {
+    a := layout.view(x, layout.make(shape = (16, 16), stride = (16, 1)))
+    b := layout.view(y, layout.make(shape = (16, 8), stride = (8, 1)))
+    c := layout.view(mut out, layout.make(shape = (16, 8), stride = (8, 1)))
+    atom := layout.mma_atom(shape = (16, 8, 16), input = FP16, accum = f32)
+    plan := layout.tiled_mma(atom)
+    lane := plan.get_slice(gpu.thread_idx(0))
+    fa := lane.partition_a(a)
+    fb := lane.partition_b(b)
+    fc := lane.partition_c(mut c)
+    lane.mma(fa, fb, mut fc)
+    ()
+}
+
+#[tile]
+fn tile_mma_product(ref x, ref y, ref bias, mut out) {
+    tile.store(mut out, tile.mma(x, y, bias, block = 16))
+}
+
+# Values vary along every axis. Keep the initial value in f32 to preserve its low bits.
+rows := tensor([[-8],[-7],[-6],[-5],[-4],[-3],[-2],[-1],[1],[2],[3],[4],[5],[6],[7],[8]], dtype = f32)
+cols := tensor([[-4,-3,-2,-1,1,2,3,4]], dtype = f32)
+x := tensor(rows %*% tensor([[1,0,1,-1,0,1,0,0,1,0,0,0,1,0,1,-1]], dtype = f32), dtype = FP16)
+y := tensor(rows %*% cols, dtype = FP16)
+bias := ones([16,8], dtype = f32) * tensor([[0.000244140625]], dtype = f32)
+expected := product(x, y, bias)
+# The first row has dot products -224 and 224 with the outer columns. Preserve the initial 2^-12.
+corners := as_vector(tensor([-223.999755859375, 224.000244140625], dtype = f32))
+assert_eq(as_vector(expected)[0], corners[0])
+assert_eq(as_vector(expected)[7], corners[1])
+g := trace(product, tensor_spec(FP16,16,16), tensor_spec(FP16,16,8), tensor_spec(f32,16,8))
+cpu := jit(g, device = "cpu")
+assert_eq(cpu(x, y, bias), expected)
+f := jit(g, backend = "tensor_ir", device = "cuda:0")
+assert_eq(f(x, y, bias), expected)
+println!("TensorIR ok")
+z := launch(tile_mma_product, x, y, bias, tile_shape = [16,8], out_shape = [16,8], device = "cuda:0")
+assert_eq(z, expected)
+println!("CUDA Tile MMA ok")
+out := bias.clone()
+gpu.launch(warp_mma, x, y, mut out, grid_dim = 1, block_dim = 32, backend = "cute", device = "cuda:0")
+assert_eq(out, expected)
+println!("CuTe MMA ok")

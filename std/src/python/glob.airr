@@ -1,0 +1,9 @@
+pub fn glob(pattern: String) -> Result<Vec<String>, String> {
+    # SAFETY: The adapter validates the pattern and returns owned paths.
+    unsafe rust { airr_host_std::filesearch::glob("", pattern, false, false) }
+}
+
+pub fn escape(path: String) -> String {
+    # SAFETY: Metacharacters are quoted in newly allocated text.
+    unsafe rust { airr_host_std::filesearch::escape(path) }
+}

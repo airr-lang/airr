@@ -1,0 +1,12 @@
+# Rust std::os::unix
+# Rust source library/std/src/os/unix/mod.rs
+# https://doc.rust-lang.org/std/os/unix/
+
+pub mod ffi
+pub mod fs
+pub mod io
+pub mod net
+pub mod prelude
+pub mod process
+pub mod raw
+pub mod thread

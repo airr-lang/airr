@@ -1,0 +1,26 @@
+# Rust std::clone
+# Rust source library/core/src/clone.rs
+# https://doc.rust-lang.org/std/clone/
+
+pub trait Clone {
+    fn clone(self) -> Self
+}
+
+impl Clone for i64 { fn clone(self) -> Self { self } }
+impl Clone for u8 { fn clone(self) -> Self { self } }
+impl Clone for char { fn clone(self) -> Self { self } }
+impl Clone for f64 { fn clone(self) -> Self { self } }
+impl Clone for bool { fn clone(self) -> Self { self } }
+impl Clone for String { fn clone(self) -> Self { self } }
+impl Clone for ByteView { fn clone(self) -> Self { self } }
+impl Clone for Null { fn clone(self) -> Self { self } }
+impl<T: Clone> Clone for Vec<T> {
+    fn clone(self) -> Self {
+        # Scalar vectors may share storage. Records and enums use their element clone methods.
+        kind := typeof(self)
+        aggregate := if (kind == "struct") { true } else { kind == "enum" }
+        if (aggregate) { std::iter::map(self, |item| item.clone()).collect() } else { self }
+    }
+}
+
+impl Clone for usize { fn clone(self) -> Self { self } }
