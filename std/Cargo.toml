@@ -36,7 +36,7 @@ libloading = { version = "0.8", optional = true }
 flate2 = { version = "1", optional = true }
 adler2 = { version = "2", optional = true }
 crc32fast = { version = "1", optional = true }
-zip = { version = "8.6", optional = true, default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.0", optional = true, default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", optional = true, default-features = false }
 uuid = { version = "1", optional = true, features = ["v4", "v7"] }
 similar = { version = "2", optional = true }
