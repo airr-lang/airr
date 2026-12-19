@@ -1,0 +1,25 @@
+pub mod Imp {
+    # These laws use only the evidence supplied by the caller.
+    pub proof fn trans(P: Prop, Q: Prop, R: Prop)
+        requires pq: P -> Q
+        requires qr: Q -> R
+        ensures P -> R
+    by {
+        intro(p)
+        exact(qr(pq(p)))
+    }
+
+    pub proof fn swap(P: Prop, Q: Prop, R: Prop)
+        ensures (P -> Q -> R) <-> (Q -> P -> R)
+    by {
+        apply(Iff::intro)
+        intro(h)
+        intro(q)
+        intro(p)
+        exact(h(p, q))
+        intro(reverse)
+        intro(left)
+        intro(right)
+        exact(reverse(right, left))
+    }
+}

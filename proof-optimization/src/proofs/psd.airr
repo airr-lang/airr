@@ -1,0 +1,204 @@
+use airr_math::Init::Prelude::zero_le
+use airr_math::Init::Data::Nat::Basic::{le_add_left, le_total}
+use airr_math::Init::Data::Nat::Lemmas::exists_eq_add_of_le
+use airr_math::Mathlib::Tactic::Linarith::Frontend::{cancel_pos, le_of_balance, scale_le}
+use airr_math::Mathlib::Tactic::Sos::{le_of_sq_le_sq, square_gap}
+use airr_math::tactic::{linarith, ring}
+
+proof fn psd_scale(w: Nat, y: Nat)
+    ensures (2*w*y)*(2*w*y) == 4*((w*w)*(y*y))
+by { ring() }
+
+# The Frobenius product of [[p,-w],[-w,q]] and [[x,y],[y,z]]
+# is nonnegative. No pivot is divided out, even at rank zero.
+pub proof fn psd_inner(p: Nat, w: Nat, q: Nat, x: Nat, y: Nat, z: Nat)
+    requires dual: w*w <= p*q
+    requires primal: y*y <= x*z
+    ensures 2*w*y <= p*x + q*z
+by {
+    apply(le_of_sq_le_sq, 2*w*y, p*x + q*z)
+    rw(psd_scale(w, y))
+    apply(Nat::le_trans, scale_le((w*w)*(y*y), (p*q)*(x*z), 4, Nat::mul_le_mul(dual, primal)))
+    apply(le_of_balance, 4*((p*q)*(x*z)), (p*x + q*z)*(p*x + q*z),
+          2*((p*x)*(q*z)), (p*x)*(p*x) + (q*z)*(q*z), 0, square_gap(p*x, q*z))
+    ring()
+}
+
+# For either sign of the off-diagonal entry the smaller quadratic
+# form at coordinate magnitudes i,j has cross term -2*w*i*j.
+pub proof fn psd_criterion(p: Nat, w: Nat, q: Nat)
+    ensures (w*w <= p*q) <-> (forall |i: Nat, j: Nat| 2*w*(i*j) <= p*(i*i) + q*(j*j))
+by {
+    apply(Iff::intro)
+    intro(minor, i, j)
+    apply(psd_inner, p, w, q, i*i, i*j, j*j, minor)
+    apply(le_of_balance, (i*j)*(i*j), (i*i)*(j*j), 0, 0, 0, Nat::le_refl(0))
+    ring()
+    intro(form)
+    apply(Or::elim, Nat::lt_or_eq_of_le(zero_le(w)))
+    intro(positive)
+    apply(cancel_pos, w*w, p*q, 2*w+p+q)
+    linarith()
+    apply(le_of_balance, (2*w+p+q)*(w*w), (2*w+p+q)*(p*q),
+          2*w*((w+q)*(w+p)), p*((w+q)*(w+q)) + q*((w+p)*(w+p)), 0, form(w+q, w+p))
+    ring()
+    intro(zero)
+    rw(zero.symm())
+    simp_only()
+    exact(zero_le(p*q))
+}
+
+# Competitors may have a negative off-diagonal entry y-h.
+pub proof fn psd_signed(p: Nat, w: Nat, q: Nat, x: Nat, y: Nat, h: Nat, z: Nat)
+    requires dual: w*w <= p*q
+    requires primal: y*y + h*h <= 2*(y*h) + x*z
+    ensures 2*w*y <= p*x + q*z + 2*w*h
+by {
+    apply(Or::elim, le_total(y, h))
+    intro(negative)
+    exact(Nat::le_trans(scale_le(y, h, 2*w, negative), le_add_left(2*w*h, p*x + q*z)))
+    intro(positive)
+    apply(Exists::elim, exists_eq_add_of_le(positive))
+    intro(t, same)
+    rw(same)
+    apply(le_of_balance, 2*w*(h+t), p*x + q*z + 2*w*h, 2*w*t, p*x + q*z, 0)
+    apply(psd_inner, p, w, q, x, t, z, dual)
+    apply(le_of_balance, t*t, x*z, y*y + h*h, 2*(y*h) + x*z, 0, primal)
+    rw(same)
+    ring()
+    ring()
+}
+
+proof fn sdp_expand(a: Nat, b: Nat, c: Nat, x: Nat, y: Nat, h: Nat, z: Nat,
+                    k: Nat, p: Nat, q: Nat)
+    ensures (a*x + 2*b*y + c*z)*k + (p*x + q*z + 2*(b*k)*h) ==
+            ((a*k+p)*x + (c*k+q)*z + 2*(b*k)*h) + 2*(b*k)*y
+by { ring() }
+
+proof fn sdp_trace(u: Nat, v: Nat, x: Nat, z: Nat, m: Nat)
+    ensures (u*m)*x + (v*m)*z == m*(u*x + v*z)
+by { ring() }
+
+# D = diag(u,v), C = [[a,b],[b,c]], trace(D X) = 1.
+# The matrix pairing <m D - k C, r X> equals the cleared objective gap.
+pub proof fn sdp_weak_duality(u: Nat, v: Nat, a: Nat, b: Nat, c: Nat,
+                              k: Nat, m: Nat, p: Nat, q: Nat,
+                              r: Nat, x: Nat, y: Nat, h: Nat, z: Nat)
+    requires left: a*k+p == u*m
+    requires right: c*k+q == v*m
+    requires dual: (b*k)*(b*k) <= p*q
+    requires trace: u*x + v*z == r
+    requires primal: y*y + h*h <= 2*(y*h) + x*z
+    ensures (a*x + 2*b*y + c*z)*k <= m*r + 2*(b*k)*h
+by {
+    apply(le_of_balance, (a*x + 2*b*y + c*z)*k, m*r + 2*(b*k)*h,
+          2*(b*k)*y, p*x + q*z + 2*(b*k)*h, 0,
+          psd_signed(p, b*k, q, x, y, h, z, dual, primal))
+    rw(sdp_expand(a, b, c, x, y, h, z, k, p, q), left, right, sdp_trace(u, v, x, z, m), trace)
+    simp_only()
+}
+
+proof fn sdp_swap(x: Nat, y: Nat, z: Nat)
+    ensures (x*y)*z == (x*z)*y
+by { ring() }
+
+proof fn sdp_factor(x: Nat, y: Nat, z: Nat)
+    ensures x*(y*z) == (y*x)*z
+by { ring() }
+
+proof fn sdp_zero(x: Nat, y: Nat)
+    ensures x + 2*y*0 == x
+by { ring() }
+
+proof fn sdp_minimum(u: Nat, v: Nat, a: Nat, b: Nat, c: Nat,
+                     k: Nat, m: Nat, r: Nat, x: Nat, y: Nat, z: Nat)
+    requires pos: 0 < r
+    requires trace: u*x + v*z == r
+    requires primal: y*y <= x*z
+    requires gap: (a*x + 2*b*y + c*z)*k == m*r
+    ensures forall |l: Nat, t: Nat, i: Nat, j: Nat| 0 < l ->
+        a*l+i == u*t -> c*l+j == v*t -> (b*l)*(b*l) <= i*j -> m*l <= t*k
+by {
+    intro(l, t, i, j, den, left, right, cone)
+    apply(cancel_pos, m*l, t*k, r, pos)
+    rw(sdp_factor(r, m, l), gap.symm(), sdp_swap(a*x + 2*b*y + c*z, k, l), sdp_factor(r, t, k))
+    apply(Nat::mul_le_mul)
+    rw(sdp_zero(t*r, b*l).symm())
+    apply(sdp_weak_duality, u, v, a, b, c, l, t, i, j, r, x, y, 0, z, left, right, cone, trace)
+    simp_only()
+    rw(Nat::zero_add(x*z))
+    exact(primal)
+    exact(Nat::le_refl(k))
+}
+
+proof fn sdp_le(a: Nat, b: Nat)
+    requires slack: exists |d: Nat| a+d == b
+    ensures a <= b
+by {
+    apply(Exists::elim, slack)
+    intro(d, same)
+    rw(same.symm())
+    exact(Nat::le_add_right(a, d))
+}
+
+proof fn sdp_pos(a: Nat)
+    requires slack: exists |d: Nat| 1+d == a
+    ensures 0 < a
+by {
+    den: 1 <= a := sdp_le(1, a, slack)
+    linarith()
+}
+
+pub proof fn check_sdp_bound(u: Nat, v: Nat, a: Nat, b: Nat, c: Nat,
+                             k: Nat, m: Nat, p: Nat, q: Nat)
+    requires den: exists |d: Nat| 1+d == k
+    requires left: a*k+p == u*m
+    requires right: c*k+q == v*m
+    requires slack: exists |d: Nat| (b*k)*(b*k)+d == p*q
+    ensures 0 < k &&
+        ((a*k+p == u*m && c*k+q == v*m) &&
+         ((b*k)*(b*k) <= p*q &&
+           (forall |d: Nat, f: Nat, g: Nat, h: Nat, s: Nat| 0 < s ->
+               u*d + v*g == s -> f*f + h*h <= 2*(f*h) + d*g ->
+               (a*d + 2*b*f + c*g)*k <= m*s + 2*(b*k)*h)))
+by {
+    apply(And::intro, sdp_pos(k, den))
+    apply(And::intro, And::intro(left, right))
+    apply(And::intro, sdp_le((b*k)*(b*k), p*q, slack))
+    intro(d, f, g, h, s, pos, trace, primal)
+    exact(sdp_weak_duality(u, v, a, b, c, k, m, p, q, s, d, f, h, g, left, right,
+                            sdp_le((b*k)*(b*k), p*q, slack), trace, primal))
+}
+
+pub proof fn check_sdp_optimum(u: Nat, v: Nat, a: Nat, b: Nat, c: Nat,
+                             k: Nat, m: Nat, p: Nat, q: Nat,
+                             r: Nat, x: Nat, y: Nat, z: Nat)
+    requires den: exists |d: Nat| 1+d == k
+    requires left: a*k+p == u*m
+    requires right: c*k+q == v*m
+    requires slack: exists |d: Nat| (b*k)*(b*k)+d == p*q
+    requires scale: exists |d: Nat| 1+d == r
+    requires trace: u*x + v*z == r
+    requires residual: exists |d: Nat| y*y+d == x*z
+    requires gap: (a*x + 2*b*y + c*z)*k == m*r
+    ensures (0 < k &&
+        ((a*k+p == u*m && c*k+q == v*m) &&
+         ((b*k)*(b*k) <= p*q &&
+           (forall |d: Nat, f: Nat, g: Nat, h: Nat, s: Nat| 0 < s ->
+               u*d + v*g == s -> f*f + h*h <= 2*(f*h) + d*g ->
+               (a*d + 2*b*f + c*g)*k <= m*s + 2*(b*k)*h)))) &&
+        ((0 < r && (u*x + v*z == r && (y*y <= x*z &&
+           (a*x + 2*b*y + c*z)*k == m*r))) &&
+         (forall |l: Nat, t: Nat, i: Nat, j: Nat| 0 < l ->
+             a*l+i == u*t -> c*l+j == v*t -> (b*l)*(b*l) <= i*j -> m*l <= t*k))
+by {
+    pos: 0 < r := sdp_pos(r, scale)
+    minor: y*y <= x*z := sdp_le(y*y, x*z, residual)
+    apply(And::intro, check_sdp_bound(u, v, a, b, c, k, m, p, q, den, left, right, slack))
+    apply(And::intro)
+    apply(And::intro, pos)
+    apply(And::intro, trace)
+    apply(And::intro, minor)
+    exact(gap)
+    exact(sdp_minimum(u, v, a, b, c, k, m, r, x, y, z, pos, trace, minor, gap))
+}

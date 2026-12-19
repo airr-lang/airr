@@ -1,0 +1,63 @@
+# Each row of a zip consumes one item from each input.
+pub fn zip_len(a: i64, b: i64, n: i64) -> Prop {
+    0 <= n && n <= a && n <= b && (n == a || n == b)
+}
+
+fn filter_steps(ref xs: Vec<i64>, ref scores: Vec<i64>, ref out: Vec<i64>,
+                ref rank: Vec<i64>, limit: i64, n: i64) -> Prop {
+    forall(k in 0..n: k < xs.len() && k < scores.len() && k + 1 < rank.len() &&
+        0 <= rank[k] && rank[k] <= out.len() &&
+        (scores[k] >= limit implies
+            rank[k + 1] == rank[k] + 1 && rank[k] < out.len() && out[rank[k]] == xs[k]) &&
+        (scores[k] < limit implies rank[k + 1] == rank[k]))
+}
+
+# rank[k] counts the kept rows before k. Only a kept row advances the
+# cursor, and it fills that exact output slot, even for repeated values.
+pub fn filter_prefix(ref xs: Vec<i64>, ref scores: Vec<i64>, ref out: Vec<i64>,
+                     ref rank: Vec<i64>, limit: i64, n: i64) -> Prop {
+    0 <= n && n <= xs.len() && n <= scores.len() && out.len() <= n &&
+    rank.len() == n + 1 && rank[0] == 0 && rank[n] == out.len() &&
+    filter_steps(xs, scores, out, rank, limit, n)
+}
+
+fn sum_steps(ref xs: Vec<i64>, ref sums: Vec<i64>, n: i64) -> Prop {
+    forall(k in 0..n: k < xs.len() && k + 1 < sums.len() && sums[k + 1] == sums[k] + xs[k])
+}
+
+# sums[0] is the initial accumulator. A caller that wants an ordinary
+# prefix sum also specifies sums[0] == 0.
+pub fn sum_prefix(ref xs: Vec<i64>, ref sums: Vec<i64>, n: i64) -> Prop {
+    0 <= n && n <= xs.len() && sums.len() == n + 1 && sum_steps(xs, sums, n)
+}
+
+fn dot_steps(ref xs: Vec<i64>, ref ys: Vec<i64>, ref sums: Vec<i64>, n: i64) -> Prop {
+    forall(k in 0..n: k < xs.len() && k < ys.len() && k + 1 < sums.len() &&
+        i64::MIN <= xs[k] * ys[k] && xs[k] * ys[k] <= i64::MAX &&
+        sums[k + 1] == sums[k] + xs[k] * ys[k])
+}
+
+# Record the checked products and partial sums in source order.
+pub fn dot_prefix(ref xs: Vec<i64>, ref ys: Vec<i64>, ref sums: Vec<i64>, n: i64) -> Prop {
+    0 <= n && n <= xs.len() && n <= ys.len() && sums.len() == n + 1 && sums[0] == 0 &&
+    dot_steps(xs, ys, sums, n)
+}
+
+# Each step starts with a nonempty interval and at least halves its length.
+pub fn halves(ref widths: Vec<i64>) -> Prop {
+    forall(k in 1..widths.len():
+        0 < widths[k - 1] && 0 <= widths[k] && widths[k] * 2 <= widths[k - 1])
+}
+
+fn distinct_from(ref keys: Vec<i64>, j: i64, n: i64) -> Prop {
+    forall(i in 0..n: i < keys.len() && 0 <= j && j < keys.len() && i != j implies keys[i] != keys[j])
+}
+
+fn pairwise_distinct(ref keys: Vec<i64>, n: i64) -> Prop {
+    forall(j in 0..n: distinct_from(keys, j, n))
+}
+
+# The unused tail of the buffer can contain arbitrary keys.
+pub fn distinct_keys(ref keys: Vec<i64>, n: i64) -> Prop {
+    0 <= n && n <= keys.len() && pairwise_distinct(keys, n)
+}

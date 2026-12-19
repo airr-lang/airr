@@ -15,15 +15,33 @@ struct System {
     premises: Vec<(Row, Id)>,
 }
 
+pub(super) struct Bound {
+    pub(super) left: Id,
+    pub(super) right: Id,
+    pub(super) proof: Id,
+    pub(super) weight: i64,
+}
+
 // Bound every intermediate affine coefficient. Even a product of two
-// operands, or the sum of 16 weighted rows in AirR, then fits in i64.
+// operands fits in i64. Each signed row entry has magnitude at most
+// MAX_COEFF + 1, so 13 rows scaled by up to 4096 also fit in i64.
 const MAX_COEFF: i64 = 1_000_000_000;
+const MAX_MULTIPLIER: i64 = 4096;
 
 impl System {
     // Recompute the certificate from the goal and premises. Only the
     // weights come from the tactic, never its computed residual.
-    fn slack(&self, weights: &[i64]) -> Result<Vec<i64>> {
-        if weights.len() != self.premises.len()
+    fn slack(&self, weights: &[i64], denominator: Option<i64>) -> Result<Vec<i64>> {
+        if let Some(d) = denominator {
+            if !(1..=MAX_MULTIPLIER).contains(&d)
+                || weights.len() != self.premises.len()
+                || weights.iter().any(|&w| !(0..=MAX_MULTIPLIER).contains(&w))
+            {
+                bail!(mismatch(
+                    "expected a positive denominator and one natural weight per premise, each at most 4096"
+                ));
+            }
+        } else if weights.len() != self.premises.len()
             || weights.iter().any(|&w| !(0..=16).contains(&w))
             || weights.iter().sum::<i64>() > 16
         {
@@ -32,6 +50,9 @@ impl System {
             ));
         }
         let mut slack = self.goal.coefficients.clone();
+        for s in &mut slack {
+            *s *= denominator.unwrap_or(1);
+        }
         for ((row, _), &w) in self.premises.iter().zip(weights) {
             for (s, c) in slack.iter_mut().zip(&row.coefficients) {
                 *s -= w * c;
@@ -99,7 +120,7 @@ impl Attempt<'_> {
         Ok(row.iter().all(|&v| v <= MAX_COEFF).then_some(row))
     }
 
-    fn inequality(&mut self, term: Id, variables: &[Id]) -> Result<Option<Row>> {
+    pub(super) fn nat_inequality(&mut self, term: Id) -> Result<Option<(Id, Id, bool)>> {
         let Some((f, right)) = self.application(term)? else {
             return Ok(None);
         };
@@ -120,6 +141,13 @@ impl Attempt<'_> {
         {
             return Ok(None);
         }
+        Ok(Some((left, right, strict)))
+    }
+
+    fn inequality(&mut self, term: Id, variables: &[Id]) -> Result<Option<Row>> {
+        let Some((left, right, strict)) = self.nat_inequality(term)? else {
+            return Ok(None);
+        };
         let Some(lhs) = self.affine(left, variables, 0)? else {
             return Ok(None);
         };
@@ -197,18 +225,58 @@ impl Attempt<'_> {
         }
     }
 
+    fn cancel_scale(&mut self, rule: &str, d: i64, left: Id, right: Id, proof: Id) -> Result<Id> {
+        let cancel = self.named_term(rule)?;
+        let pred = self.leaf(Expr::Nat((d - 1).to_string().into()))?;
+        self.applications(cancel, &[left, right, pred, proof])
+    }
+
+    // If every active row is k*x <= k*y with weight d/k, cancel k on
+    // that premise. This keeps the common denominator out of the Horner
+    // proof. Check all shapes before changing any bounds.
+    fn cancel_premise_scales(&mut self, bounds: &mut [Bound], d: i64, rule: &str) -> Result<bool> {
+        let mul = self.global("Nat.mul")?;
+        let mut factors = vec![];
+        for bound in bounds.iter() {
+            if d % bound.weight != 0 {
+                return Ok(false);
+            }
+            let k = d / bound.weight;
+            let mut strip = |term| -> Result<Option<Id>> {
+                if k == 1 {
+                    return Ok(Some(term));
+                }
+                let Some((op, c, x)) = self.nat_binop(term)? else {
+                    return Ok(None);
+                };
+                Ok((op == mul && self.small_literal(c)? == Some(k as u64)).then_some(x))
+            };
+            let (Some(x), Some(y)) = (strip(bound.left)?, strip(bound.right)?) else {
+                return Ok(false);
+            };
+            factors.push((k, x, y));
+        }
+        for (bound, (k, x, y)) in bounds.iter_mut().zip(factors) {
+            if k != 1 {
+                bound.proof = self.cancel_scale(rule, k, x, y, bound.proof)?;
+            }
+            bound.left = x;
+            bound.right = y;
+            bound.weight = 1;
+        }
+        Ok(true)
+    }
+
     pub(in super::super) fn nat_combination(
         &mut self,
         slots: &[Id],
         hypotheses: &[(Id, Id)],
         rules: &[&str],
         weights: &[i64],
+        scaling: Option<(i64, &str)>,
     ) -> Result<()> {
-        let [poly @ .., scale, sum, balance] = rules else {
-            bail!(mismatch("missing linear combination lemmas"));
-        };
         let system = self.linear_system(slots, hypotheses)?;
-        let slack = system.slack(weights)?;
+        let mut slack = system.slack(weights, scaling.map(|(d, _)| d))?;
         let System {
             variables,
             goal,
@@ -216,16 +284,67 @@ impl Attempt<'_> {
         } = system;
         let add = self.named_term("Nat.add")?;
         let mul = self.named_term("Nat.mul")?;
+        let mut bounds = vec![];
+        for ((row, proof), &weight) in premises.into_iter().zip(weights) {
+            if weight != 0 {
+                bounds.push(Bound {
+                    left: self.linear_lhs(&row, add)?,
+                    right: row.right,
+                    proof,
+                    weight,
+                });
+            }
+        }
+        let mut scaling = scaling.filter(|&(d, _)| d != 1);
+        if let Some((d, rule)) = scaling
+            && slack.iter().all(|c| c % d == 0)
+            && self.cancel_premise_scales(&mut bounds, d, rule)?
+        {
+            for c in &mut slack {
+                *c /= d;
+            }
+            scaling = None;
+        }
+        // The unused nonnegative coefficients give a concrete Nat s.
+        let mut s = self.leaf(Expr::Nat(slack[0].to_string().into()))?;
+        for (x, &c) in variables.into_iter().zip(&slack[1..]) {
+            if c == 0 {
+                continue;
+            }
+            let factor = self.leaf(Expr::Nat(c.to_string().into()))?;
+            let term = self.applications(mul, &[factor, x])?;
+            s = self.applications(add, &[s, term])?;
+        }
+        let left = self.linear_lhs(&goal, add)?;
+        self.finish_bounds(rules, (left, goal.right), bounds, s, scaling)
+    }
+
+    // Both linear combinations and square decompositions produce a sum
+    // l <= r. From (a + r) + s = b + l, cancel l to obtain a <= b.
+    pub(super) fn finish_bounds(
+        &mut self,
+        rules: &[&str],
+        (left, right): (Id, Id),
+        bounds: Vec<Bound>,
+        s: Id,
+        scaling: Option<(i64, &str)>,
+    ) -> Result<()> {
+        let [poly @ .., scale, sum, balance] = rules else {
+            bail!(mismatch("missing linear combination lemmas"));
+        };
+        let add = self.named_term("Nat.add")?;
+        let mul = self.named_term("Nat.mul")?;
         let scale = self.named_term(scale)?;
         let sum = self.named_term(sum)?;
         let balance = self.named_term(balance)?;
         let mut total = None;
-        for ((row, mut proof), &w) in premises.into_iter().zip(weights) {
-            if w == 0 {
-                continue;
-            }
-            let mut x = self.linear_lhs(&row, add)?;
-            let mut y = row.right;
+        for Bound {
+            left: mut x,
+            right: mut y,
+            mut proof,
+            weight: w,
+        } in bounds
+        {
             if w != 1 {
                 let m = self.leaf(Expr::Nat(w.to_string().into()))?;
                 proof = self.applications(scale, &[x, y, m, proof])?;
@@ -247,24 +366,24 @@ impl Attempt<'_> {
                 (zero, zero, self.applications(refl, &[zero])?)
             }
         };
-        // The unused nonnegative coefficients give a concrete Nat s.
-        // From l <= r and (a + r) + s = b + l, cancel l to obtain a <= b.
-        let mut s = self.leaf(Expr::Nat(slack[0].to_string().into()))?;
-        for (x, &c) in variables.into_iter().zip(&slack[1..]) {
-            if c == 0 {
-                continue;
-            }
-            let factor = self.leaf(Expr::Nat(c.to_string().into()))?;
-            let term = self.applications(mul, &[factor, x])?;
-            s = self.applications(add, &[s, term])?;
-        }
-        let a = self.linear_lhs(&goal, add)?;
-        let b = goal.right;
+        // For a strict goal, scale (left + 1), including the unit offset.
+        let (a, b) = if let Some((d, _)) = scaling {
+            let factor = self.leaf(Expr::Nat(d.to_string().into()))?;
+            (
+                self.applications(mul, &[factor, left])?,
+                self.applications(mul, &[factor, right])?,
+            )
+        } else {
+            (left, right)
+        };
         let ar = self.applications(add, &[a, r])?;
         let lhs = self.applications(add, &[ar, s])?;
         let rhs = self.applications(add, &[b, l])?;
         let eq = Polynomial::new(self, poly)?.equate(lhs, rhs)?;
-        let proof = self.applications(balance, &[a, b, l, r, s, h, eq])?;
+        let mut proof = self.applications(balance, &[a, b, l, r, s, h, eq])?;
+        if let Some((d, cancel)) = scaling {
+            proof = self.cancel_scale(cancel, d, left, right, proof)?;
+        }
         let (slot, _) = self.goals.pop().context("missing proof goal")?;
         self.assign(slot, proof)
     }

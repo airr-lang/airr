@@ -57,26 +57,103 @@ fn absolute_path(value: &mut Value, dir: &Path) {
     }
 }
 
-fn dependency_paths(table: &mut Table, dir: &Path) {
+// Only rewrite fields that Cargo interprets as paths. Package metadata and
+// string literals in user sources may deliberately contain absolute paths.
+fn dependency_paths(table: &mut Table, rewrite: &mut impl FnMut(&mut Value)) {
     for spec in table.iter_mut().filter_map(|(_, spec)| spec.as_table_mut()) {
         if let Some(path) = spec.get_mut("path") {
-            absolute_path(path, dir);
+            rewrite(path);
         }
     }
 }
 
-fn dependencies(table: &mut Table, dir: &Path) {
-    for key in [
-        "dependencies",
-        "dev-dependencies",
-        "build-dependencies",
-        "dev_dependencies",
-        "build_dependencies",
-    ] {
-        if let Some(deps) = table.get_mut(key).and_then(Value::as_table_mut) {
-            dependency_paths(deps, dir);
+fn package_paths(manifest: &mut Table, mut rewrite: impl FnMut(&mut Value)) {
+    let mut dependencies = |table: &mut Table| {
+        for key in [
+            "dependencies",
+            "dev-dependencies",
+            "build-dependencies",
+            "dev_dependencies",
+            "build_dependencies",
+        ] {
+            if let Some(deps) = table.get_mut(key).and_then(Value::as_table_mut) {
+                dependency_paths(deps, &mut rewrite);
+            }
+        }
+    };
+    dependencies(manifest);
+    if let Some(targets) = manifest.get_mut("target").and_then(Value::as_table_mut) {
+        for (_, target) in targets {
+            if let Some(table) = target.as_table_mut() {
+                dependencies(table);
+            }
         }
     }
+}
+
+fn workspace_paths(manifest: &mut Table, inherited: bool, mut rewrite: impl FnMut(&mut Value)) {
+    if let Some(ws) = manifest.get_mut("workspace").and_then(Value::as_table_mut) {
+        if let Some(deps) = ws.get_mut("dependencies").and_then(Value::as_table_mut) {
+            dependency_paths(deps, &mut rewrite);
+        }
+        if inherited && let Some(fields) = ws.get_mut("package").and_then(Value::as_table_mut) {
+            for key in ["license-file", "readme"] {
+                if let Some(value) = fields.get_mut(key) {
+                    rewrite(value);
+                }
+            }
+        }
+    }
+    if let Some(patches) = manifest.get_mut("patch").and_then(Value::as_table_mut) {
+        for (_, registry) in patches {
+            if let Some(table) = registry.as_table_mut() {
+                dependency_paths(table, &mut rewrite);
+            }
+        }
+    }
+    if let Some(replacements) = manifest.get_mut("replace").and_then(Value::as_table_mut) {
+        dependency_paths(replacements, &mut rewrite);
+    }
+}
+
+/// Rebase staged paths on the final output directory. Return whether the
+/// resulting manifest would reveal the build user's home directory.
+pub(crate) fn export_paths(manifest: &mut Table, output: &Path) -> io::Result<bool> {
+    let output = std::path::absolute(output)?;
+    let parent = output
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .canonicalize()?;
+    let base = parent.join(output.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    // A relative path from outside the home directory can still spell out its name.
+    let outside_home = std::env::home_dir()
+        .map(|p| p.canonicalize().unwrap_or(p))
+        .filter(|home| !base.starts_with(home));
+    let mut exposes_home = false;
+    let mut relative = |value: &mut Value| {
+        let Some(path) = value.as_str().map(Path::new).filter(|p| p.is_absolute()) else {
+            return;
+        };
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        exposes_home |= outside_home
+            .as_ref()
+            .is_some_and(|home| path.starts_with(home));
+        let mut result = PathBuf::new();
+        for ancestor in base.ancestors() {
+            if let Ok(rest) = path.strip_prefix(ancestor) {
+                result.push(rest);
+                if result.as_os_str().is_empty() {
+                    result.push(".");
+                }
+                *value = result.to_string_lossy().as_ref().into();
+                return;
+            }
+            result.push("..");
+        }
+    };
+    package_paths(manifest, &mut relative);
+    workspace_paths(manifest, true, relative);
+    Ok(exposes_home)
 }
 
 fn original_bin(target: &Json) -> bool {
@@ -286,49 +363,15 @@ impl Package {
             };
             inherited.insert("resolver".into(), resolver.into());
         }
-        if let Some(deps) = inherited
-            .get_mut("dependencies")
-            .and_then(Value::as_table_mut)
-        {
-            dependency_paths(deps, workspace);
-        }
-        if workspace != dir
-            && let Some(fields) = inherited.get_mut("package").and_then(Value::as_table_mut)
-        {
-            for key in ["license-file", "readme"] {
-                if let Some(value) = fields.get_mut(key) {
-                    absolute_path(value, workspace);
-                }
-            }
-        }
         manifest.insert("workspace".into(), inherited.into());
         for key in ["profile", "patch", "replace"] {
             manifest.remove(key);
-            if let Some(mut section) = top.get(key).cloned() {
-                if let Some(table) = section.as_table_mut() {
-                    if key == "patch" {
-                        for registry in table
-                            .iter_mut()
-                            .filter_map(|(_, section)| section.as_table_mut())
-                        {
-                            dependency_paths(registry, workspace);
-                        }
-                    } else if key == "replace" {
-                        dependency_paths(table, workspace);
-                    }
-                }
-                manifest.insert(key.into(), section);
+            if let Some(section) = top.get(key) {
+                manifest.insert(key.into(), section.clone());
             }
         }
-        dependencies(&mut manifest, dir);
-        if let Some(targets) = manifest.get_mut("target").and_then(Value::as_table_mut) {
-            for table in targets
-                .iter_mut()
-                .filter_map(|(_, section)| section.as_table_mut())
-            {
-                dependencies(table, dir);
-            }
-        }
+        workspace_paths(&mut manifest, workspace != dir, |v| absolute_path(v, workspace));
+        package_paths(&mut manifest, |v| absolute_path(v, dir));
         let fields = manifest["package"]
             .as_table_mut()
             .ok_or("invalid Cargo package")?;

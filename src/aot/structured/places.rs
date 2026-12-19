@@ -152,7 +152,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
             let method = if writable { "get_mut" } else { "get" };
             let location = self.diagnostics.at(
                 Diagnostic::new("IndexError", pos, "subscript outside vector"),
-                &self.project.modules[self.module].source,
+                &self.project.modules[self.module].artifact_source,
             );
             write!(place, ".{method}({subscript}).expect({location:?})").ok()?;
         } else if !fields.is_empty() || matches!(scope.get(base), Some(Binding::Place { .. })) {

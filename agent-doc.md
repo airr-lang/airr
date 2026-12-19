@@ -21,16 +21,16 @@ and [handling both match arms](docs/by-example/02-median.md#raise-the-threshold)
 
 ## Trace a call before editing
 
-Start with the [tour](examples/tour.airr). Use a small search root and a
+Start with the [orders example](examples/basics/orders.airr). Use a small search root and a
 result limit when you only need a few locations.
 
 ```sh
-airr query outline examples/tour.airr
-airr query search bill --root examples --limit 5 --json
-airr query inspect examples/tour.airr:7:15 --json
-airr query type examples/tour.airr:7:15 --json
-airr query def examples/tour.airr:7:15 --json
-airr query refs examples/tour.airr:22:4 --root examples --jsonl
+airr query outline examples/basics/orders.airr
+airr query search bill --root examples/basics --limit 5 --json
+airr query inspect examples/basics/orders.airr:7:15 --json
+airr query type examples/basics/orders.airr:7:15 --json
+airr query def examples/basics/orders.airr:7:15 --json
+airr query refs examples/basics/orders.airr:22:4 --root examples/basics --jsonl
 ```
 
 The call to `bill` on line 7 returns `Result<i64, SaleError>`. Its declaration
@@ -77,7 +77,7 @@ those three lines unchanged, and run the check. If the contract seems wrong,
 show the user a concrete example before proposing a change.
 
 Start with `airr check --offline --vc-report FILE` to inspect
-[verification conditions](docs/glossary.md#vc). The default `--vc=auto`
+[verification conditions](docs/glossary.md#vc). The default `--vc=z3_without_native`
 tries native proofs first and trusts [Z3](docs/glossary.md#z3) for unresolved goals. The report
 counts those goals under `trusted_z3`. Use `--vc=native` when you need
 locally checked evidence. An open native goal can mean a missing assumption,

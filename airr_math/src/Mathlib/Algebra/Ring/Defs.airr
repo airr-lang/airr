@@ -1,0 +1,23 @@
+use crate::Init::Prelude::{Add, Mul}
+use crate::Mathlib::Algebra::Group::Monoid::{AddCommMonoid, CommMonoid}
+use crate::Mathlib::Algebra::GroupWithZero::Defs::{MonoidWithZero, MulZeroClass, MulZeroOneClass}
+use crate::Mathlib::Data::Nat::Cast::Defs::AddCommMonoidWithOne
+
+mod proof_instances {
+    pub use crate::Mathlib::Algebra::Ring::Nat
+}
+
+pub trait Distrib: Mul + Add {
+    proof fn left_distrib(x: Self, y: Self, z: Self)
+        ensures x * (y + z) == x * y + x * z
+    proof fn right_distrib(x: Self, y: Self, z: Self)
+        ensures (x + y) * z == x * z + y * z
+}
+
+pub trait NonUnitalNonAssocSemiring: AddCommMonoid + Distrib + MulZeroClass {}
+
+pub trait NonAssocSemiring: MulZeroOneClass + AddCommMonoidWithOne + NonUnitalNonAssocSemiring {}
+
+pub trait Semiring: MonoidWithZero + NonAssocSemiring {}
+
+pub trait CommSemiring: Semiring + CommMonoid {}

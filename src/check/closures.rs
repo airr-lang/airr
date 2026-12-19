@@ -483,6 +483,7 @@ impl<'a> Compiler<'_, 'a> {
         names: &mut Locals,
     ) -> Result<usize, Diagnostic> {
         self.check_owner_arguments(caller, &ids, call, names)?;
+        #[cfg(feature = "compiler")]
         if self.steps[value].ty.graph_inputs(true).is_some() {
             call.check_read_arguments()?;
             if !call.types.is_empty() || call.arguments.iter().enumerate().any(|(i,a)|
@@ -587,8 +588,10 @@ impl<'a> Compiler<'_, 'a> {
         let parent = self.inline_site.take();
         self.inline_site = Some(std::rc::Rc::new(super::InlineSite {
             file: self.project.modules[caller].source.clone(),
+            artifact_file: self.project.modules[caller].artifact_source.clone(),
             pos: call.pos,
-            device_function: self.simt.device().then(|| call.name.into()),
+            #[cfg(feature = "compiler")]
+            device_function: self.on_device().then(|| call.name.into()),
             parent: parent.clone(),
         }));
         let result = self.closure_body(caller, value, call, ids, names);

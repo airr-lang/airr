@@ -1,0 +1,277 @@
+use crate::Init::Data::Nat::Basic::{
+    add_comm as nat_add_comm, mul_comm as nat_mul_comm, one_mul as nat_one_mul, succ_ne_zero,
+    sub_add_cancel as nat_sub_add_cancel
+}
+use crate::tactic::trivial
+
+pub proof fn natCast_add(n: Nat, m: Nat)
+    ensures Int::ofNat(n + m) == Int::ofNat(n) + Int::ofNat(m)
+by { trivial() }
+
+pub proof fn natCast_mul(n: Nat, m: Nat)
+    ensures Int::ofNat(n * m) == Int::ofNat(n) * Int::ofNat(m)
+by { trivial() }
+
+pub proof fn natCast_succ(n: Nat)
+    ensures Int::ofNat(Nat::succ(n)) == Int::ofNat(n) + 1
+by { trivial() }
+
+pub proof fn natCast_add_one(n: Nat)
+    ensures Int::ofNat(n + 1) == Int::ofNat(n) + 1
+by { trivial() }
+
+pub proof fn add_comm(a: Int, b: Int) ensures a + b == b + a
+by {
+    cases(a) {
+        ofNat(m) => {
+            cases(b) {
+                ofNat(n) => {
+                    simp_only()
+                    rw(nat_add_comm(m, n))
+                },
+                negSucc(n) => { simp_only() },
+            }
+        },
+        negSucc(m) => {
+            cases(b) {
+                ofNat(n) => { simp_only() },
+                negSucc(n) => {
+                    simp_only()
+                    rw(nat_add_comm(m, n))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn mul_comm(a: Int, b: Int) ensures a * b == b * a
+by {
+    cases(a) {
+        ofNat(m) => {
+            cases(b) {
+                ofNat(n) => {
+                    simp_only()
+                    rw(nat_mul_comm(m, n))
+                },
+                negSucc(n) => {
+                    simp_only()
+                    rw(nat_mul_comm(m, Nat::succ(n)))
+                },
+            }
+        },
+        negSucc(m) => {
+            cases(b) {
+                ofNat(n) => {
+                    simp_only()
+                    rw(nat_mul_comm(Nat::succ(m), n))
+                },
+                negSucc(n) => {
+                    simp_only()
+                    rw(nat_mul_comm(Nat::succ(m), Nat::succ(n)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn one_mul(a: Int) ensures 1 * a == a
+by {
+    cases(a) {
+        ofNat(m) => {
+            simp_only()
+            rw(nat_one_mul(m))
+        },
+        negSucc(m) => {
+            simp_only()
+            rw(nat_one_mul(Nat::succ(m)))
+            exact(Eq::refl(Int::negSucc(m)))
+        },
+    }
+}
+
+pub proof fn mul_one(a: Int) ensures a * 1 == a
+by { rw(mul_comm(a, 1), one_mul(a)) }
+
+pub proof fn add_zero(a: Int) ensures a + 0 == a
+by {
+    cases(a) {
+        ofNat(m) => { exact(Eq::refl(Int::ofNat(m))) },
+        negSucc(m) => { exact(Eq::refl(Int::negSucc(m))) },
+    }
+}
+
+pub proof fn zero_add(a: Int) ensures 0 + a == a
+by { rw(add_comm(0, a), add_zero(a)) }
+
+pub proof fn mul_zero(a: Int) ensures a * 0 == 0
+by {
+    cases(a) {
+        ofNat(m) => { exact(Eq::refl(0)) },
+        negSucc(m) => { exact(Eq::refl(0)) },
+    }
+}
+
+pub proof fn zero_mul(a: Int) ensures 0 * a == 0
+by { rw(mul_comm(0, a)) exact(mul_zero(a)) }
+
+pub const fn convert(mut ctx: ProofContext, h: Expr) -> Result<Null, ProofError> {
+    ctx.close_main_goal(ctx.instantiate_mvars(h)?)
+}
+
+# A product of two successors reduces to a successor on either sign.
+proof fn positive(m: Nat, n: Nat)
+    ensures !(Int::ofNat(Nat::succ(m) * Nat::succ(n)) == 0)
+by {
+    intro(h)
+    apply(succ_ne_zero(Nat::succ(m) * n + m))
+    convert(Int::ofNat::inj(h))
+}
+
+proof fn negative(m: Nat, n: Nat)
+    ensures !(Int::negOfNat(Nat::succ(m) * Nat::succ(n)) == 0)
+by { convert(Int::negSucc_ne_zero(Nat::succ(m) * n + m)) }
+
+pub proof fn mul_eq_zero(implicit a: Int, implicit b: Int)
+    ensures a * b == 0 <-> a == 0 || b == 0
+by {
+    apply(Iff::intro)
+    cases(a) {
+        ofNat(m) => {
+            cases(m) {
+                zero => { intro(h) exact(Or::inl(Eq::refl(Int::ofNat(0)))) },
+                succ(i) => {
+                    cases(b) {
+                        ofNat(n) => {
+                            cases(n) {
+                                zero => { intro(h) exact(Or::inr(Eq::refl(Int::ofNat(0)))) },
+                                succ(j) => { simp_only() intro(h) exact(False::elim(positive(i, j, h))) },
+                            }
+                        },
+                        negSucc(j) => { simp_only() intro(h) exact(False::elim(negative(i, j, h))) },
+                    }
+                },
+            }
+        },
+        negSucc(i) => {
+            cases(b) {
+                ofNat(n) => {
+                    cases(n) {
+                        zero => { intro(h) exact(Or::inr(Eq::refl(Int::ofNat(0)))) },
+                        succ(j) => { simp_only() intro(h) exact(False::elim(negative(i, j, h))) },
+                    }
+                },
+                negSucc(j) => { simp_only() intro(h) exact(False::elim(positive(i, j, h))) },
+            }
+        },
+    }
+    intro(zero)
+    apply(Or::elim, zero)
+    intro(left)
+    rw(left, zero_mul(b))
+    intro(right)
+    rw(right, mul_zero(a))
+}
+
+pub proof fn neg_zero() ensures Int::neg(0) == 0
+by { exact(Eq::refl(Int::ofNat(0))) }
+
+pub proof fn neg_neg(a: Int) ensures -(-a) == a
+by { exact(Int::neg_neg(a)) }
+
+pub proof fn neg_add(a: Int, b: Int) ensures -(a + b) == -a + -b
+by { exact(Int::neg_add) }
+
+pub proof fn neg_one_mul(a: Int) ensures -1 * a == -a
+by {
+    cases(a) {
+        ofNat(n) => {
+            simp_only()
+            rw(nat_one_mul(n))
+            exact(Eq::refl(Int::negOfNat(n)))
+        },
+        negSucc(n) => {
+            simp_only()
+            rw(nat_one_mul(Nat::succ(n)))
+            exact(Eq::refl(Int::ofNat(Nat::succ(n))))
+        },
+    }
+}
+
+pub proof fn mul_neg_one(a: Int) ensures a * -1 == -a
+by { rw(mul_comm(a, -1), neg_one_mul(a)) }
+
+proof fn one_add_neg_one() ensures Int::ofNat(1) + -1 == 0
+by { exact(Eq::refl(Int::ofNat(0))) }
+
+pub proof fn add_neg_cancel(a: Int) ensures a + -a == 0
+by {
+    rw(mul_neg_one(a).symm(), mul_one(a).symm(), Int::mul_assoc(a, 1, -1), one_mul(-1),
+        Int::mul_add(a, 1, -1).symm(), one_add_neg_one(), mul_zero(a))
+}
+
+pub proof fn neg_add_cancel(a: Int) ensures -a + a == 0
+by { rw(add_comm(-a, a), add_neg_cancel(a)) }
+
+pub proof fn sub_eq_add_neg(a: Int, b: Int) ensures a - b == a + -b
+by { exact(Eq::refl(a + Int::neg(b))) }
+
+pub proof fn sub_self(a: Int) ensures a - a == 0
+by { rw(sub_eq_add_neg(a, a), add_neg_cancel(a)) }
+
+pub proof fn sub_zero(a: Int) ensures a - 0 == a
+by { rw(sub_eq_add_neg(a, 0), neg_zero(), add_zero(a)) }
+
+pub proof fn zero_sub(a: Int) ensures 0 - a == -a
+by { rw(sub_eq_add_neg(0, a), zero_add(-a)) }
+
+pub proof fn sub_add_cancel(a: Int, b: Int) ensures a - b + b == a
+by {
+    rw(sub_eq_add_neg(a, b), Int::add_assoc(a, -b, b), neg_add_cancel(b), add_zero(a))
+}
+
+pub proof fn add_sub_cancel(a: Int, b: Int) ensures a + b - b == a
+by {
+    rw(sub_eq_add_neg(a + b, b), Int::add_assoc(a, b, -b), add_neg_cancel(b), add_zero(a))
+}
+
+pub proof fn sub_neg(a: Int, b: Int) ensures a - -b == a + b
+by { rw(sub_eq_add_neg(a, -b), neg_neg(b)) }
+
+pub proof fn neg_sub(a: Int, b: Int) ensures -(a - b) == b - a
+by {
+    rw(sub_eq_add_neg(a, b), sub_eq_add_neg(b, a), neg_add(a, -b), neg_neg(b), add_comm(-a, b))
+}
+
+pub proof fn sub_eq_zero(implicit a: Int, implicit b: Int)
+    ensures a - b == 0 <-> a == b
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(sub_add_cancel(a, b).symm(), h, zero_add(b))
+    intro(eq)
+    rw(eq, sub_self(b))
+}
+
+pub proof fn natCast_sub(implicit m: Nat, implicit n: Nat)
+    requires h: n <= m
+    ensures Int::ofNat(m - n) == Int::ofNat(m) - Int::ofNat(n)
+by {
+    sum: Int::ofNat(m - n) + Int::ofNat(n) == Int::ofNat(m) := Eq::trans(
+        Eq::symm(natCast_add(m - n, n)), congrArg(|i| Int::ofNat(i), nat_sub_add_cancel(h)))
+    rw(sum.symm(), add_sub_cancel(Int::ofNat(m - n), Int::ofNat(n)))
+}
+
+pub proof fn mul_neg(a: Int, b: Int) ensures a * -b == -(a * b)
+by { rw(mul_neg_one(b).symm(), Int::mul_assoc(a, b, -1).symm(), mul_neg_one(a * b)) }
+
+pub proof fn neg_mul(a: Int, b: Int) ensures -a * b == -(a * b)
+by { rw(mul_comm(-a, b), mul_neg(b, a), mul_comm(b, a)) }
+
+pub proof fn neg_mul_neg(a: Int, b: Int) ensures -a * -b == a * b
+by { rw(neg_mul(a, -b), mul_neg(a, b), neg_neg(a * b)) }
+
+pub proof fn mul_sub(a: Int, b: Int, c: Int) ensures a * (b - c) == a * b - a * c
+by { rw(sub_eq_add_neg(b, c), Int::mul_add(a, b, -c), mul_neg(a, c), sub_eq_add_neg(a * b, a * c)) }
+
+pub proof fn sub_mul(a: Int, b: Int, c: Int) ensures (a - b) * c == a * c - b * c
+by { rw(mul_comm(a - b, c), mul_sub(c, a, b), mul_comm(c, a), mul_comm(c, b)) }

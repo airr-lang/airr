@@ -1,0 +1,15 @@
+use airr_math::tactic::{linarith_cert, linarith_lp}
+
+# Add half of h to all of k. The shared denominator is 2.
+pub proof fn by_hand(x: Nat, y: Nat, z: Nat)
+    requires h: 2 * x <= 2 * y
+    requires k: y <= z
+    ensures x <= z
+by { linarith_cert(2, 1, 2) }
+
+# Let the worker find the weights for the same goal.
+pub proof fn by_search(x: Nat, y: Nat, z: Nat)
+    requires h: 2 * x <= 2 * y
+    requires k: y <= z
+    ensures x <= z
+by { linarith_lp() }

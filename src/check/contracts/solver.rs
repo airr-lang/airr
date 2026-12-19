@@ -1,8 +1,6 @@
 //! Generate obligations only from checked operators and compiler-generated
 //! identifiers. Neither source text nor user names are SMT commands.
 use super::*;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 #[derive(Default)]
 pub(super) struct Solver {
@@ -243,7 +241,19 @@ impl Solver {
     }
 }
 
+#[cfg(not(feature = "compiler"))]
+fn run_z3(_: &str) -> std::io::Result<std::process::Output> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "external solvers require the native compiler",
+    ))
+}
+
+#[cfg(feature = "compiler")]
 fn run_z3(input: &str) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
     let mut child = Command::new("z3")
         .args(["-in", "-smt2", "-T:15"])
         .stdin(Stdio::piped())

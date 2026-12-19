@@ -34,11 +34,11 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/evenSquare.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/evenSquare.airr
 airr query goal work/evenSquare.airr:14:13 --json
 ```
 
-At line 14, `ha` says `k * k + k == 2 * a`. The two successor multiplication rules expose that expression in the new goal. After substituting `ha`, distribute the two on the right and group the last two summands. The report lists `propext` through `Nat.pow_two`.
+At line 14, `ha` says `k * k + k == 2 * a`. The two successor multiplication rules expose that expression in the new goal. After substituting `ha`, distribute the two on the right and group the last two summands. The report shows `"used":[]` for the proof, including `Nat.pow_two`.
 
 Try using a as the new witness. It accounts for the old expression only. Restore `a + Nat::succ(k)` so the right side also includes the increase.
 
@@ -109,7 +109,7 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/cubeDiv.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/cubeDiv.airr
 airr query goal work/cubeDiv.airr:43:13 --json
 ```
 
@@ -119,6 +119,6 @@ At the query position the witness has already been chosen. Read the remaining st
 2. Collect the three copies of k² + k. Use `triple` backwards. Move twice k next to the old cube and substitute `ha`.
 3. Expand three times the new witness. `simp_only()` computes the small constants.
 
-The reports for `three` and `triple` have empty axiom lists. The expansion uses `propext` through `Nat.add_mul`. The main proof also uses `propext`, with a path through `Nat.pow_two`.
+All four proofs have empty axiom lists.
 
 Next, [find a minimal element by induction](17-minimal-elements.md).

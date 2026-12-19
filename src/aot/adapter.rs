@@ -1,5 +1,6 @@
 use super::{Kind, Ty, Write};
 
+#[cfg(feature = "compiler")]
 pub(super) use super::airr::native_symbol::check_name;
 
 /// Public scalar entry convention, shared by both Rust representations.

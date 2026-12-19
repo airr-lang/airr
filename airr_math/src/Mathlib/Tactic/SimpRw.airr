@@ -1,0 +1,50 @@
+# Rewrite from left to right, revisiting earlier rules after a later match.
+pub const fn simp_rw(mut ctx: ProofContext, rules: Vec<Expr>) -> Result<Null, ProofError> {
+    root := ctx.save_state()?
+    before := length(ctx.get_goals()?)
+    history := vec![ctx.get_main_target()?; 16]
+    attempts := 0
+    for (pass in 0..16) {
+        for (i in 0..pass) {
+            if ctx.same_target(history[i])? {
+                ctx.restore(root)?
+                return ctx.fail("rewrite cycle")
+            }
+        }
+        history[pass] = ctx.get_main_target()?
+        changed := false
+        for (i in 0..length(rules)) {
+            if attempts == 64 {
+                ctx.restore(root)?
+                return ctx.fail("rewrite limit reached after 64 rule attempts")
+            }
+            attempts = attempts.wrapping_add(1)
+            matched := match ctx.rewrite(rules[i]) {
+                Ok(found) => found,
+                Err(error) => {
+                    ctx.restore(root)?
+                    return Err(error)
+                },
+            }
+            if matched {
+                if length(ctx.get_goals()?) < before { return Ok(NULL) }
+                changed = true
+            }
+        }
+        if ctx.simplify()? {
+            if length(ctx.get_goals()?) < before { return Ok(NULL) }
+            changed = true
+        }
+        if !changed {
+            target := ctx.get_main_target()?
+            match ctx.find_local_decl_with_type(target)? {
+                Some(h) => return ctx.close_main_goal(h.term()),
+                None => NULL,
+            }
+            if pass == 0 { return ctx.fail("no matching rewrite or computation") }
+            return Ok(NULL)
+        }
+    }
+    ctx.restore(root)?
+    ctx.fail("rewrite limit reached after 16 passes")
+}

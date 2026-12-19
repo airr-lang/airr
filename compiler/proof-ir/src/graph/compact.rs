@@ -40,9 +40,17 @@ impl Pending {
                 .iter()
                 .filter_map(|s| self.find(s).map(|d| d.name)),
         );
+        self.retain_closure(roots);
+        Ok(self)
+    }
+
+    /// Keep a dependency-closed set, including all members of each group.
+    /// All roots and their references must already have been resolved.
+    pub(crate) fn retain_closure(&mut self, roots: impl IntoIterator<Item = NameId>) {
         let deps = self.required_declarations(roots);
         let mask = self.expression_mask(&deps);
         self.group_index.take();
+        self.dependency_index = None;
         self.groups.retain(|g| deps.contains(&g.types[0]));
         self.declarations.retain(|n, _| deps.contains(n));
         drop(deps);
@@ -67,34 +75,30 @@ impl Pending {
             let keep = mask[old / 64] & (1u64 << (old % 64)) != 0;
             old += 1;
             if keep {
-                match e {
-                    Expr::App(f, x) => {
-                        remap(f);
-                        remap(x);
-                    }
-                    Expr::Lam(b) | Expr::Forall(b) => {
-                        remap(&mut b.domain);
-                        remap(&mut b.body);
-                    }
-                    Expr::Let {
-                        ty, value, body, ..
-                    } => {
-                        remap(ty);
-                        remap(value);
-                        remap(body);
-                    }
-                    Expr::Proj { value, .. } => remap(value),
-                    Expr::BVar(_)
-                    | Expr::Sort(_)
-                    | Expr::Const(..)
-                    | Expr::Nat(_)
-                    | Expr::Str(_) => {}
-                }
+                e.remap_children(remap);
             }
             keep
         });
         debug_assert_eq!(self.exprs.len(), count);
         self.exprs.shrink_to_fit();
+        self.remap_roots(remap);
+    }
+
+    /// The term constructors and the source elaborator allocate fresh nodes.
+    /// Intern equal nodes before cloning the immutable library for a tactic.
+    /// Binder names and visibility are part of the key.
+    pub(crate) fn intern_terms(&mut self) {
+        let mut ids: Vec<ExprId> = Vec::with_capacity(self.exprs.len());
+        let mut nodes = IndexSet::new();
+        for mut node in self.exprs.drain(..) {
+            node.remap_children(|e| *e = ids[e.0]);
+            ids.push(ExprId(nodes.insert_full(node).0));
+        }
+        self.exprs = nodes.into_iter().collect();
+        self.remap_roots(|e| *e = ids[e.0]);
+    }
+
+    pub(crate) fn remap_roots(&mut self, remap: impl Fn(&mut ExprId)) {
         for d in self.declarations.values_mut() {
             remap(&mut d.ty);
             match &mut d.kind {
@@ -112,6 +116,5 @@ impl Pending {
                 | Kind::Constructor { .. } => {}
             }
         }
-        Ok(self)
     }
 }

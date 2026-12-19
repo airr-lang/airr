@@ -1,0 +1,12 @@
+[package]
+name = "airr_math_with_lean"
+version = "0.1.0"
+
+[dependencies]
+airr_math = { path = "../airr_math" }
+
+[features]
+real = []
+
+[proof]
+axioms = "lean-compatible"

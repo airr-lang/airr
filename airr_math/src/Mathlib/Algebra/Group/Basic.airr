@@ -1,0 +1,8 @@
+pub proof fn add_add_add_comm<A: Type>(add: fn(A, A) -> A, a: A, b: A, c: A, d: A)
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    requires comm: forall |x: A, y: A| add(x, y) == add(y, x)
+    ensures add(add(a, b), add(c, d)) == add(add(a, c), add(b, d))
+by {
+    rw(assoc(a, b, add(c, d)), assoc(b, c, d).symm(), comm(b, c),
+        assoc(c, b, d), assoc(a, c, add(b, d)))
+}

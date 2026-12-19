@@ -1,0 +1,16 @@
+pub mod IsPrefix {
+    use crate::Init::Prelude::lt_of_lt_of_le
+    # A sequence is observed only at a valid index. All equality proofs are
+    # pointwise, so no function extensionality or decidable equality is needed.
+
+    pub proof fn trans<A: Type>(x: fn(Nat) -> A, y: fn(Nat) -> A, z: fn(Nat) -> A, m: Nat, n: Nat)
+        requires fits: m <= n
+        requires left: forall |i: Nat| i < m -> x(i) == y(i)
+        requires right: forall |i: Nat| i < n -> y(i) == z(i)
+        ensures forall |i: Nat| i < m -> x(i) == z(i)
+    by {
+        intro(i)
+        intro(inside)
+        rw(left(i, inside), right(i, lt_of_lt_of_le(inside, fits)))
+    }
+}

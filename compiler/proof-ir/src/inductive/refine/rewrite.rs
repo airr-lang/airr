@@ -22,50 +22,6 @@ impl Attempt<'_> {
         self.push(Part::Leaf(id))
     }
 
-    pub(super) fn fill_equality_rule(
-        &mut self,
-        slot: Id,
-        want: Id,
-        trans: bool,
-        terms: &mut &[ProofPath],
-        depth: usize,
-        locals: &[Id],
-    ) -> Result<()> {
-        // Infer the endpoints from the supplied equality proofs. In
-        // particular a transitivity step has to share its middle term.
-        let mut read = |this: &mut Self| -> Result<_> {
-            let proof = this.push(Part::Hole(None))?;
-            let ty = this.push(Part::Hole(None))?;
-            this.fill(proof, ty, terms, 0, false, depth + 1, locals)?;
-            let eq = this
-                .equality(ty)?
-                .ok_or_else(|| Mismatch("expected an equality proof".into()))?;
-            Ok((proof, eq))
-        };
-        let (p, eq) = read(self)?;
-        let name = self.global(if trans { "Eq.trans" } else { "Eq.symm" })?;
-        let op = self.leaf(Expr::Const(name, Box::new([eq.level])))?;
-        let (lhs, rhs, proof) = if trans {
-            let (q, next) = read(self)?;
-            self.unify(eq.carrier, next.carrier)?;
-            self.unify(eq.rhs, next.lhs)?;
-            (
-                eq.lhs,
-                next.rhs,
-                self.applications(op, &[eq.carrier, eq.lhs, eq.rhs, next.rhs, p, q])?,
-            )
-        } else {
-            (
-                eq.rhs,
-                eq.lhs,
-                self.applications(op, &[eq.carrier, eq.lhs, eq.rhs, p])?,
-            )
-        };
-        let ty = self.applications(eq.predicate, &[lhs, rhs])?;
-        self.unify(want, ty)?;
-        self.assign(slot, proof)
-    }
-
     pub(super) fn applications(&mut self, mut f: Id, args: &[Id]) -> Result<Id> {
         for &arg in args {
             f = self.push(Part::App(f, arg))?;
@@ -142,19 +98,42 @@ impl Attempt<'_> {
         terms: &mut &[ProofPath],
         depth: usize,
         locals: &[Id],
+        script: Option<&Script<'_, '_>>,
     ) -> Result<()> {
         let Some(eq) = self.equality(want)? else {
             bail!(Mismatch("Eq::refl requires an equality goal".into()));
         };
         let value = self.push(Part::Hole(None))?;
         self.fill(value, eq.carrier, terms, 0, false, depth + 1, locals)?;
-        self.unify(eq.lhs, value)?;
-        self.unify(eq.rhs, value)?;
-        self.reflexivity(slot, eq)
+        for side in [eq.lhs, eq.rhs] {
+            // An explicit exact(Eq::refl(...)) can also close by reduction.
+            // Undo partial assignments before asking the kernel to compare
+            // the two terms in the current telescope.
+            if let Err(error) = self.try_unify(side, value) {
+                if error.is::<Mismatch>()
+                    && let Some(script) = script
+                    && self.convertible(
+                        side,
+                        value,
+                        script.path,
+                        script.statement,
+                        script.select.options,
+                    )?
+                {
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+        self.reflexivity(slot, Equality { lhs: value, ..eq })
     }
 
     // Matching must never instantiate a metavariable in a sibling goal.
     pub(super) fn identical(&mut self, a: Id, b: Id) -> Result<bool> {
+        self.same_term(a, b, false)
+    }
+
+    fn same_term(&mut self, a: Id, b: Id, match_successors: bool) -> Result<bool> {
         let mut work = vec![(a, b)];
         while let Some((a, b)) = work.pop() {
             self.tick()?;
@@ -164,13 +143,26 @@ impl Attempt<'_> {
             }
             match (self.parts[a], self.parts[b]) {
                 (Part::Leaf(a), Part::Leaf(b)) if self.same_leaf(a, b) => (),
+                // A rule such as Nat.pow_succ a 1 can rewrite a ^ 2. Keep
+                // structural identity for detecting simplifier progress.
+                (Part::Leaf(lit), Part::App(f, x)) | (Part::App(f, x), Part::Leaf(lit))
+                    if match_successors && self.matches_successor(lit, f, x)? =>
+                {
+                    continue;
+                }
                 (Part::Local(i), Part::Local(j)) if i == j => (),
                 (Part::Bound(i), Part::Bound(j)) if i == j => (),
-                (Part::Quantified(k, _, t, x), Part::Quantified(l, _, u, y)) if k == l => {
+                (Part::Quantified(k, _, t, x), Part::Quantified(l, _, u, y)) if k.same_kind(l) => {
                     work.extend([(x, y), (t, u)])
                 }
-                (Part::App(f, x), Part::App(g, y))
-                | (Part::Arrow(f, x), Part::Arrow(g, y))
+                (Part::App(f, x), Part::App(g, y)) => {
+                    if match_successors && let Some(pair) = self.successor_pair(f, x, g, y)? {
+                        work.push(pair);
+                    } else {
+                        work.extend([(f, g), (x, y)]);
+                    }
+                }
+                (Part::Arrow(f, x), Part::Arrow(g, y))
                 | (Part::Lambda(f, x), Part::Lambda(g, y)) => work.extend([(f, g), (x, y)]),
                 _ => return Ok(false),
             }
@@ -190,7 +182,7 @@ impl Attempt<'_> {
         depth: usize,
     ) -> Result<(Id, Id)> {
         ensure!(depth < 64, "proof rewrite depth limit exceeded");
-        if self.identical(x, from)? {
+        if self.same_term(x, from, true)? {
             return Ok((to, z));
         }
         let root = self.root(x)?;
@@ -328,11 +320,120 @@ impl Attempt<'_> {
         )
     }
 
-    // Only use definitional reductions. Both Nat operations recurse on
-    // their right operand, so no extra arithmetic axiom is needed.
+    // Nat.add recurses on its right argument. Expose n + 1 as succ n
+    // during matching so that an implicit predecessor can be inferred.
+    pub(super) fn successor_pair(
+        &mut self,
+        f: Id,
+        x: Id,
+        g: Id,
+        y: Id,
+    ) -> Result<Option<(Id, Id)>> {
+        let (f, g) = (self.root(f)?, self.root(g)?);
+        let (succ, add, one, pair) = match (self.parts[f], self.parts[g]) {
+            (Part::Leaf(_), Part::App(add, n)) => (f, add, y, (x, n)),
+            (Part::App(add, n), Part::Leaf(_)) => (g, add, x, (n, y)),
+            _ => return Ok(None),
+        };
+        let add = self.root(add)?;
+        if self.is_succ(succ)?
+            && self.small_literal(one)? == Some(1)
+            && let Part::Leaf(id) = self.parts[add]
+            && matches!(self.b.exprs[id.0], Expr::Const(name, _) if name == self.global("Nat.add")?)
+        {
+            return Ok(Some(pair));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn matches_successor(&mut self, lit: ExprId, f: Id, x: Id) -> Result<bool> {
+        let Expr::Nat(n) = &self.b.exprs[lit.0] else {
+            return Ok(false);
+        };
+        let Ok(n) = n.parse::<u64>() else {
+            return Ok(false);
+        };
+        Ok(self.successor_literal(f, x)? == Some(n))
+    }
+
+    fn successor_literal(&mut self, f: Id, x: Id) -> Result<Option<u64>> {
+        if !self.is_succ(f)? {
+            return Ok(None);
+        }
+        Ok(self.small_literal(x)?.and_then(|n| n.checked_add(1)))
+    }
+
+    // Reduce only visible constructor pairs. The kernel checks these
+    // definitional equalities against the declarations in the environment.
+    fn int_constructor(&mut self, value: Id) -> Result<Option<(bool, Id)>> {
+        let Some((ctor, n)) = self.application(value)? else {
+            return Ok(None);
+        };
+        if self.named_leaf(ctor, "Int.ofNat")? {
+            Ok(Some((false, n)))
+        } else if self.named_leaf(ctor, "Int.negSucc")? {
+            Ok(Some((true, n)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn reduce_int(&mut self, name: NameId, x: Id, y: Id) -> Result<Option<Id>> {
+        let add = self.global("Int.add").ok() == Some(name);
+        let mul = self.global("Int.mul").ok() == Some(name);
+        if !add && !mul {
+            return Ok(None);
+        }
+        let (Some((neg_x, a)), Some((neg_y, b))) =
+            (self.int_constructor(x)?, self.int_constructor(y)?)
+        else {
+            return Ok(None);
+        };
+        let mut app = |path: &str, args: &[Id]| {
+            let f = self.leaf(Expr::Const(self.global(path)?, Box::new([])))?;
+            self.applications(f, args)
+        };
+        let term = if mul {
+            let x = if neg_x { app("Nat.succ", &[a])? } else { a };
+            let y = if neg_y { app("Nat.succ", &[b])? } else { b };
+            let product = app("Nat.mul", &[x, y])?;
+            app(
+                if neg_x == neg_y {
+                    "Int.ofNat"
+                } else {
+                    "Int.negOfNat"
+                },
+                &[product],
+            )?
+        } else if neg_x != neg_y {
+            let (m, n) = if neg_x { (b, a) } else { (a, b) };
+            let n = app("Nat.succ", &[n])?;
+            app("Int.subNatNat", &[m, n])?
+        } else {
+            let sum = app("Nat.add", &[a, b])?;
+            if neg_x {
+                let n = app("Nat.succ", &[sum])?;
+                app("Int.negSucc", &[n])?
+            } else {
+                app("Int.ofNat", &[sum])?
+            }
+        };
+        Ok(Some(term))
+    }
+
     fn simplify(&mut self, x: Id, depth: usize, add_succ_only: bool) -> Result<Id> {
         ensure!(depth < 64, "proof simplification depth limit exceeded");
         self.tick()?;
+        let root = self.root(x)?;
+        if !add_succ_only && let Part::Arrow(p, q) = self.parts[root] {
+            let lhs = self.simplify(p, depth + 1, false)?;
+            let rhs = self.simplify(q, depth + 1, false)?;
+            return if lhs == p && rhs == q {
+                Ok(x)
+            } else {
+                self.push(Part::Arrow(lhs, rhs))
+            };
+        }
         let Some((f, arg)) = self.application(x)? else {
             return Ok(x);
         };
@@ -347,11 +448,7 @@ impl Attempt<'_> {
         {
             return self.integer_literal(-i128::from(n));
         }
-        if !add_succ_only
-            && self.is_succ(g)?
-            && let Some(n) = self.small_literal(y)?
-            && let Some(value) = n.checked_add(1)
-        {
+        if !add_succ_only && let Some(value) = self.successor_literal(g, y)? {
             return self.leaf(Expr::Nat(value.to_string().into()));
         }
         if let Some((op, lhs)) = self.application(g)? {
@@ -376,14 +473,24 @@ impl Attempt<'_> {
                         return self.integer_literal(n);
                     }
                 }
+                if !add_succ_only && let Some(term) = self.reduce_int(name, lhs, y)? {
+                    return Ok(term);
+                }
                 if !add_succ_only
                     && let Some(a) = self.small_literal(lhs)?
                     && let Some(b) = self.small_literal(y)?
                 {
                     let result = if name == self.global("Nat.add")? {
                         a.checked_add(b)
+                    } else if self.global("Nat.sub").ok() == Some(name) {
+                        Some(a.saturating_sub(b))
                     } else if name == self.global("Nat.mul")? {
                         a.checked_mul(b)
+                    } else if self.global("Nat.div").ok() == Some(name) {
+                        // Nat division is total, including at a zero divisor.
+                        Some(a.checked_div(b).unwrap_or(0))
+                    } else if self.global("Nat.mod").ok() == Some(name) {
+                        Some(a.checked_rem(b).unwrap_or(a))
                     } else if self.global("Nat.pow").ok() == Some(name) {
                         u32::try_from(b).ok().and_then(|exp| a.checked_pow(exp))
                     } else {
@@ -403,7 +510,7 @@ impl Attempt<'_> {
                     return self.push(Part::App(succ, sum));
                 }
                 if !add_succ_only && self.zero(y)? {
-                    if name == self.global("Nat.add")? {
+                    if name == self.global("Nat.add")? || self.global("Nat.sub").ok() == Some(name) {
                         return Ok(lhs);
                     }
                     if name == self.global("Nat.mul")? {

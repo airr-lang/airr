@@ -36,16 +36,10 @@ fn run_session(
     cfg: &Cfg,
     initial: Option<&str>,
 ) -> Result<(), crate::CommandError> {
-    // Outside the compiler workspace rustup may default to stable. The
-    // bundled standard library and rustdoc signatures use the seed toolchain.
-    let args = [
-        "--toolchain".to_owned(),
-        option_env!("RUSTUP_TOOLCHAIN")
-            .unwrap_or("nightly")
-            .to_owned(),
-    ]
-    .into_iter()
-    .chain(args.iter().map(|s| s.to_string_lossy().into_owned()));
+    // Outside the compiler workspace rustup may default to stable.
+    let args = ["--toolchain".to_owned(), crate::rust_crates::toolchain()]
+        .into_iter()
+        .chain(args.iter().map(|s| s.to_string_lossy().into_owned()));
     let mut terminal = terminal::Terminal::default();
     let sources = typed_arena::Arena::new();
     console::run_with_initial(
@@ -314,6 +308,7 @@ impl AirRepl<'_> {
         )
         .map_err(error)?;
         project.modules[0].source = "<repl>".into();
+        project.modules[0].artifact_source = "<repl>".into();
         project.record_dependency_sites = true;
         let statements = &project.modules[0].file.script.statements;
         let count = statements.len();

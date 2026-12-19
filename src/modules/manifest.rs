@@ -1,9 +1,12 @@
+#[cfg(feature = "compiler")]
 use crate::diagnostic::{Diagnostic, Position};
+#[cfg(feature = "compiler")]
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "compiler")]
 #[derive(Default, Clone)]
 pub(crate) struct Manifest {
     pub(crate) dir: PathBuf,
@@ -27,6 +30,7 @@ pub(crate) struct Comptime {
     pub max_nesting: usize,
     pub max_dependencies: usize,
     pub max_unroll: usize,
+    #[cfg(feature = "compiler")]
     pub timeout: usize,
 }
 
@@ -39,11 +43,13 @@ impl Default for Comptime {
             max_nesting: 128,
             max_dependencies: 1024,
             max_unroll: 16_384,
+            #[cfg(feature = "compiler")]
             timeout: 30,
         }
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Comptime {
     fn read(value: Option<&toml::Value>) -> Result<Self, String> {
         let mut limits = Self::default();
@@ -78,6 +84,7 @@ impl Comptime {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Manifest {
     pub(super) fn proof_config(
         &self,
@@ -129,18 +136,22 @@ impl Manifest {
     }
 
     pub(crate) fn for_source(dir: &Path) -> Result<(Option<Self>, BuildOptions), Diagnostic> {
-        Self::for_source_in(dir, None)
+        let (manifest, options, _) = Self::for_source_in(dir, None)?;
+        Ok((manifest, options))
     }
 
-    pub(super) fn for_source_in(dir: &Path, inputs: Option<&crate::workspace::Inputs<'_>>) -> Result<(Option<Self>, BuildOptions), Diagnostic> {
-        let Some(path) = dir
-            .ancestors()
-            .map(|p| p.join("AirR.toml"))
-            .find(|p| inputs.map_or_else(|| p.is_file(), |w| w.is_file(p)))
-        else {
-            return Ok((None, BuildOptions::default()));
+    // Even a virtual workspace supplies the base for portable source names.
+    pub(super) fn for_source_in<'d>(
+        dir: &'d Path,
+        inputs: Option<&crate::workspace::Inputs<'_>>,
+    ) -> Result<(Option<Self>, BuildOptions, &'d Path), Diagnostic> {
+        let Some(root) = dir.ancestors().find(|p| {
+            let path = p.join("AirR.toml");
+            inputs.map_or_else(|| path.is_file(), |w| w.is_file(&path))
+        }) else {
+            return Ok((None, BuildOptions::default(), dir));
         };
-        let manifest = Self::read_in(&path, inputs)?;
+        let manifest = Self::read_in(&root.join("AirR.toml"), inputs)?;
         // A virtual workspace drives Cargo directory builds without claiming
         // standalone scripts or pulling the compiler's dependencies into stdin.
         if manifest.table.contains_key("workspace")
@@ -149,10 +160,10 @@ impl Manifest {
                 .keys()
                 .all(|k| matches!(k.as_str(), "workspace" | "build" | "repl" | "comptime"))
         {
-            return Ok((None, manifest.build));
+            return Ok((None, manifest.build, root));
         }
         let build = manifest.build;
-        Ok((Some(manifest), build))
+        Ok((Some(manifest), build, root))
     }
 
     pub(super) fn library(&self) -> PathBuf {
@@ -163,6 +174,12 @@ impl Manifest {
                 .and_then(|v| v.as_str())
                 .unwrap_or("src/lib.airr"),
         )
+    }
+
+    pub(super) fn axiom_origin(&self) -> Option<(String, airr_proof_ir::PackageSource)> {
+        let name = self.table.get("package")?.get("name")?.as_str()?;
+        let source = airr_proof_ir::package_source(&self.dir, &self.table).ok()?;
+        Some((name.replace('-', "_"), source))
     }
 
     pub(super) fn name(&self) -> Option<String> {
@@ -190,6 +207,7 @@ impl Manifest {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub fn library_entry(dir: &Path) -> Result<Option<PathBuf>, Diagnostic> {
     let path = dir.join("AirR.toml");
     let library = if path.try_exists()? {

@@ -198,22 +198,22 @@ proof fn exactlyOne<T: Type>(P: fn(T) -> Prop)
     ensures exists |x: T| P(x) && forall |y: T| P(y) -> y == x
 by {
     apply(Exists::elim, some)
-    intro(a)
-    intro(pa)
+    intro(a, pa)
     apply(Exists::intro, a)
     apply(And::intro)
     exact(pa)
-    intro(b)
-    intro(pb)
+    intro(b, pb)
     exact(agree(a, b, pa, pb))
 }
 ```
 
 ```sh
 airr check --offline --proof-axioms=airr-strict --proof-report work/unique.airr
-airr query goal work/unique.airr:12:5 --json
+airr query goal work/unique.airr:11:5 --json
 ```
 
-Stop after `exact(pa)` and keep the closing brace. AirR still asks for `forall |y: T| P(y) -> y == a`. You have proved existence. For uniqueness, restore the last three steps. Give `agree` the two tickets first, then the evidence for each in the same order. The result is `b == a`.
+Use `intro(a, pa)` to name the ticket and its evidence in one step. It has the same effect as `intro(a)` followed by `intro(pa)`. The names follow the order of the binders in the goal.
+
+Stop after `exact(pa)` and keep the closing brace. AirR still asks for `forall |y: T| P(y) -> y == a`. You have proved existence. For uniqueness, restore the last two steps. Give `agree` the two tickets first, then the evidence for each in the same order. The result is `b == a`.
 
 Next, [choose a whole set as a witness](04-sets.md) or learn how to [import a proof from Lean](../topics/lean.md#import-a-theorem-from-lean).

@@ -2,7 +2,7 @@
 //! no executable or constant can leak into a later build with different inputs.
 mod emit;
 
-use super::{Checked, Diagnostic, Instruction, Operator, Position, Terminator, Ty, Value, Values};
+use super::{Checked, Diagnostic, Evaluation, Instruction, Operator, Position, Terminator, Ty, Value, Values};
 use crate::value::{RustNumber, Text};
 use indexmap::{IndexMap, IndexSet};
 use rust_repl::{CallError, CallLimits, Config, Module, Profile, Session};
@@ -39,15 +39,7 @@ struct Entry {
     words: usize,
 }
 
-pub(super) struct Evaluation {
-    program: Checked,
-    blocks: Vec<Vec<usize>>,
-    pos: Position,
-    state: super::Interpreter,
-    native: Option<Native>,
-}
-
-struct Native {
+pub(super) struct Native {
     body: String,
     inputs: Inputs,
     forced: bool,
@@ -155,7 +147,7 @@ fn compile(
         *session = Some(Box::new(Session::open(Config {
             profile: Profile::Release,
             offline: true,
-            toolchain: option_env!("RUSTUP_TOOLCHAIN").map(str::to_owned),
+            toolchain: Some(crate::rust_crates::toolchain()),
             ..Config::default()
         })?));
     }
@@ -165,34 +157,8 @@ fn compile(
         .compile_with_limits(source, limits)
 }
 
-impl Evaluation {
-    pub(super) fn new(
-        program: Checked,
-        pos: Position,
-        progress: super::Progress,
-        interpreted: bool,
-    ) -> Result<Self, Diagnostic> {
-        // A nested selector may return a scalar while using local proof
-        // handles. Keep the entire proof context out of the native worker.
-        let proof = progress.proof_hypotheses.is_some();
-        let (blocks, state) = progress.into_parts(&program);
-        let native = if proof || interpreted {
-            None
-        } else {
-            Native::prepare(&program, &blocks, pos)?
-        };
-        Ok(Self {
-            program,
-            blocks,
-            pos,
-            state,
-            native,
-        })
-    }
-}
-
 impl Native {
-    fn prepare(
+    pub(super) fn prepare(
         program: &Checked,
         blocks: &[Vec<usize>],
         pos: Position,
@@ -336,17 +302,11 @@ impl Cache {
     pub(super) fn evaluate(&mut self, mut job: Evaluation) -> Result<Value, Diagnostic> {
         let pos = job.pos;
         let program = &job.program;
-        let Some(Native {
+        let Native {
             body,
             inputs,
             forced,
-        }) = &job.native
-        else {
-            return job
-                .state
-                .finish(program, &job.blocks, pos, None)?
-                .ok_or_else(|| Diagnostic::compiler("unexpected pause in const evaluation"));
-        };
+        } = job.native.as_ref().expect("selected native evaluation");
         let ty = &program.steps[program.outputs[0]].ty;
         loop {
             if self.needs_compile(&job) {

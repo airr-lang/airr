@@ -1,0 +1,29 @@
+use crate::Init::Data::Nat::Basic::{add_lt_add_right, eq_zero_of_le_zero, succ_le_of_lt}
+use crate::Init::Data::Nat::Lemmas::window_index
+use crate::Init::Prelude::{lt_of_le_of_lt, lt_of_lt_of_le, zero_le}
+use crate::Init::Prelude::le_of_lt_succ
+
+pub proof fn is_le(implicit n: Nat, i: Fin(n + 1))
+    ensures i.val <= n
+by { exact(le_of_lt_succ(i.is_lt)) }
+
+pub proof fn pos(implicit n: Nat, i: Fin(n))
+    ensures 0 < n
+by { exact(lt_of_le_of_lt(zero_le(i.val), i.is_lt)) }
+
+pub proof fn val_eq_zero(i: Fin(1)) ensures i.val == 0
+by { exact(eq_zero_of_le_zero(le_of_lt_succ(n = 0, i.is_lt))) }
+
+pub proof fn val_add_one_le(implicit n: Nat, i: Fin(n))
+    ensures i.val + 1 <= n
+by { exact(succ_le_of_lt(i.is_lt)) }
+
+pub proof fn add_val_lt_of_le(implicit start: Nat, implicit len: Nat, implicit n: Nat, i: Fin(len))
+    requires fits: start + len <= n
+    ensures start + i.val < n
+by { exact(window_index(start, len, i.val, n, i.is_lt, fits)) }
+
+pub proof fn val_add_lt_of_le(implicit len: Nat, implicit extra: Nat, implicit n: Nat, i: Fin(len))
+    requires fits: len + extra <= n
+    ensures i.val + extra < n
+by { exact(lt_of_lt_of_le(add_lt_add_right(i.is_lt, extra), fits)) }

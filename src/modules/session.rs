@@ -1,28 +1,13 @@
 //! Share only the immutable parts of a dependency across REPL submissions.
-use super::{Arena, Diagnostic, HashMap, Path, PathBuf, Rc, RefCell, SourceFile, parser};
+use super::{Arena, Diagnostic, HashMap, Parsed, Path, PathBuf, Rc, RefCell, SourceFile, parser};
 use crate::cfg::Cfg;
 use std::cell::Cell;
-
-#[derive(Clone)]
-pub(crate) struct Parsed<'a> {
-    pub(super) file: Rc<SourceFile<'a>>,
-    pub(super) bindings_checked: Option<Rc<Cell<bool>>>,
-}
 
 impl Parsed<'_> {
     pub(crate) fn can_share(file: &SourceFile<'_>) -> bool {
         file.modules.is_empty()
             && !file.structs.iter().any(|v| v.derive_copy || v.derive_clone)
             && !file.enums.iter().any(|v| v.derive_copy || v.derive_clone)
-    }
-}
-
-impl<'a> From<SourceFile<'a>> for Parsed<'a> {
-    fn from(file: SourceFile<'a>) -> Self {
-        Self {
-            file: Rc::new(file),
-            bindings_checked: None,
-        }
     }
 }
 

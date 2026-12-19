@@ -228,7 +228,7 @@ impl<'a> Model<'a> {
                 || self.capture.is_some()
                 || cfg.vc_input.is_some()
                 || cfg.vc_output.is_some()
-                || cfg.vc != crate::cfg::VcMode::Auto
+                || cfg.vc != crate::cfg::VcMode::Z3WithoutNative
             {
                 return Err(Diagnostic::new("VerificationError", self.launch, why));
             }

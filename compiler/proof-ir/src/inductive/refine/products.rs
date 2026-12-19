@@ -14,6 +14,17 @@ impl Attempt<'_> {
         Ok(None)
     }
 
+    fn fin_projection_of(&mut self, term: Id, name: &str, limit: Id) -> Result<Option<Id>> {
+        if let Some((f, index)) = self.application(term)?
+            && let Some((op, n)) = self.application(f)?
+            && self.named_leaf(op, name)?
+            && self.identical(limit, n)?
+        {
+            return Ok(Some(index));
+        }
+        Ok(None)
+    }
+
     pub(super) fn data_app(&mut self, f: Id, x: Id, depth: usize) -> Result<Id> {
         let op = self.root(f)?;
         if let Part::Lambda(_, body) = self.parts[op] {
@@ -41,6 +52,19 @@ impl Attempt<'_> {
                 return self.instantiate(body, x, 0, depth + 1);
             }
             let operand = self.root(x)?;
+            if (self.named_leaf(g, "Fin.val")? || self.named_leaf(g, "Fin.is_lt")?)
+                && let Some((mk, proof)) = self.application(x)?
+                && let Some((mk, value)) = self.application(mk)?
+                && let Some((mk, n)) = self.application(mk)?
+                && self.named_leaf(mk, "Fin.mk")?
+                && self.identical(a, n)?
+            {
+                return Ok(if self.named_leaf(g, "Fin.val")? {
+                    value
+                } else {
+                    proof
+                });
+            }
             // Set.ofPred (fun p => Set.Mem R p) reduces to R. Only a
             // telescope local can move out unchanged across this lambda.
             if self.named_leaf(g, "Set.ofPred")?
@@ -75,6 +99,14 @@ impl Attempt<'_> {
                         return Ok(b);
                     }
                 }
+            }
+            if let Some((mk, n)) = self.application(g)?
+                && self.named_leaf(mk, "Fin.mk")?
+                && let Some(i) = self.fin_projection_of(a, "Fin.val", n)?
+                && let Some(j) = self.fin_projection_of(x, "Fin.is_lt", n)?
+                && self.identical(i, j)?
+            {
+                return Ok(i);
             }
             // Pair eta requires both fields of the very same pair.
             if let Some((h, _)) = self.application(g)?

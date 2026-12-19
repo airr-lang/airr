@@ -182,6 +182,7 @@ impl Pending {
 
     /// Keep the original table IDs. Hash only terms reachable from the
     /// planned roots, including complete inductive groups and primitives.
+    #[cfg(feature = "files")]
     pub(crate) fn selected_graph(
         &self,
         roots: impl IntoIterator<Item = NameId>,
@@ -196,11 +197,7 @@ impl Pending {
         })
     }
 
-    fn content_graph(
-        &self,
-        strings: bool,
-        selected: Option<&HashSet<NameId>>,
-    ) -> DeclarationGraph<'_> {
+    fn content_hashes(&self, selected: Option<impl Iterator<Item = ExprId>>) -> Hashes {
         let mut h = Hashes::default();
         let mut buf = Record::default();
         for n in &self.names {
@@ -213,11 +210,11 @@ impl Pending {
             buf.write_level(&Refs::Content(&h), u);
             h.levels.push(hash(2, &buf.0));
         }
-        if let Some(decls) = selected {
+        if let Some(roots) = selected {
             let mut ids = IndexSet::new();
             let mut stack = Vec::new();
-            for name in decls {
-                stack.extend(self.declarations[name].roots());
+            for root in roots {
+                stack.push(root);
                 while let Some(id) = stack.pop() {
                     if ids.insert(id) {
                         stack.extend(self.expr(id).children());
@@ -235,7 +232,19 @@ impl Pending {
             buf.write_expr(&Refs::Content(&h), e);
             h.exprs.push(hash(3, &buf.0));
         }
+        h
+    }
+
+    fn content_graph(
+        &self,
+        strings: bool,
+        selected: Option<&HashSet<NameId>>,
+    ) -> DeclarationGraph<'_> {
+        let h = self.content_hashes(
+            selected.map(|rows| rows.iter().flat_map(|name| self.declarations[name].roots())),
+        );
         let refs = Refs::Content(&h);
+        let mut buf = Record::default();
         let mut groups = HashMap::new();
         for g in &self.groups {
             buf.0.clear();
@@ -379,6 +388,7 @@ pub(crate) struct Reachability {
 impl Reachability {
     // Keep only nonempty words until declarations have been partitioned.
     // The start offset is absolute, even when two inputs share a word.
+    #[cfg(any(feature = "files", test))]
     pub(crate) fn users(
         self,
         roots: &[NameId],
@@ -499,11 +509,13 @@ impl Pending {
 }
 
 impl DeclarationGraph<'_> {
+    #[cfg(any(feature = "files", test))]
     pub(crate) fn reachability(&self, roots: &[NameId]) -> Reachability {
         self.env
             .reachable(roots, |n, next| next.extend(&self.nodes[&n].direct))
     }
 
+    #[cfg(any(feature = "files", test))]
     pub(crate) fn users(
         &self,
         roots: &[NameId],

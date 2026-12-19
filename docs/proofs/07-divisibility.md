@@ -46,10 +46,10 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/prod.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/prod.airr
 ```
 
-The report lists `"used":["propext"]`. The pinned proof of `Int::mul_assoc` uses that axiom. Try removing the last rule from `rw`. The two sides have the same factors with different groupings. Restore the rule to finish the proof.
+The report lists `"used":[]` for the whole proof, including `Int::mul_assoc`. Try removing the last rule from `rw`. The two sides have the same factors with different groupings. Restore the rule to finish the proof.
 
 ## Prove Theorem 3.3.7
 
@@ -75,7 +75,7 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/divides.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/divides.airr
 ```
 
 Try `n * m` in `apply(Exists::intro, m * n)`. It is also a valid witness, but the proof now stops at `(a * (m * n)) == (a * (n * m))`. Either restore `m * n` or add `Int::mul_comm(m, n)` at the end of the `rw` arguments.
@@ -104,10 +104,10 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/intsum.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/intsum.airr
 ```
 
-The report traces `propext` to `Int::mul_add`. Now try the same argument over **natural numbers**. The rule `Nat::mul_add` works under the strict policy.
+`Int::mul_add` uses no axioms. Try the same argument over **natural numbers** with `Nat::mul_add`.
 
 `work/divsum.airr`
 
@@ -158,10 +158,10 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/scale.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/scale.airr
 ```
 
-The witness is still m even when n is zero. The library proof of `Nat::mul_assoc` uses `propext`, so this last command explicitly selects the compatible policy.
+The witness is still m even when n is zero. `Nat::mul_assoc` also passes the strict check.
 
 ## Optional imports from Lean
 

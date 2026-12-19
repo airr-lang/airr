@@ -5,6 +5,73 @@ edition = "2024"
 ---
 use std::{env, io, path::Path, process::Command};
 
+fn wasm() -> io::Result<()> {
+    let status = Command::new("cargo")
+        .args([
+            "+nightly-2026-12-13",
+            "rustc",
+            "--locked",
+            "--profile=wasm",
+            "--lib",
+            "--crate-type=cdylib",
+            "--no-default-features",
+            "--features=wasm",
+            "--target=wasm32-unknown-unknown",
+            "--target-dir=target",
+            // Wasm has no stacker. Reserve 8 MiB for recursive checks and
+            // bound the entire instance (including that stack) to 256 MiB.
+            "--",
+            "-Clink-arg=-z",
+            "-Clink-arg=stack-size=8388608",
+            "-Clink-arg=--max-memory=268435456",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("Cargo returned {status}")));
+    }
+    let website = Path::new("playground/package.json").try_exists()?;
+    // Keep compiler inputs separate from Vite's output, which it replaces.
+    let package = if website {
+        "target/web-compiler"
+    } else {
+        "target/pages/pkg"
+    };
+    let status = Command::new("wasm-bindgen")
+        .args([
+            "--target",
+            "web",
+            "--remove-name-section",
+            "--out-dir",
+            package,
+            "target/wasm32-unknown-unknown/wasm/airr_native.wasm",
+        ])
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("wasm-bindgen returned {status}")));
+    }
+    if !website {
+        eprintln!("Built target/pages/pkg only; this checkout has no playground sources.");
+        return Ok(());
+    }
+    let npm = |args: &[&str]| -> io::Result<()> {
+        let status = Command::new("npm")
+            .current_dir("playground")
+            .args(args)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "npm {} returned {status}",
+                args.join(" ")
+            )));
+        }
+        Ok(())
+    };
+    if !Path::new("playground/node_modules/.bin/vite").try_exists()? {
+        npm(&["ci", "--no-audit", "--no-fund"])?;
+    }
+    npm(&["run", "build"])
+}
+
 fn main() -> io::Result<()> {
     let mut profile = None;
     let mut lsp = true;
@@ -13,15 +80,20 @@ fn main() -> io::Result<()> {
         match arg.as_str() {
             "--no-lsp" if lsp => lsp = false,
             "--no-query" if query => query = false,
-            "core" | "cuda" | "pjrt" | "full" | "mlir" if profile.is_none() => profile = Some(arg),
+            "core" | "cuda" | "pjrt" | "full" | "mlir" | "wasm" if profile.is_none() => {
+                profile = Some(arg)
+            }
             _ => {
                 return Err(io::Error::other(
-                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full] [--no-lsp] [--no-query]",
+                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full|wasm] [--no-lsp] [--no-query]",
                 ));
             }
         }
     }
     let profile = profile.as_deref().unwrap_or("core");
+    if profile == "wasm" {
+        return wasm();
+    }
     let mut features = profile.to_owned();
     if lsp {
         features.push_str(",lsp");

@@ -5,6 +5,8 @@ use super::*;
 use std::collections::HashMap;
 
 mod linear;
+mod sos;
+mod sparse;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Form {
@@ -37,6 +39,7 @@ struct Polynomial<'a, 'b> {
     distribute: Id,
     eval_add: Id,
     eval_mul: Id,
+    mul_comm: Option<Id>,
 }
 
 fn mismatch(message: &str) -> Mismatch {
@@ -85,8 +88,24 @@ impl Attempt<'_> {
 
 impl<'a, 'b> Polynomial<'a, 'b> {
     fn new(a: &'a mut Attempt<'b>, rules: &[&str]) -> Result<Self> {
-        let [add_right, add_pair, distribute, eval_add, eval_mul] = rules else {
-            bail!(mismatch("expected five polynomial lemmas"));
+        let [
+            add_right,
+            add_pair,
+            distribute,
+            eval_add,
+            eval_mul,
+            extra @ ..,
+        ] = rules
+        else {
+            bail!(mismatch(
+                "expected five polynomial lemmas and optional mul_comm"
+            ));
+        };
+        // Existing five-rule callers resolve the built-in only on a product swap.
+        let mul_comm = match extra {
+            [] => None,
+            [rule] => Some(a.named_term(rule)?),
+            _ => bail!(mismatch("expected at most one mul_comm lemma")),
         };
         let nat = a.push(Part::Leaf(a.nat))?;
         let mut equality = |name| {
@@ -105,6 +124,7 @@ impl<'a, 'b> Polynomial<'a, 'b> {
             distribute: a.named_term(distribute)?,
             eval_add: a.named_term(eval_add)?,
             eval_mul: a.named_term(eval_mul)?,
+            mul_comm,
             a,
             nodes: vec![],
             index: HashMap::new(),
@@ -255,11 +275,11 @@ impl<'a, 'b> Polynomial<'a, 'b> {
         if self.variable(left) > self.variable(right) {
             let (key, p) = self.binary(product, right, left)?;
             let op = if product { self.mul } else { self.add };
-            let comm = self.a.named_term(if product {
-                "Nat.mul_comm"
-            } else {
-                "Nat.add_comm"
-            })?;
+            let comm = match (product, self.mul_comm) {
+                (true, Some(rule)) => rule,
+                (true, None) => self.a.named_term("Nat.mul_comm")?,
+                (false, _) => self.a.named_term("Nat.add_comm")?,
+            };
             let xy = self.a.applications(op, &[l, r])?;
             let yx = self.a.applications(op, &[r, l])?;
             let swap = self.a.applications(comm, &[l, r])?;

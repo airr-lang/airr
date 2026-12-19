@@ -1,9 +1,6 @@
 #[cfg(feature = "analysis")]
 mod analysis;
-mod aot;
 mod bench;
-mod cfg;
-mod check;
 #[cfg(feature = "mlir")]
 mod cpu;
 mod dialect;
@@ -13,17 +10,12 @@ mod http_server;
 mod lean;
 #[cfg(feature = "lsp")]
 mod lsp;
-mod modules;
-mod parser;
 mod plugins;
 #[cfg(feature = "query")]
 mod query;
 mod repl;
-mod report;
-mod rust_crates;
 mod server;
 mod snapshots;
-mod storage;
 mod testing;
 mod workspace;
 
@@ -73,11 +65,13 @@ fn usage() -> String {
   -V, --version    Show the compiler version")
 }
 
-const RUN_USAGE: &str = "Usage: airr run [--offline] [--vc=auto|native|z3] [--sync-after-launch] [--trust-plugins] [--locked] FILE|- [-- ARGS...]
+const RUN_USAGE: &str = "Usage: airr run [--offline] [--vc=z3_without_native|native|z3_only] [--sync-after-launch] [--trust-plugins] [--locked] FILE|- [-- ARGS...]
+--vc=z3_without_native (default) tries native proofs first and trusts Z3 for unresolved goals.
+--vc=z3_only uses trusted Z3 answers for VC solving.
 --sync-after-launch waits for each submitted CUDA stream, reducing concurrency for debugging.
 Read the script from FILE or use - for stdin. Arguments after -- go to the script.";
 
-const CHECK_USAGE: &str = "Usage: airr check [--offline] [--locked] [--vc=auto|native|smt|z3] [--vc-report] [--vc-trace] [--proof-report] [--proof-depth N] [--proof-memory SIZE] [--proof-axioms=airr-strict|lean-compatible] [--reuse-vc PATH] [--emit-vc PATH|--replay-vc PATH] FILE|-
+const CHECK_USAGE: &str = "Usage: airr check [--offline] [--locked] [--vc=z3_without_native|native|smt|z3_only] [--vc-report] [--vc-trace] [--proof-report] [--proof-depth N] [--proof-memory SIZE] [--proof-axioms=airr-strict|lean-compatible] [--reuse-vc PATH] [--emit-vc PATH|--replay-vc PATH] FILE|-
 Check an AirR file or stdin without executing it.
 --diagnostics=jsonl writes versioned JSON diagnostics to stdout, with UTF-8 byte ranges.
 --reuse-vc rechecks matching units and proves misses. Optional --emit-vc saves the new archive.
@@ -93,6 +87,9 @@ For an unfinished proof fn, replace FUNC:OP with its name. --emit-lean writes
 the remaining goals and leaves the check pending. --use-lean checks a trusted
 local Lean file. --use-proof replays its exported terms without running Lean.
 --proof-worker NAME@DEVICE=PATH authorizes a trusted local search executable on Linux (cpu or cuda:0).
+--vc=native with --proof-worker vc_lp@cpu=PATH checks LP weights for linear branches locally.
+--vc=z3_without_native (default) tries native proofs first and trusts Z3 for unresolved goals.
+--vc=z3_only uses trusted Z3 answers for VC solving.
 --vc=smt requests integer coefficients from Z3 and checks them locally. Replay needs no solver.";
 
 enum CommandError {
@@ -216,10 +213,11 @@ fn script_source(
     aot::run_host(&project, &local, program.as_ref(), script_name, args)
 }
 
-fn dispatch() -> Result<ExitCode, CommandError> {
+fn dispatch(cancel: Option<cfg::ProofCancellation>) -> Result<ExitCode, CommandError> {
     use CommandError::Usage;
-    let (cfg, args) = cfg::Cfg::from_args(env::args_os().skip(1))
+    let (mut cfg, args) = cfg::Cfg::from_args(env::args_os().skip(1))
         .map_err(|reason| Usage(format!("{reason}\n{}", usage())))?;
+    cfg.proof_cancel = cancel;
     match args.as_slice() {
         [arg] if arg == "--help" || arg == "-h" => {
             println!("{}", usage());
@@ -314,10 +312,10 @@ fn dispatch() -> Result<ExitCode, CommandError> {
                     Some("--offline") => cfg.offline = true,
                     Some("--diagnostics=jsonl") if !run => cfg.jsonl = true,
                     Some("--sync-after-launch") if run => cfg.sync_after_launch = true,
-                    Some("--vc=auto") => cfg.vc = cfg::VcMode::Auto,
+                    Some("--vc=z3_without_native") => cfg.vc = cfg::VcMode::Z3WithoutNative,
                     Some("--vc=native") => cfg.vc = cfg::VcMode::Native,
                     Some("--vc=smt") if !run => cfg.vc = cfg::VcMode::Smt,
-                    Some("--vc=z3") => cfg.vc = cfg::VcMode::Z3,
+                    Some("--vc=z3_only") => cfg.vc = cfg::VcMode::Z3Only,
                     Some("--vc-report") if !run => cfg.vc_report = true,
                     Some("--locked") => plugins.locked = true, // Proof locks stay read-only.
                     Some("--trust-plugins") => plugins.trust = true,
@@ -392,7 +390,7 @@ fn dispatch() -> Result<ExitCode, CommandError> {
                 return Err(Usage("protected checks do not allow native plugins".into()));
             }
             if cfg.vc_input.is_some() || cfg.vc_output.is_some() {
-                if cfg.vc == cfg::VcMode::Z3 {
+                if cfg.vc == cfg::VcMode::Z3Only {
                     return Err(Usage("VC certificates require native verification".into()));
                 }
                 if cfg.vc_input.is_some() || cfg.vc != cfg::VcMode::Smt {
@@ -440,15 +438,31 @@ fn dispatch() -> Result<ExitCode, CommandError> {
 }
 
 pub fn run(registry: Option<airr_plugin::Registry>) -> ExitCode {
+    run_driver(registry, None)
+}
+
+/// Run the same command with cooperative cancellation for worker-backed
+/// proof strategies. Keep the flag set until the command returns.
+pub fn run_with_proof_cancellation(
+    registry: Option<airr_plugin::Registry>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> ExitCode {
+    run_driver(registry, Some(cfg::ProofCancellation(cancelled)))
+}
+
+fn run_driver(
+    registry: Option<airr_plugin::Registry>,
+    cancel: Option<cfg::ProofCancellation>,
+) -> ExitCode {
     if let Some(registry) = registry {
         plugins::install(registry);
     }
     // The default Windows main stack can run out while type-checking even a
     // short chain of generic method calls, especially in debug builds.
     #[cfg(windows)]
-    let result = stacker::maybe_grow(4 * 1024 * 1024, 8 * 1024 * 1024, dispatch);
+    let result = stacker::maybe_grow(4 * 1024 * 1024, 8 * 1024 * 1024, || dispatch(cancel));
     #[cfg(not(windows))]
-    let result = dispatch();
+    let result = dispatch(cancel);
     match result {
         Ok(code) => code,
         Err(CommandError::Usage(message)) => {

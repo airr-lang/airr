@@ -967,8 +967,6 @@ impl Bindings {
     }
 }
 
-
-
 #[cfg(any(feature = "tensor-ir", feature = "cutile", feature = "simt"))]
 pub(super) fn launch_device(
     source: super::Device,
@@ -1326,12 +1324,6 @@ impl Stream {
         Ok(())
     }
 }
-
-
-
-
-
-
 
 /// Explicit diagnostic only. Requires no compiler or TensorIR runtime.
 pub fn cuda_smoke(ordinal: i32) -> Result<String, Error> {

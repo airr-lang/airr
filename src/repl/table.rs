@@ -106,8 +106,6 @@ pub(super) fn query_candidate(stmts: &[Statement<'_>], is_frame: impl Fn(&str) -
     reads_frame
 }
 
-
-
 pub(super) fn receive(
     report: &mut Report,
     tables: &mut BTreeMap<String, Rc<Schema>>,

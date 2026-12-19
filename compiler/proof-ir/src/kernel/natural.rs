@@ -1,9 +1,9 @@
-//! Optional computation rules, after normal admission. The reference
-//! signatures and bodies come from Lean 4.37.0-rc2 with
-//! leanexport Init -- Nat.ble Nat.pow Nat.beq Nat.add Nat.sub Nat.mul Nat.div Nat.mod Nat.gcd Nat.shiftLeft
-//! They are templates only. Never import a constant or proof from them.
+//! Optional computation rules, after normal admission. The model describes
+//! Lean 4.37.0-rc2. Never import a constant or proof from it.
 use super::*;
 use std::sync::OnceLock;
+
+mod model;
 
 // Private helpers can contain numeric components. Preserve the name
 // structure even when the input also contains lookalike string names.
@@ -18,8 +18,7 @@ fn lookup(env: &Pending, target: &Pending, n: NameId) -> Option<NameId> {
 
 pub(crate) fn standard(target: &Pending, op: &str) -> bool {
     static MODEL: OnceLock<Pending> = OnceLock::new();
-    let env =
-        MODEL.get_or_init(|| Pending::read(include_bytes!("natural.ndjson").as_slice()).unwrap());
+    let env = MODEL.get_or_init(model::build);
     // Follow the bounded template, never grow a closure from untrusted input.
     let mut ids = HashMap::new();
     let mut todo = vec![env.find(op).unwrap().name];

@@ -1,0 +1,28 @@
+pub mod Data {
+    pub mod Set {
+        pub mod Defs
+    }
+    pub mod Nat {
+        pub mod ModEq
+    }
+}
+
+pub mod Algebra {
+    pub mod Group {
+        pub mod Int {
+            pub mod Defs
+        }
+    }
+    pub mod Order {
+        pub mod Ring {
+            pub mod Int
+        }
+    }
+}
+
+#[cfg(feature = "real")]
+pub mod Basic {
+    pub mod Real {
+        pub mod Basic
+    }
+}

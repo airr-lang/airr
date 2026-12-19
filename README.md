@@ -2,6 +2,8 @@
 
 **Humans specify. Agents implement. AirR verifies. Rust speed without rewrite.**
 
+Visit [airr-lang.github.io](https://airr-lang.github.io) to use AirR in your browser.
+
 > **AirR is under active development.** Its APIs may change frequently.
 
 AirR generates Rust from your checked program, so you can build a native executable without rewriting the code by hand.
@@ -52,6 +54,10 @@ The [examples directory](examples/README.md) contains ready-to-run scripts,
 mixed projects and optional backend examples.
 On Linux, [find a second way to make 1729](docs/topics/proof-search.md)
 with a CPU or CUDA worker and replay the proof on the CPU.
+Try [optimization proofs](proof-optimization/README.md) to find linear
+weights, prove a sum-of-squares bound or maximize a function on a disk.
+[Choose an open-source solver](proof-optimization/README.md#choose-an-open-source-solver)
+using timings for seven kinds of problems.
 The [agent guide](agent-doc.md) walks through an edit using `airr query`,
 machine-readable diagnostics and a focused test.
 
@@ -118,3 +124,5 @@ replaces `target/release/airr`. Plain `cargo build --locked` builds debug core w
 Lean is optional for every profile. Local proof checking uses the bundled
 proof kernel. See [optional tool setup](BUILD.md) to fetch pinned upstream
 sources or use an existing installation. See [NOTICE](NOTICE) for licensing.
+
+[The link to the PDF paper](https://oscholar.cn/paper/3309946) - AirR: A Proof-Directed Systems Programming Language for Heterogeneous Computing

@@ -1,0 +1,70 @@
+use std::bigint::from_i64
+use std::cmp::Ordering
+
+# A reduced fraction with positive denominator. Zero is always 0/1.
+pub struct Rat { num: BigInt, den: BigInt }
+
+# Start Euclid with |num| % den. A zero denominator raises DivisionByZeroError here.
+fn common_factor(num: BigInt, den: BigInt) raises DivisionByZeroError -> BigInt {
+    magnitude := if num < 0 { -num } else { num }
+    a := den
+    b := magnitude % a
+    while b != 0 {
+        rem := a % b
+        a = b
+        b = rem
+    }
+    a
+}
+
+impl Rat {
+    pub fn normalize(num: BigInt, den: BigInt) raises DivisionByZeroError -> Self {
+        negative := den < 0
+        d := if negative { -den } else { den }
+        n := if negative { -num } else { num }
+        g := common_factor(n.clone(), d.clone())
+        Self { num: n / g, den: d / g }
+    }
+
+    pub fn new(num: BigInt, den: BigInt) raises DivisionByZeroError -> Self {
+        Self::normalize(num, den)
+    }
+
+    pub fn ofInt(num: BigInt) -> Self {
+        Self { num: num, den: from_i64(1) }
+    }
+
+    pub fn ratio(n: i64, d: i64 = 1) raises DivisionByZeroError -> Self {
+        Self::normalize(from_i64(n), from_i64(d))
+    }
+
+    pub fn num(ref self) -> BigInt { self$num.clone() }
+    pub fn den(ref self) -> BigInt { self$den.clone() }
+
+    pub fn numerator(ref self) -> BigInt { self.num() }
+    pub fn denominator(ref self) -> BigInt { self.den() }
+
+    pub fn add(ref self, ref other: Self) raises DivisionByZeroError -> Self {
+        Self::normalize(self$num * other$den + self$den * other$num, self$den * other$den)
+    }
+
+    pub fn sub(ref self, ref other: Self) raises DivisionByZeroError -> Self {
+        Self::normalize(self$num * other$den - self$den * other$num, self$den * other$den)
+    }
+
+    pub fn mul(ref self, ref other: Self) raises DivisionByZeroError -> Self {
+        Self::normalize(self$num * other$num, self$den * other$den)
+    }
+
+    pub fn div(ref self, ref other: Self) raises DivisionByZeroError -> Self {
+        Self::normalize(self$num * other$den, self$den * other$num)
+    }
+
+    pub fn cmp(ref self, ref other: Self) -> Ordering {
+        left := self$num * other$den
+        right := other$num * self$den
+        if left < right { Ordering::Less } else {
+            if left == right { Ordering::Equal } else { Ordering::Greater }
+        }
+    }
+}

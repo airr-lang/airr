@@ -9,6 +9,25 @@ enum Substitution {
 }
 
 impl Attempt<'_> {
+    // A proof can itself be an argument of a dependent predicate. Keep its
+    // binder until application instead of treating it as a plain implication.
+    pub(super) fn uses_binder(&mut self, body: Id) -> Result<bool> {
+        let mut pending = vec![(body, 0)];
+        while let Some((id, under)) = pending.pop() {
+            self.tick()?;
+            let id = self.root(id)?;
+            match self.parts[id] {
+                Part::Bound(i) if i == under => return Ok(true),
+                Part::App(f, x) => pending.extend([(f, under), (x, under)]),
+                Part::Arrow(p, q) | Part::Lambda(p, q) | Part::Quantified(_, _, p, q) => {
+                    pending.extend([(p, under), (q, under + 1)]);
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     // A predicate is an anonymous function type ending in Prop. A proof
     // of an implication instead returns an inhabitant of a proposition.
     pub(super) fn predicate_type(&mut self, mut ty: Id) -> Result<bool> {
@@ -32,10 +51,17 @@ impl Attempt<'_> {
                 state::label(&self.b.names, marker) == ProofPath::FUNCTION
             }
             Part::Arrow(_, result) => self.predicate_type(result)?,
-            Part::Leaf(id) => self.same_leaf(id, self.nat) || self.b.is_int(id) || self.b.is_real(id),
+            Part::Leaf(id) => {
+                self.same_leaf(id, self.nat)
+                    || self.b.is_int(id)
+                    || self.b.is_real(id)
+                    || self.named_leaf(ty, "Bool")?
+            }
             Part::App(f, _) => {
                 let f = self.root(f)?;
-                matches!(self.parts[f], Part::Leaf(id) if self.b.is_set_const(id))
+                self.named_leaf(f, "Fin")?
+                    || self.named_leaf(f, "List")?
+                    || matches!(self.parts[f], Part::Leaf(id) if self.b.is_set_const(id))
                     || (if let Some((prod, _)) = self.application(f)? {
                         self.named_leaf(prod, "Prod")? || self.named_leaf(prod, "Subtype")?
                     } else {
@@ -43,7 +69,7 @@ impl Attempt<'_> {
                     })
             }
             Part::Local(i) => matches!(self.b.exprs[self.telescope[i].1.0], Expr::Sort(l)
-                if matches!(self.b.levels[l.0], Level::Succ(LevelId(0)))),
+                if matches!(self.b.levels[l.0], Level::Succ(_) | Level::Param(_))),
             _ => false,
         })
     }
@@ -140,7 +166,12 @@ impl Attempt<'_> {
             self.fill(first, ty, terms, 0, false, depth + 1, locals)?;
             self.root(ty)?
         };
-        let Part::Quantified(Quantifier::Exists, name, domain, body) = self.parts[existential]
+        let Part::Quantified(
+            kind @ (Quantifier::Exists | Quantifier::ExistsAt(_)),
+            name,
+            domain,
+            body,
+        ) = self.parts[existential]
         else {
             bail!(Mismatch(format!(
                 "expected an existential proposition, got {}",
@@ -152,7 +183,7 @@ impl Attempt<'_> {
         let (goal, result) = if intro {
             self.fill(first, domain, terms, 0, false, depth + 1, locals)?;
             let goal = self.instantiate(body, first, 0, 0)?;
-            let op = self.b.exists_const("Exists.intro")?;
+            let op = self.b.witness_const("Exists.intro", kind)?;
             let op = self.push(Part::Leaf(op))?;
             (
                 goal,
@@ -163,7 +194,7 @@ impl Attempt<'_> {
             // must prove that same proposition for every possible witness.
             let arrow = self.push(Part::Arrow(body, want))?;
             let goal = self.push(Part::Quantified(Quantifier::Forall, name, domain, arrow))?;
-            let op = self.b.exists_const("Exists.elim")?;
+            let op = self.b.witness_const("Exists.elim", kind)?;
             let op = self.push(Part::Leaf(op))?;
             (
                 goal,

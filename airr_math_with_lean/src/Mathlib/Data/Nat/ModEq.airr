@@ -1,0 +1,49 @@
+use airr_math::Nat::{add_right_comm, mod_zero}
+use airr_math::Nat::ModEq::{add as add_offsets, mul as mul_offsets}
+use crate::Init::Data::Nat::Div::Basic::{add_mul_mod_self_left, mod_add_div}
+
+# Mathlib defines Nat.ModEq n a b as a % n == b % n.
+pub proof fn modEq_zero_iff(implicit a: Nat, implicit b: Nat)
+    ensures a % 0 == b % 0 <-> a == b
+by {
+    rw(mod_zero(a), mod_zero(b))
+    apply(Iff::intro)
+    intro(eq)
+    exact(eq)
+    intro(same)
+    exact(same)
+}
+
+# Adding the other quotient's full blocks makes the totals equal.
+proof fn offsets(implicit n: Nat, implicit a: Nat, implicit b: Nat)
+    requires h: a % n == b % n
+    ensures a + n * (b / n) == b + n * (a / n)
+by {
+    rw(mod_add_div(a, n).symm(), add_right_comm(a % n, n * (a / n), n * (b / n)),
+        mod_add_div(a, n), h, mod_add_div(b, n))
+}
+
+proof fn of_offsets(implicit n: Nat, implicit a: Nat, implicit b: Nat, implicit p: Nat, implicit q: Nat)
+    requires same: a + n * p == b + n * q
+    ensures a % n == b % n
+by {
+    rw(add_mul_mod_self_left(a, n, p).symm(), add_mul_mod_self_left(b, n, q).symm(), same)
+}
+
+pub proof fn add(implicit n: Nat, implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h₁: a % n == b % n
+    requires h₂: c % n == d % n
+    ensures (a + c) % n == (b + d) % n
+by {
+    exact(of_offsets(add_offsets(n, a, b, c, d, b / n, a / n, d / n, c / n,
+        offsets(h₁), offsets(h₂))))
+}
+
+pub proof fn mul(implicit n: Nat, implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h₁: a % n == b % n
+    requires h₂: c % n == d % n
+    ensures (a * c) % n == (b * d) % n
+by {
+    exact(of_offsets(mul_offsets(n, a, b, c, d, b / n, a / n, d / n, c / n,
+        offsets(h₁), offsets(h₂))))
+}

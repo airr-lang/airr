@@ -1,0 +1,105 @@
+use airr_math::Nat::succ_ne_zero
+use airr_math::Subtype::property
+
+# Select the witness together with its proof, then project the proof.
+const fn witness(mut ctx: ProofContext, carrier: Expr, p: Expr, h: Expr) -> Result<Null, ProofError> {
+    choose := ctx.mk_const("Classical::indefiniteDescription", c(carrier))?
+    value := ctx.mk_app(ctx.mk_app(ctx.mk_app(choose, carrier)?, p)?, h)?
+    proj := ctx.mk_const("property", c(carrier))?
+    ctx.close_main_goal(ctx.mk_app(ctx.mk_app(ctx.mk_app(proj, carrier)?, p)?, value)?)
+}
+
+pub proof fn choose_spec<α: Sort(_)>(implicit p: fn(α) -> Prop)
+    requires h: exists |x: α| p(x)
+    ensures p(Classical::choose(h))
+by { witness(α, p, h) }
+
+# Generalize both sets and their existence proofs together, since changing
+# a set also changes the type of the argument to Classical.choose.
+const fn choice_eq(mut meta: ProofMeta, g: MVarId, example: Expr, intro: Expr,
+    a: Expr, b: Expr, ca: Expr, cb: Expr)
+    -> Result<Vec<MVarId>, ProofError> {
+    let (of_nat, _) = meta.as_app(example)?
+    target := meta.get_target(g)?
+    let (lhs, rhs) = target.as_eq()?
+    let (f, u) = meta.as_app(lhs)?
+    let (k, v) = meta.as_app(rhs)?
+    let (_, p) = meta.as_app(f)?
+    let (_, q) = meta.as_app(k)?
+    left := meta.mk_app(of_nat, p)?
+    right := meta.mk_app(of_nat, q)?
+    let (eq_left, _) = meta.as_app(meta.infer_type(meta.mk_eq_refl(left)?)?)?
+    same := meta.new_goal(meta.mk_app(eq_left, right)?)?
+
+    # For A = B and any proofs that A and B are inhabited, the selected
+    # elements coincide. Prove this by substitution, then specialize to p, q.
+    let (eq_set, _) = meta.as_app(eq_left)?
+    equal := meta.mk_app(meta.mk_app(eq_set, a)?, b)?
+    let (eq_lhs, _) = meta.as_app(target)?
+    let (eq_nat, _) = meta.as_app(eq_lhs)?
+    values := meta.mk_app(meta.mk_app(eq_nat, ca)?, cb)?
+    let (_, ea) = meta.as_app(ca)?
+    let (_, eb) = meta.as_app(cb)?
+    all := meta.mk_forall(ea, meta.mk_forall(eb, values)?)?
+    rule := meta.mk_app(meta.mk_app(intro, equal)?, all)?
+    implication := meta.forall_domain(meta.infer_type(rule)?)?
+    congr := meta.new_goal(meta.mk_forall(a, meta.mk_forall(b, implication)?)?)?
+    sets := meta.mk_app(meta.mk_app(meta.mk_mvar(congr)?, left)?, right)?
+    choose := meta.mk_app(sets, meta.mk_mvar(same)?)?
+    meta.finish(meta.mk_app(meta.mk_app(choose, u)?, v)?)
+}
+
+const fn compare_choices(mut ctx: ProofContext, example: Expr, intro: Expr,
+    a: Expr, b: Expr, ca: Expr, cb: Expr) -> Result<Null, ProofError> {
+    ctx.lift_meta_tactic(choice_eq, example, intro, a, b, ca, cb)
+}
+
+# Diaconescu's argument: unless one of the two choices already proves p,
+# they are 1 and 0. If p holds the two sets coincide, a contradiction.
+pub proof fn em(p: Prop) ensures p || !p
+by {
+    u: exists |x: Nat| x == 1 || p := Exists::intro(1, Or::inl(Eq::refl(1)))
+    v: exists |x: Nat| x == 0 || p := Exists::intro(0, Or::inl(Eq::refl(0)))
+    apply(Or::elim, Classical::choose_spec(u))
+    intro(hu)
+    apply(Or::elim, Classical::choose_spec(v))
+    intro(hv)
+    apply(Or::inr)
+    intro(hp)
+    apply(succ_ne_zero, 0)
+    rw(hu.symm(), hv.symm())
+    # Obtain independent local binders for two inhabited sets.
+    inhabited: exists |s: Set<Nat>, z: Nat| member(z, s) :=
+        Exists::intro(singleton(0), Exists::intro(0, Eq::refl(0)))
+    apply(Exists::elim, inhabited)
+    intro(a, ea)
+    apply(Exists::elim, inhabited)
+    intro(b, eb)
+    compare_choices(singleton(0), Iff::intro, a, b, Classical::choose(ea), Classical::choose(eb))
+    apply(Set::ext)
+    intro(x)
+    apply(Iff::intro)
+    intro(lhs)
+    exact(Or::inr(hp))
+    intro(rhs)
+    exact(Or::inr(hp))
+    intro(sa, sb, same)
+    rw(same)
+    intro(ux, vx)
+    exact(Eq::refl(Classical::choose(ux)))
+    intro(hp2)
+    exact(Or::inl(hp2))
+    intro(hp1)
+    exact(Or::inl(hp1))
+}
+
+pub proof fn byContradiction(implicit p: Prop)
+    requires h: !p -> False
+    ensures p
+by {
+    apply(Or::elim, em(p))
+    intro(hp)
+    exact(hp)
+    intro(hn)
+    exact(False::elim(h(hn)))
+}

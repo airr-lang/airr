@@ -48,6 +48,28 @@ impl Expr {
         .flatten()
     }
 
+    pub(super) fn remap_children(&mut self, mut remap: impl FnMut(&mut ExprId)) {
+        match self {
+            Expr::App(f, x) => {
+                remap(f);
+                remap(x);
+            }
+            Expr::Lam(b) | Expr::Forall(b) => {
+                remap(&mut b.domain);
+                remap(&mut b.body);
+            }
+            Expr::Let {
+                ty, value, body, ..
+            } => {
+                remap(ty);
+                remap(value);
+                remap(body);
+            }
+            Expr::Proj { value, .. } => remap(value),
+            Expr::BVar(_) | Expr::Sort(_) | Expr::Const(..) | Expr::Nat(_) | Expr::Str(_) => {}
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::BVar(_) => "bvar",

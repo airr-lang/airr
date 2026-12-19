@@ -105,10 +105,6 @@ pub struct LemmaMatch {
 }
 
 impl Pending {
-    pub fn order_library() -> anyhow::Result<Self> {
-        Pending::read(&include_bytes!("inductive/order.ndjson")[..])
-    }
-
     fn pattern(&self, x: ExprId, count: usize) -> Option<Pattern> {
         Pattern::read(x, |id, under| {
             if let Expr::BVar(i) = self.expr(id) {

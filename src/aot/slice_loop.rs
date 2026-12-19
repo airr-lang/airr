@@ -1,6 +1,6 @@
 use crate::{
     check::{Checked, Instruction, Terminator},
-    dialect::Rewrites,
+    rewrites::Rewrites,
     value::{Operator, Ty, Value},
 };
 use std::collections::HashMap;

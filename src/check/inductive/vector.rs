@@ -1,9 +1,12 @@
 //! Translate only a direct projection from the successor constructor.
 //! Neither the function name nor a particular element type selects this rule.
+use crate::parser::Enum;
+#[cfg(feature = "compiler")]
 use super::{Diagnostic, Project, error};
+#[cfg(feature = "compiler")]
 use crate::{
     modules::Item,
-    parser::{ConstLiteral, Enum, Expr, Function, Statement, TypeName},
+    parser::{ConstLiteral, Expr, Function, Statement, TypeName},
 };
 use airr_proof_ir::ListConstructor::{self, Cons, Nil};
 
@@ -14,10 +17,12 @@ pub(super) fn constructors<'a>(decl: &Enum<'a>, cons: usize) -> [ListConstructor
     })
 }
 
+#[cfg(feature = "compiler")]
 fn single(body: &[Statement<'_>]) -> bool {
     matches!(body,[s] if s.binding.is_none() && s.pattern.is_none() && s.destination.is_empty() && s.annotation.is_none() && !s.reference)
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn head(
     project: &Project<'_>,
     owner: usize,

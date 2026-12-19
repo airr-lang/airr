@@ -1,0 +1,17 @@
+use crate::Mathlib::Algebra::Group::Monoid::Monoid
+
+pub trait DivInvMonoid: Monoid {
+    fn inv(x: Self) -> Self
+    fn div(x: Self, y: Self) -> Self
+    fn zpow(n: Int, x: Self) -> Self
+
+    proof fn div_eq_mul_inv(x: Self, y: Self)
+        ensures Self::div(x, y) == x * Self::inv(y)
+    # Lean adds a trailing prime to the three zpow field names.
+    proof fn zpow_zero(x: Self)
+        ensures Self::zpow(Int::ofNat(0), x) == 1
+    proof fn zpow_succ(n: Nat, x: Self)
+        ensures Self::zpow(Int::ofNat(Nat::succ(n)), x) == Self::zpow(Int::ofNat(n), x) * x
+    proof fn zpow_neg(n: Nat, x: Self)
+        ensures Self::zpow(Int::negSucc(n), x) == Self::inv(Self::zpow(Int::ofNat(Nat::succ(n)), x))
+}

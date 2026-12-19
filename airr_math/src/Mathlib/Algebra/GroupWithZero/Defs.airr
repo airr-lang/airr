@@ -1,0 +1,13 @@
+use crate::Init::Prelude::{Mul, Zero}
+use crate::Mathlib::Algebra::Group::Monoid::{Monoid, MulOneClass}
+
+pub trait MulZeroClass: Mul + Zero {
+    proof fn zero_mul(x: Self)
+        ensures 0 * x == 0
+    proof fn mul_zero(x: Self)
+        ensures x * 0 == 0
+}
+
+pub trait MulZeroOneClass: MulOneClass + MulZeroClass {}
+
+pub trait MonoidWithZero: Monoid + MulZeroOneClass {}

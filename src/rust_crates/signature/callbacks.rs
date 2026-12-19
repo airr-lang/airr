@@ -1,5 +1,7 @@
 //! Import synchronous callables whose arguments and result cross by value.
-use super::{Json, RustType, Signature, Ty, text};
+#[cfg(feature = "compiler")]
+use super::{Json, RustType, Signature, text};
+use super::Ty;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Permission {
@@ -16,6 +18,7 @@ pub(crate) struct Callback {
     pub output: Ty,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn signature(doc: &Json, function: &Json) -> Option<Signature> {
     let generics = &function["generics"];
     let [param] = generics["params"].as_array()?.as_slice() else {

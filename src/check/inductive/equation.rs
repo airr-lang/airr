@@ -264,6 +264,20 @@ pub(in crate::check) fn open_equation(
         .map_err(|e| error(decl.pos, format!("{e:#}")))
 }
 
+#[cfg(not(feature = "compiler"))]
+pub(in crate::check) fn prove_application(
+    _: &Project<'_>,
+    _: usize,
+    decl: &ProofDecl<'_>,
+) -> Result<Solution, Diagnostic> {
+    Err(Diagnostic::new(
+        "ProofError",
+        decl.evidence,
+        "external proof libraries require the native compiler",
+    ))
+}
+
+#[cfg(feature = "compiler")]
 pub(in crate::check) fn prove_application(
     project: &Project<'_>,
     owner: usize,

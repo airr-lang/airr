@@ -1,0 +1,37 @@
+use airr_math::Init::Prelude::lt_irrefl
+use airr_math::Init::Data::Nat::Basic::le_total
+use airr_math::Mathlib::Tactic::Linarith::Frontend::le_of_balance
+use airr_math::tactic::ring
+
+# If the two parts of a signed entry differ, they differ by at least 1.
+# A test vector with magnitude w+1 in the zero diagonal's coordinate
+# then makes the quadratic form negative, for either sign of the entry.
+proof fn trace4_force(a: Nat, b: Nat, w: Nat)
+    requires order: a <= b
+    requires bound: 2*(w+1)*b <= w+2*(w+1)*a
+    ensures a == b
+by {
+    apply(Or::elim, Nat::lt_or_eq_of_le(order))
+    intro(less)
+    apply(False::elim)
+    apply(lt_irrefl, w)
+    apply(Nat::lt_of_succ_le)
+    apply(le_of_balance, Nat::succ(w), w, 2*(w+1)*Nat::succ(a), w+2*(w+1)*a, w+1)
+    exact(Nat::le_trans(Nat::mul_le_mul(Nat::le_refl(2*(w+1)),
+          Nat::succ_le_of_lt(less)), bound))
+    ring()
+    intro(same)
+    exact(same)
+}
+
+pub proof fn trace4_zero_pair(a: Nat, b: Nat, w: Nat)
+    requires left: 2*(w+1)*a <= w+2*(w+1)*b
+    requires right: 2*(w+1)*b <= w+2*(w+1)*a
+    ensures a == b
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(fwd)
+    exact(trace4_force(a, b, w, fwd, right))
+    intro(rev)
+    exact(Eq::symm(trace4_force(b, a, w, rev, left)))
+}

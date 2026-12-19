@@ -76,11 +76,40 @@ impl<'a> Tokens<'_, 'a> {
         }
         self.expect(">")?;
         self.expect("(")?;
+        // A telescope with implicit values uses the regular claim refiner.
+        // Dependent families and instance arguments keep their own elaborator.
+        if self.text == "implicit" && params.values().all(|p| matches!(p, Parameter::Sort)) {
+            return parse_parameters(
+                self,
+                name,
+                name_token,
+                false,
+                params.into_keys().collect(),
+                ParameterSort::Sort,
+                vec![],
+            );
+        }
+        let mut implicit = 0;
         let mut classes = vec![];
         while !self.take(")") {
             let first = self.name()?;
             let instance = first == "instance" && self.text != ":";
-            let param = if instance { self.name()? } else { first };
+            let param = if first == "implicit" && self.text != ":" {
+                ensure!(
+                    implicit
+                        == params
+                            .values()
+                            .filter(|p| !matches!(p, Parameter::Sort | Parameter::Family(_)))
+                            .count(),
+                    "implicit parameters must come first"
+                );
+                implicit += 1;
+                self.name()?
+            } else if instance {
+                self.name()?
+            } else {
+                first
+            };
             ensure!(self.bound.insert(param), "duplicate parameter {param}");
             self.expect(":")?;
             let domain = if instance {
@@ -134,22 +163,44 @@ impl<'a> Tokens<'_, 'a> {
                 break;
             }
         }
-        let premise = if self.take("requires") {
+        let mut premises = Vec::new();
+        while self.take("requires") {
             let h = self.name()?;
             ensure!(!self.bound.contains(h), "duplicate parameter {h}");
             self.expect(":")?;
-            let left = self.expression()?;
-            self.expect("==")?;
-            let right = self.expression()?;
+            premises.push((h, self.proposition(None)?));
             self.bound.insert(h);
+        }
+        self.expect("ensures")?;
+        let conclusion = self.proposition(None)?;
+
+        // The dependent elaborator reconstructs a single equation over
+        // imported definitions. Check both sides before choosing that path.
+        let statements = || premises.iter().map(|(_, p)| p).chain([&conclusion]);
+        let local =
+            |arg: &ProofPath| matches!(params.get(arg.text.as_str()), Some(Parameter::Value(_)));
+        if implicit > 0
+            || premises.len() > 1
+            || statements().any(|p| p[0].text != "==")
+            || (params
+                .values()
+                .all(|p| matches!(p, Parameter::Sort | Parameter::Value(_)))
+                && statements().all(|p| p[1..].iter().all(local)))
+        {
+            return self.sort_claim(name, name_token, params, premises, conclusion, implicit);
+        }
+        let sides = |mut eq: Vec<ProofPath>| -> Result<_> {
+            eq.remove(0);
+            let rhs = eq.split_off(ProofPath::term_len(&eq)?);
+            Ok((eq, rhs))
+        };
+        let premise = if let Some((h, eq)) = premises.pop() {
+            let (left, right) = sides(eq)?;
             Some((h, left, right))
         } else {
             None
         };
-        self.expect("ensures")?;
-        let lhs = self.expression()?;
-        self.expect("==")?;
-        let rhs = self.expression()?;
+        let (lhs, rhs) = sides(conclusion)?;
         let (evidence_token, witness) = self.evidence()?;
         let evidence = match witness {
             Witness::Strategy(path) => EquationEvidence::Strategy(path),
@@ -182,6 +233,103 @@ impl<'a> Tokens<'_, 'a> {
             name_token,
             evidence_token,
             consumed: self.next,
+        })
+    }
+
+    fn sort_claim(
+        &mut self,
+        name: &'a str,
+        name_token: usize,
+        params: IndexMap<&'a str, Parameter<'a>>,
+        premises: Vec<(&'a str, Vec<ProofPath>)>,
+        conclusion: Vec<ProofPath>,
+        mut implicit: usize,
+    ) -> Result<ParsedProof<ProofSource<'a>>> {
+        let mut generics = Vec::new();
+        let mut binders = Vec::new();
+        let var = |slot: usize| ProofPath {
+            text: params.get_index(slot).unwrap().0.to_string(),
+            token: name_token,
+            arity: 0,
+        };
+        for (&key, &param) in &params {
+            match param {
+                Parameter::Sort => {
+                    ensure!(
+                        binders.is_empty(),
+                        "declare independent sorts before families"
+                    );
+                    generics.push(key);
+                }
+                Parameter::Family(input) => {
+                    implicit += 1;
+                    binders.push((
+                        key,
+                        vec![
+                            ProofPath {
+                                text: ProofPath::FAMILY.into(),
+                                token: name_token,
+                                arity: 1,
+                            },
+                            var(input),
+                        ],
+                    ));
+                }
+                Parameter::Function {
+                    binder: Some(x),
+                    input,
+                    output,
+                } => {
+                    let arg = ProofPath {
+                        text: x.to_owned(),
+                        token: name_token,
+                        arity: 0,
+                    };
+                    let mut ty = vec![
+                        ProofPath {
+                            text: ProofPath::FORALL.into(),
+                            token: name_token,
+                            arity: 3,
+                        },
+                        arg.clone(),
+                        var(input),
+                        var(output),
+                    ];
+                    if matches!(params[output], Parameter::Family(_)) {
+                        ty[3].arity = 1;
+                        ty.push(arg);
+                    }
+                    binders.push((key, ty));
+                }
+                Parameter::Value(t) => binders.push((key, vec![var(t)])),
+                Parameter::Function {
+                    binder: None,
+                    input,
+                    output,
+                } => binders.push((
+                    key,
+                    vec![ProofPath::arrow(name_token), var(input), var(output)],
+                )),
+                _ => anyhow::bail!("expected ordinary parameters in a claim"),
+            }
+        }
+        binders.extend(premises);
+        let (evidence, evidence_token, consumed) = self.claim_evidence()?;
+        Ok(ParsedProof {
+            proof: ProofSource::Claim(Claim {
+                name,
+                generics,
+                param_sort: ParameterSort::Sort,
+                implicit: (0..implicit).collect(),
+                binders,
+                conclusion,
+                evidence,
+                operators: Default::default(),
+                script_ends: std::mem::take(&mut self.script_ends),
+            }),
+            name_token,
+            evidence_token,
+            consumed,
         })
     }
 }

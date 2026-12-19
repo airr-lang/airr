@@ -1,14 +1,13 @@
 use crate::{
     check::{Checked, Instruction, Step},
-    diagnostic::Diagnostic,
-    dialect::Rewrites,
+    rewrites::Rewrites,
     value::{BigOp, Operator, RegexOp, Ty},
 };
 
 pub(super) fn regex(step: &Step, op: RegexOp, args: &[usize]) -> Option<String> {
     Some(match (op, args) {
         (RegexOp::Compile, [text]) => {
-            let loc = Diagnostic::new("RegexError", step.pos, "").at(&step.source);
+            let loc = step.runtime_error("RegexError", "");
             format!(
                 "airr_std::pattern::Pattern::new(&_value{text}).map_err(|e| format!(\"{{}}{{e}}\", {loc:?}))?"
             )
@@ -61,7 +60,7 @@ pub(super) fn bigint(
     let operand = |id: usize| take(id).unwrap_or_else(|| format!("&_value{id}"));
     Some(match (op, args) {
         (BigOp::Parse, [text]) => {
-            let loc = Diagnostic::new("ParseError", step.pos, "").at(&step.source);
+            let loc = step.runtime_error("ParseError", "");
             format!(
                 "_value{text}.parse::<airr_std::BigInt>().map_err(|e| format!(\"{{}}{{e}}\", {loc:?}))?"
             )
@@ -89,9 +88,7 @@ pub(super) fn bigint(
             };
             let expr = format!("{} {symbol} {}", operand(*a), operand(*b));
             if matches!(op, BigOp::Div | BigOp::Rem) {
-                let error =
-                    Diagnostic::new("DivisionByZeroError", step.pos, "integer division by zero")
-                        .at(&step.source);
+                let error = step.runtime_error("DivisionByZeroError", "integer division by zero");
                 format!(
                     "{{ if _value{b}.sign() == airr_std::Sign::NoSign {{ return Err({error:?}.into()); }} {expr} }}"
                 )

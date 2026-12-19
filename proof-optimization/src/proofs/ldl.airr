@@ -1,0 +1,27 @@
+# A nonnegative weighted sum of quadratic-form tests implies a bound
+# when their difference equals a positive multiple of its gap.
+use airr_math::Init::Data::Nat::Basic::{add_le_add, le_of_add_le_add_right}
+use airr_math::Mathlib::Tactic::Linarith::Frontend::{cancel_pos, scale_le}
+use airr_math::Mathlib::Tactic::Sos::square_gap
+use airr_math::tactic::{linarith, ring}
+
+pub proof fn weighted(implicit l: Nat, implicit r: Nat, w: Nat)
+    requires h: l <= r
+    ensures w*l <= w*r
+by { exact(scale_le(l, r, w, h)) }
+
+pub proof fn combine(implicit l: Nat, implicit r: Nat, a: Nat, b: Nat, s: Nat)
+    requires h: l <= r
+    requires positive: exists |z: Nat| z+1 == s
+    requires same: s*a + r == s*b + l
+    ensures a <= b
+by {
+    apply(cancel_pos, a, b, s)
+    apply(Exists::elim, positive)
+    intro(z, value)
+    rw(value.symm())
+    linarith()
+    apply(le_of_add_le_add_right(b = l))
+    rw(same.symm())
+    exact(add_le_add(Nat::le_refl(s*a), h))
+}

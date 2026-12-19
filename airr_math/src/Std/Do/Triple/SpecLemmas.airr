@@ -1,0 +1,21 @@
+pub mod List {
+    pub mod Cursor {
+        use crate::Init::Data::Nat::Basic::{add_comm, le_add_right}
+        # Taking lengths in prefix ++ suffix = l gives n = start + rest.
+        pub proof fn length_prefix_le_length(start: Nat, rest: Nat, n: Nat)
+            requires split: n == start + rest
+            ensures start <= n
+        by {
+            rw(split)
+            exact(le_add_right(start, rest))
+        }
+
+        pub proof fn length_suffix_le_length(start: Nat, rest: Nat, n: Nat)
+            requires split: n == start + rest
+            ensures rest <= n
+        by {
+            rw(split, add_comm(start, rest))
+            exact(le_add_right(rest, start))
+        }
+    }
+}

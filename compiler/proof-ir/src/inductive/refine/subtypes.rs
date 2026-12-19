@@ -2,7 +2,7 @@
 use super::*;
 
 impl Attempt<'_> {
-    fn subtype_parts(&mut self, ty: Id) -> Result<(Id, Id)> {
+    pub(super) fn subtype_parts(&mut self, ty: Id) -> Result<(Id, Id)> {
         if let Some((f, predicate)) = self.application(ty)?
             && let Some((op, carrier)) = self.application(f)?
             && self.named_leaf(op, "Subtype")?
@@ -16,9 +16,110 @@ impl Attempt<'_> {
     }
 
     fn subtype_op(&mut self, path: &str, a: Id, predicate: Id) -> Result<Id> {
-        let f = self.b.exists_const(path)?;
+        let level = self.carrier_level(a)?;
+        let name = self.global(path)?;
+        let f = self.b.node(Expr::Const(name, Box::new([level])));
         let f = self.push(Part::Leaf(f))?;
         self.applications(f, &[a, predicate])
+    }
+
+    // Subtype<S> stores the predicate Set.Mem S. The argument p = S
+    // uses the same representation as the type in the statement.
+    pub(super) fn fill_subtype_predicate(
+        &mut self,
+        slot: Id,
+        carrier: Id,
+        mut terms: &[ProofPath],
+        depth: usize,
+        locals: &[Id],
+    ) -> Result<()> {
+        let prop = self.leaf(Expr::Sort(LevelId(0)))?;
+        let expected = self.push(Part::Arrow(carrier, prop))?;
+        ensure!(
+            ProofPath::term_len(terms)? == terms.len(),
+            "invalid argument p"
+        );
+        if terms
+            .first()
+            .is_some_and(|p| p.closure_parameter().is_some())
+        {
+            return self.fill(slot, expected, &mut terms, 0, false, depth, locals);
+        }
+        let value = self.push(Part::Hole(None))?;
+        let ty = self.push(Part::Hole(None))?;
+        self.fill(value, ty, &mut terms, 0, false, depth, locals)?;
+        if let Some((set, a)) = self.application(ty)?
+            && self.named_leaf(set, "Set")?
+        {
+            self.unify(carrier, a)?;
+            let predicate = if let Some(body) = self.set_predicate(value)? {
+                self.push(Part::Lambda(carrier, body))?
+            } else {
+                let mem = self.b.set_const("Set.Mem")?;
+                let mem = self.push(Part::Leaf(mem))?;
+                self.applications(mem, &[carrier, value])?
+            };
+            return self.assign(slot, predicate);
+        }
+        self.unify(expected, ty)?;
+        self.assign(slot, value)
+    }
+
+    // When the constructor occurs under a projection, its result type can
+    // still be unknown. Recover the predicate from the membership proof.
+    pub(super) fn infer_subtype(
+        &mut self,
+        site: ApplicationSite<'_>,
+        terms: &mut &[ProofPath],
+        carrier: Id,
+        named: Option<&[ProofPath]>,
+    ) -> Result<()> {
+        let ApplicationSite {
+            slot,
+            want,
+            depth,
+            locals,
+            arity,
+            ..
+        } = site;
+        ensure!(
+            arity == 2,
+            "cannot infer implicit parameter p of Subtype::mk"
+        );
+        let x = self.push(Part::Hole(None))?;
+        let h = self.push(Part::Hole(None))?;
+        self.fill(x, carrier, terms, 0, false, depth + 1, locals)?;
+        let predicate = if let Some(value) = named {
+            let p = self.push(Part::Hole(None))?;
+            self.fill_subtype_predicate(p, carrier, value, depth + 1, locals)?;
+            let ty = self.data_app(p, x, depth)?;
+            self.fill(h, ty, terms, 0, false, depth + 1, locals)?;
+            p
+        } else {
+            let ty = self.push(Part::Hole(None))?;
+            self.fill(h, ty, terms, 0, false, depth + 1, locals)?;
+            self.membership_predicate(ty, carrier, x, depth)?
+        };
+        let subtype = self.subtype_op("Subtype", carrier, predicate)?;
+        self.unify(want, subtype)?;
+        let mk = self.subtype_op("Subtype.mk", carrier, predicate)?;
+        let value = self.applications(mk, &[x, h])?;
+        self.assign(slot, value)
+    }
+
+    fn membership_predicate(&mut self, ty: Id, carrier: Id, x: Id, depth: usize) -> Result<Id> {
+        let (predicate, elem) = if let Some((lt, i, n)) = state::nat_lt(ty, |id| self.view(id)) {
+            // In i < n the element is the first argument.
+            let k = self.push(Part::Bound(0))?;
+            let n = self.under_binder(n, depth + 1)?;
+            let body = self.applications(lt, &[k, n])?;
+            (self.push(Part::Lambda(carrier, body))?, i)
+        } else {
+            self.application(ty)?
+                .context("expected membership evidence")?
+        };
+        self.unify(x, elem)?;
+        Ok(predicate)
     }
 
     pub(super) fn fill_subtype(
@@ -38,6 +139,17 @@ impl Attempt<'_> {
                 let x = self.push(Part::Hole(None))?;
                 let ty = self.push(Part::Hole(None))?;
                 self.fill(x, ty, terms, 0, false, depth + 1, locals)?;
+                if text == ".val"
+                    && let Some((op, n)) = self.application(ty)?
+                    && self.named_leaf(op, "Fin")?
+                {
+                    let nat = self.push(Part::Leaf(self.nat))?;
+                    self.unify(want, nat)?;
+                    let val = self.leaf(Expr::Const(self.global("Fin.val")?, Box::new([])))?;
+                    let val = self.push(Part::App(val, n))?;
+                    let value = self.data_app(val, x, depth)?;
+                    return self.assign(slot, value);
+                }
                 let (a, predicate) = self.subtype_parts(ty)?;
                 let val = self.subtype_op("Subtype.val", a, predicate)?;
                 let value = self.data_app(val, x, depth)?;
@@ -50,47 +162,6 @@ impl Attempt<'_> {
                     let property = self.subtype_op("Subtype.property", a, predicate)?;
                     self.data_app(property, x, depth)?
                 }
-            }
-            "Subtype::mk" => {
-                ensure!(
-                    arity == 2,
-                    "Subtype::mk expects a value and a membership proof"
-                );
-                let x = self.push(Part::Hole(None))?;
-                let h = self.push(Part::Hole(None))?;
-                let target = self.root(want)?;
-                let (a, predicate) = if matches!(self.parts[target], Part::Hole(None)) {
-                    // A projection may leave the expected subtype open. Recover
-                    // the predicate from the evidence and check its argument.
-                    let a = self.push(Part::Hole(None))?;
-                    self.fill(x, a, terms, 0, false, depth + 1, locals)?;
-                    let ty = self.push(Part::Hole(None))?;
-                    self.fill(h, ty, terms, 0, false, depth + 1, locals)?;
-                    let (predicate, elem) =
-                        if let Some((lt, i, n)) = state::nat_lt(ty, |id| self.view(id)) {
-                            // In i < n the element is the first argument. Rebuild
-                            // the predicate fun k => k < n under its own binder.
-                            let k = self.push(Part::Bound(0))?;
-                            let n = self.under_binder(n, depth + 1)?;
-                            let body = self.applications(lt, &[k, n])?;
-                            (self.push(Part::Lambda(a, body))?, i)
-                        } else {
-                            self.application(ty)?
-                                .context("expected membership evidence")?
-                        };
-                    self.unify(x, elem)?;
-                    let subtype = self.subtype_op("Subtype", a, predicate)?;
-                    self.unify(want, subtype)?;
-                    (a, predicate)
-                } else {
-                    let (a, predicate) = self.subtype_parts(want)?;
-                    self.fill(x, a, terms, 0, false, depth + 1, locals)?;
-                    let ty = self.data_app(predicate, x, depth)?;
-                    self.fill(h, ty, terms, 0, false, depth + 1, locals)?;
-                    (a, predicate)
-                };
-                let mk = self.subtype_op("Subtype.mk", a, predicate)?;
-                self.applications(mk, &[x, h])?
             }
             "Subtype::ext" => {
                 ensure!(

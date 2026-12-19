@@ -236,3 +236,253 @@ empty pool. Mapping can slow some kernels, so measure with your workload.
   connection or a timeout stops the attempt. The wait shares the
   strategy's `comptime.timeout` budget, 30 seconds by default.
   Keep the original goal and all proof handles in the strategy.
+
+## Check a worker binding
+
+`ctx.has_worker("demo")?` checks for the CPU binding without starting the
+program. A binding can still fail when the first request opens the process.
+The caller supplies the executable path.
+
+After local search fails on a supported goal, a strategy can return
+`ctx.fail_with_worker("no local match", "demo", "typed search", "select")`.
+The original error stays visible. On native Linux an unbound worker adds
+the suggested tactic and `--proof-worker demo@cpu=PATH`. Choose a trusted
+executable for `PATH`. The capability is a short label and the strategy is
+a name, optionally qualified with `::`. Neither field accepts commands.
+
+`airr check --diagnostics=jsonl FILE` exposes the same hint in
+`proof_worker` with `name`, `device`, `capability`, `option` and an optional
+`strategy`. Catching the failure or trying a different branch discards the
+hint. An explicit request with a missing binding reports the required option
+directly. A bad certificate from a configured worker keeps its own error.
+
+## Exchange binary candidates
+
+For up to 256 signed integers, use `ctx.offload_vector(name, values)?`,
+`candidate.values()?` and the Rust helper `serve_vectors`. That v1 protocol
+uses one line of text per message. For other encodings, give the worker
+its own CPU binding, such as `--proof-worker demo@cpu=work/demo`, and use v2.
+Choose a nonzero format number together with the worker author. Change it
+when the encoding changes. With `offload_bytes`, AirR sends exactly the
+bytes the strategy supplies.
+
+```rust
+candidate := ctx.offload_bytes("demo", 7, c(0u8, 255u8))?
+data := candidate.bytes()?
+if data.len() != 1 { return ctx.fail("expected one byte") }
+ctx.witness(data[0] as i64)?
+```
+
+The strategy must still prove the instantiated goal. For larger numbers,
+decode into an AirR `Nat` and pass it to `ctx.witness` or `ctx.mk_nat`.
+Check the number of entries and their widths before decoding.
+
+A Rust worker can use `airr-host-std` without enabling any features.
+This example proposes 3 for the request above.
+
+```rust
+use airr_host_std::proof_search::{SearchReply, serve_bytes};
+
+fn main() -> std::io::Result<()> {
+    serve_bytes(|format, data| Ok(match (format, data) {
+        (7, [0, 255]) => SearchReply::Candidate(vec![3]),
+        (7, _) => SearchReply::Miss,
+        _ => SearchReply::Unsupported,
+    }))
+}
+```
+
+On Linux, the `proof-search` feature also exposes
+`Session::search_bytes(format, input, max_reply_bytes, timeout, cancelled)`.
+The last argument borrows an `AtomicBool`. A Rust host running the compiler
+can pass an `Arc<AtomicBool>` to
+`airr_native::run_with_proof_cancellation(registry, cancelled)`.
+Keep it set until the call returns. The compiler checks during I/O,
+at interpreter budget checks and before returning the strategy result.
+
+### v2 wire format
+
+Use binary stdin and stdout. Read an exact 32-byte header, then the
+specified payload, for every chunk. All numbers are unsigned little-endian.
+Python's `struct.Struct("<4sBBHQIIII")` describes this header.
+
+| Byte offset | Size | Meaning |
+| --- | --- | --- |
+| 0 | 4 | ASCII `AIRP` |
+| 4 | 1 | Version 2 |
+| 5 | 1 | 0 request, 1 candidate, 2 miss, 3 unsupported format, 4 worker failure |
+| 6 | 2 | Reserved, must be zero |
+| 8 | 8 | Positive request ID, strictly increasing within a session |
+| 16 | 4 | Format ID in `1..=4294967295` |
+| 20 | 4 | Total payload bytes, at most 1,048,576 |
+| 24 | 4 | Payload byte offset, starting at zero |
+| 28 | 4 | Chunk bytes, exactly `min(16384, total - offset)` |
+
+Advance the offset by the previous chunk length. All other fields except
+chunk length stay fixed across a message. Send one header for an empty
+message. Replies echo the request ID and format. Flush the complete reply
+before waiting for the next request. Stop on EOF between messages.
+
+Kinds 2, 3 and 4 require an empty payload. An empty candidate is still
+a candidate. Kinds 2 and 3 allow another strategy branch. Neither implies
+infeasibility or unboundedness. Kind 4, missing or repeated chunks, malformed
+headers, truncation, cancellation and timeout abort the invocation. The
+compiler may impose a tighter reply limit to fit the remaining steps and
+the decoded `Vec<u8>` under `comptime.max_value_bytes`.
+
+These hex vectors show request 1, format 7, followed by three alternative
+replies. Each line is a separate message. Spaces are for readability.
+
+```text
+41495250 02000000 01000000 00000000 07000000 02000000 00000000 02000000 00ff
+41495250 02010000 01000000 00000000 07000000 01000000 00000000 01000000 03
+41495250 02010000 01000000 00000000 07000000 00000000 00000000 00000000
+41495250 02020000 01000000 00000000 07000000 00000000 00000000 00000000
+```
+
+### Exact rational matrices
+
+Use a matrix when a worker returns exact numbers with a common denominator.
+For example, a linear proof can ask for one weight per premise. The input
+has the goal in row zero and the premises in their original order.
+
+```rust
+rows := ctx.nat_linear_rows()?
+width := rows[0]
+count := rows[1]
+data := rows[2..rows.len()].to_vec()
+candidate := ctx.offload_matrix("custom", 1, data, width, 1, (count, 1))?
+ctx.nat_scaled_combination(rules, candidate.scaled_values()?)
+```
+
+Here `custom` and format 1 are an agreement with the worker. The request
+supplies a row-major `Vec<i64>` of numerators, the column count and a
+positive `i64` denominator. The final pair specifies the required reply
+shape. A different shape fails before the compiler allocates the entry
+index. The proof checker recomputes the combination against the goal.
+
+* `candidate.entry(row, column)?` returns `(negative, magnitude, denominator)`
+  with types `(bool, Nat, Nat)`. Indices start at zero.
+* `candidate.scaled_values()?` returns the denominator followed by row-major
+  numerators. It fails if any value is outside the signed 64-bit range.
+  Weights 1/2 and 1 with denominator 2 give `c(2, 1, 2)`.
+
+The v2 payload starts with two little-endian `u32` counts, rows then columns.
+Columns must be in `1..=65536` and the product must be at most 65,536.
+Next come the positive denominator and exactly one signed numerator per
+entry. A scalar uses shape `(1, 1)`. An empty column uses `(0, 1)`.
+
+Each integer starts with a little-endian signed `i16` byte count. Its sign
+is the sign of the integer. Read the absolute count of magnitude bytes,
+least significant first, with a maximum of 512 bytes (4,096 bits).
+Zero has count zero. A nonempty magnitude must end in a nonzero byte.
+Keep the common denominator as supplied. No trailing bytes are allowed.
+
+For example, the following payload represents two rows `[1/2, -3/2]`
+and `[0, 256/2]`.
+
+```text
+02000000 02000000 0100 02 0100 01 ffff 03 0000 0200 0001
+```
+
+In Rust, `ExactMatrix::from_bytes` decodes a request.
+Use `ExactMatrix::from_i64` or `ExactMatrix::from_parts` with
+`SignedMagnitude` to build a reply, then call `into_bytes()`.
+`serve_vectors_and_bytes` accepts v1 and v2 on one connection with one
+increasing request ID sequence.
+
+For incremental decoding, pass a closure such as
+`|reader| ExactMatrix::read(reader, Some((2, 1)))` to
+`Session::search_decoded` after the usual `search_bytes` arguments.
+`CandidateReader::read_exact` handles fields spanning chunks.
+The decoder must consume the entire payload. Keep partial results local
+until the session returns successfully.
+
+### Sparse polynomials
+
+`ctx.offload_sparse(name, format, rules)?` uses the normalization lemmas
+accepted by `ctx.normalize_nat`. The goal comes first, followed by Nat
+inequalities in context order. Each row represents right minus left, with
+one more unit subtracted for a strict bound. Zero polynomials keep their
+slots. The response is an exact matrix with one row per premise and one
+column. Check the weights against the original goal before closing it.
+
+Rust workers use `SparsePolynomials::from_bytes`. The payload starts with
+little-endian `u32` counts for variables and rows. Each row starts with a
+`u32` term count. A term contains a nonzero `i64` coefficient, a `u32` degree
+and that many `u32` indices into the Nat locals in declaration order. All
+indices start at zero. Factors are sorted, so `[0, 0, 2]` represents
+`x₀² x₂`. Constants have no factors. Factor lists within a row must be
+strictly increasing in lexicographic order.
+
+The codec allows 65,536 variables, 1 to 1,024 rows, 16,384 terms,
+65,536 factors total and degree up to 64. The current Nat extractor uses
+the sum-of-squares normalizer and supports degree up to four.
+
+### Typed application search
+
+Give the worker a list of allowed terms. Here the strategy offers a rule
+and two locals of the same type. The worker must select the right local.
+
+```rust
+const fn select(mut ctx: ProofContext, terms: Vec<Expr>) -> Result<Null, ProofError> {
+    candidate := ctx.offload_expr("demo", 9, terms)?
+    ctx.close_main_goal(candidate.expr()?)
+}
+
+pub proof fn point(P: fn(Nat) -> Prop, x: Nat, y: Nat)
+    requires h: forall |n: Nat| P(n)
+    ensures P(y)
+by { select(h, x, y) }
+```
+
+This Rust worker tries the first rule on the final argument of the target.
+Bind it with `--proof-worker demo@cpu=PATH`.
+
+```rust
+use airr_host_std::proof_search::{Application, Pattern, SearchReply, TypedGoal, serve_bytes};
+
+fn main() -> std::io::Result<()> {
+    serve_bytes(|format, data| {
+        if format != 9 {
+            return Ok(SearchReply::Unsupported);
+        }
+        let query = TypedGoal::from_bytes(data)?;
+        let Pattern::Apply(_, arg) = &query.target else {
+            return Ok(SearchReply::Miss);
+        };
+        let Some(i) = query.inputs.iter().position(|x| &x.term == arg.as_ref()) else {
+            return Ok(SearchReply::Miss);
+        };
+        let proof = Application::Apply(
+            Box::new(Application::Input(0)),
+            Box::new(Application::Input(i as u32)),
+        );
+        Ok(SearchReply::Candidate(proof.to_bytes(query.inputs.len())?))
+    })
+}
+```
+
+AirR reconstructs each application from the original expressions, checks
+argument types, and compares the resulting type with the current goal
+without assigning any metavariables. A type mismatch permits a retry.
+A malformed reply or an unknown input index terminates the invocation.
+Closing the goal still requires a proof checked by the kernel.
+
+For other languages, the request starts with two little-endian `u32`
+counts for local declarations and inputs. It contains the target pattern,
+then each input's term and type patterns. Each pattern starts with a
+one-byte tag. Tags 0, 1 and 2 have a `u32` index for an opaque symbol, a
+local declaration or a bound variable respectively. Declaration indices
+start at zero. Bound index zero refers to the innermost binder. Constants
+with their universe arguments, sorts and literals receive request-local
+symbol IDs. Tags 3 through 6 encode application, universal quantification,
+existential quantification and lambda. Each is followed by two patterns.
+Only the second pattern of a binder sees its new variable.
+
+The reply uses its own two tags. Byte 0 followed by a little-endian `u32`
+selects an offered input. Byte 1 is followed by the function and argument
+in the same prefix encoding. For `h(y)`, return `01 00 00000000 00 02000000`.
+The request allows 1 to 256 inputs, 65,536 locals, 4,096 nodes and 64
+levels of nesting. The reply allows 127 nodes and 32 levels. No trailing
+bytes are allowed.

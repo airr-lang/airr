@@ -62,10 +62,23 @@ fn verify_body(
             "contracts require a synchronous no_panic function",
         ));
     }
+    if let Some((measure, at)) = f.contract.decreases {
+        let tail = crate::check::inductive::verify_measure(project, owner, f, measure, at)?;
+        project.contracts.borrow_mut().record_body(
+            owner,
+            f,
+            Verification {
+                tail: Some(Box::new(tail)),
+                ..Default::default()
+            },
+        );
+        return Ok(());
+    }
     let mut v = Verifier::new(project, owner);
     if let Some(ty) = &f.returns {
         v.output = v.choice_type(owner, ty, f.pos)?;
     }
+    #[cfg(feature = "compiler")]
     if project.cfg.prefix_rewrites && owner == 0 && !f.bounds.is_empty() {
         v.footprint = Some(prefix::Footprint::default());
     }
@@ -123,7 +136,10 @@ fn verify_body(
         let target = v
             .count_target(plan, &r)
             .ok_or_else(|| error(f.pos, "invalid counting target"))?;
-        v.checked.prefix = v.prefix_body(&r, &target.program);
+        #[cfg(feature = "compiler")]
+        {
+            v.checked.prefix = v.prefix_body(&r, &target.program);
+        }
         let plan = v.solver.trace.as_mut().unwrap();
         plan.counting = Some(Box::new(target));
         plan.recurrence = Some(Box::new(r.clone()));

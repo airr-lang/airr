@@ -24,8 +24,11 @@ impl Attempt<'_> {
         let target = self.root(want)?;
         let expected = self.parts[target];
         let (domain, range) = match expected {
+            // A checked library may name the argument of a nondependent
+            // function, as in the summand (n : Nat) → Nat.
             Part::Quantified(Quantifier::Forall, marker, domain, range)
-                if state::label(&self.b.names, marker) == ProofPath::FUNCTION =>
+                if state::label(&self.b.names, marker) == ProofPath::FUNCTION
+                    || (self.data_domain(range)? && !self.uses_binder(range)?) =>
             {
                 (domain, range)
             }
@@ -97,6 +100,16 @@ impl Attempt<'_> {
     fn functions(&mut self, ty: Id, rule: &str) -> Result<Functions> {
         if let Some((carrier, left, right)) = self.equality_parts(ty)? {
             let carrier = self.root(carrier)?;
+            if let Part::Arrow(domain, codomain) = self.parts[carrier]
+                && self.predicate_type(codomain)?
+            {
+                return Ok(Functions {
+                    domain,
+                    codomain,
+                    left,
+                    right,
+                });
+            }
             if let Part::Quantified(Quantifier::Forall, marker, domain, codomain) =
                 self.parts[carrier]
                 && state::label(&self.b.names, marker) == ProofPath::FUNCTION
@@ -130,15 +143,16 @@ impl Attempt<'_> {
         } = data;
         let lhs = self.at_input(left, x)?;
         let rhs = self.at_input(right, x)?;
-        let eq = self.b.exists_const("Eq")?;
-        let Expr::Const(_, levels) = &self.b.exprs[eq.0] else {
-            unreachable!()
+        let u = self.carrier_level(domain)?;
+        let v = if self.predicate_type(codomain)? {
+            self.b.level(Level::Succ(LevelId(0)))
+        } else {
+            self.carrier_level(codomain)?
         };
-        let one = levels[0];
-        let eq = self.push(Part::Leaf(eq))?;
+        let eq = self.leaf(Expr::Const(self.global("Eq")?, Box::new([v])))?;
         let goal = self.applications(eq, &[codomain, lhs, rhs])?;
         let family = self.push(Part::Lambda(domain, codomain))?;
-        let op = self.leaf(Expr::Const(self.global(rule)?, Box::new([one, one])))?;
+        let op = self.leaf(Expr::Const(self.global(rule)?, Box::new([u, v])))?;
         let proof = self.applications(op, &[domain, family, left, right])?;
         Ok((goal, proof))
     }

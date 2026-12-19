@@ -1,25 +1,31 @@
+#[cfg(feature = "compiler")]
 mod expansion;
 mod types;
+#[cfg(feature = "compiler")]
 pub(super) use expansion::{module_path, write_expansion};
+use crate::parser::{self, Function, SourceFile, TypeName};
+use std::fmt::{self, Write};
+#[cfg(feature = "compiler")]
 use super::{cargo, emit_rust_blocks, host, structured};
+#[cfg(feature = "compiler")]
 use crate::{
     cfg::Cfg,
     check,
     diagnostic::{Diagnostic, Position},
     modules::{Project, RustInputs},
-    parser::{self, Function, SourceFile, TypeName},
     rust_crates::{CargoProject, Layout, MODULE_HEADER, Package, run, write_if_changed},
     value::Ty,
 };
+#[cfg(feature = "compiler")]
 use std::{
     collections::BTreeSet,
-    fmt::{self, Write},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
 pub(super) use types::Types;
 
+#[cfg(feature = "compiler")]
 const GENERATED_ITEM: &str = "#[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]";
 
 enum Boundary {
@@ -118,6 +124,7 @@ impl Boundary {
         })
     }
 
+    #[cfg(feature = "compiler")]
     fn direct(&self) -> bool {
         match self {
             Self::Native(_) => true,
@@ -128,6 +135,7 @@ impl Boundary {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn borrows_string(&self) -> bool {
         match self {
             Self::Str => true,
@@ -139,6 +147,7 @@ impl Boundary {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn convert(&self, value: &str, into_airr: bool) -> String {
         match self {
             Self::Native(_) => unreachable!("native module interface requires direct emission"),
@@ -189,6 +198,7 @@ impl fmt::Display for Boundary {
     }
 }
 
+#[cfg(feature = "compiler")]
 struct Export {
     name: String,
     generics: Vec<String>,
@@ -202,6 +212,7 @@ struct Export {
     markers: parser::MarkerLifetimes,
 }
 
+#[cfg(feature = "compiler")]
 impl Export {
     fn read(function: &Function<'_>, file: &str, types: &Types) -> Result<Self, String> {
         let error = |message: &str| {
@@ -338,6 +349,7 @@ impl Export {
 
 pub(super) use crate::check::ordered_sequence;
 
+#[cfg(feature = "compiler")]
 fn order_trait(exports: &[Export]) -> &'static str {
     if !exports.iter().any(|e| e.ordered) {
         return "";
@@ -378,6 +390,7 @@ pub(super) fn generic_projection(f: &Function<'_>) -> bool {
 
 // Slice elements are Sized. Neither element moves nor a Clone impl are
 // needed for references and in-place permutations.
+#[cfg(feature = "compiler")]
 fn generic_slice(f: &Function<'_>) -> bool {
     !f.generics.is_empty()
         && f.bounds.is_empty()
@@ -546,6 +559,7 @@ pub(super) fn signature(
     (format!("{name}<'src>"), params, explicit(output))
 }
 
+#[cfg(feature = "compiler")]
 struct Module {
     airr: PathBuf,
     rust: PathBuf,
@@ -554,6 +568,7 @@ struct Module {
     native_alias: bool,
 }
 
+#[cfg(feature = "compiler")]
 impl Module {
     fn parse(root: &Path, airr: PathBuf, package: &Package, cfg: &Cfg) -> Result<Self, String> {
         let path = root.join(&airr);
@@ -595,12 +610,11 @@ impl Module {
         module_path(&self.airr)
     }
 
-    fn declare(&self, root: &Path, project: &CargoProject, layout: Layout) -> Result<(), String> {
+    fn declare(&self, project: &CargoProject) -> Result<(), String> {
         let signature = self.auxiliary("signature");
-        let body = match layout {
-            Layout::InPlace => root.join(self.expanded()),
-            Layout::Staged => self.auxiliary("body").file_name().unwrap().into(),
-        };
+        // Absolute include! paths outside the Cargo view survive trim-paths
+        // in panic locations. Use a sibling in both layouts.
+        let body = self.auxiliary("body");
         let signatures: String = self
             .exports
             .iter()
@@ -617,8 +631,9 @@ impl Module {
             order_trait(&self.exports)
         );
         let facade = format!(
-            "{MODULE_HEADER}\n#[cfg(doc)]\ninclude!({:?});\n#[cfg(not(doc))]\ninclude!({body:?});\n",
+            "{MODULE_HEADER}\n#[cfg(doc)]\ninclude!({:?});\n#[cfg(not(doc))]\ninclude!({:?});\n",
             signature.file_name().unwrap(),
+            body.file_name().unwrap(),
         );
         let write = |path| write_if_changed(&project.dir().join(path), facade.as_bytes());
         write_if_changed(&project.dir().join(signature), declarations.as_bytes())
@@ -650,6 +665,7 @@ impl Module {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn exports(parsed: &SourceFile<'_>, file: &str, types: &Types) -> Result<Vec<Export>, String> {
     if !parsed.script.statements.is_empty() {
         return Err(Diagnostic::new("ModuleError", Position::START,
@@ -664,6 +680,7 @@ fn exports(parsed: &SourceFile<'_>, file: &str, types: &Types) -> Result<Vec<Exp
         .collect()
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn source(file: &Path, cfg: &Cfg) -> Result<String, String> {
     let name = file.to_string_lossy();
     let absolute = file.canonicalize().map_err(|e| format!("{name}: {e}"))?;
@@ -684,12 +701,14 @@ pub(super) fn source(file: &Path, cfg: &Cfg) -> Result<String, String> {
     with_module(file, cfg, None, |project| standalone(project, &name))
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn standalone(project: &Project<'_>, name: &str) -> Result<String, String> {
     let types = Types::read(&project.modules[0].file)?;
     let exports = exports(&project.modules[0].file, name, &types)?;
     module_source(project, &exports, &types, name, &mut BTreeSet::new())
 }
 
+#[cfg(feature = "compiler")]
 fn with_module(
     file: &Path,
     cfg: &Cfg,
@@ -716,6 +735,7 @@ fn with_module(
     })
 }
 
+#[cfg(feature = "compiler")]
 fn module_source(
     project: &Project<'_>,
     exports: &[Export],
@@ -725,7 +745,7 @@ fn module_source(
 ) -> Result<String, String> {
     let mut result = format!(
         "{MODULE_HEADER}\n{}\n{}",
-        super::source_header(name),
+        super::source_header(&project.modules[0].artifact_source),
         types.declarations
     );
     result.push_str(order_trait(exports));
@@ -870,12 +890,12 @@ fn module_source(
     Ok(result)
 }
 
+#[cfg(feature = "compiler")]
 fn prepare(
     dir: &Path,
     package: Package,
     cfg: &Cfg,
 ) -> Result<(Rc<CargoProject>, Vec<Module>), String> {
-    let layout = package.layout;
     let modules = package
         .modules()
         .map(|path| Module::parse(dir, path.to_owned(), &package, cfg))
@@ -887,17 +907,16 @@ fn prepare(
         if module.native_alias {
             generated.insert(module.rust.clone());
         }
-        if layout == Layout::Staged {
-            generated.insert(module.auxiliary("body"));
-        }
+        generated.insert(module.auxiliary("body"));
     }
     let project = CargoProject::directory(dir, cfg.offline, package, generated)?;
     for module in &modules {
-        module.declare(dir, &project, layout)?;
+        module.declare(&project)?;
     }
     Ok((project, modules))
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn build(dir: &Path, cfg: &Cfg, layout_override: Option<Layout>) -> Result<(), String> {
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     if !dir.join("AirR.toml").is_file() {
@@ -930,17 +949,15 @@ pub(super) fn build(dir: &Path, cfg: &Cfg, layout_override: Option<Layout>) -> R
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
-    match layout {
-        Layout::InPlace => expansion::publish(&dir, &project.build_cache, &modules, &bodies)?,
-        Layout::Staged => {
-            for (module, body) in modules.iter().zip(bodies) {
-                write_if_changed(
-                    &project.dir().join(module.auxiliary("body")),
-                    body.as_bytes(),
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
+    if layout == Layout::InPlace {
+        expansion::publish(&dir, &project.build_cache, &modules, &bodies)?;
+    }
+    for (module, body) in modules.iter().zip(bodies) {
+        write_if_changed(
+            &project.dir().join(module.auxiliary("body")),
+            body.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let mut manifest = project.manifest()?;
     cargo::support_features(&mut manifest, &project, &features)?;

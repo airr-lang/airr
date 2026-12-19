@@ -1,0 +1,17 @@
+use crate::Init::Data::Int::Lemmas::mul_one
+
+pub proof fn instMonoid()
+    ensures ((forall |x: Int| 1 * x == x) && (forall |x: Int| x * 1 == x))
+        && ((forall |x: Int, y: Int, z: Int| x * y * z == x * (y * z))
+        && ((forall |x: Int| Int::pow(x, 0) == 1)
+        && (forall |n: Nat, x: Int| Int::pow(x, Nat::succ(n)) == Int::pow(x, n) * x)))
+by {
+    apply(And::intro)
+    exact(And::intro(Int::one_mul, mul_one))
+    apply(And::intro)
+    exact(Int::mul_assoc)
+    apply(And::intro)
+    exact(Int::pow_zero)
+    intro(n, x)
+    exact(Int::pow_succ(x, n))
+}

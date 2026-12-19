@@ -1,4 +1,6 @@
-use super::{Json, RustType, Signature, Ty, read_signature, text};
+#[cfg(feature = "compiler")]
+use super::{Json, read_signature, text};
+use super::{RustType, Signature, Ty};
 use crate::value::HashType;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -37,6 +39,7 @@ impl Container {
         }
     }
 
+    #[cfg(feature = "compiler")]
     pub fn from_path(path: &str) -> Option<Self> {
         match path {
             "alloc::vec::Vec" => Some(Self::Vec),
@@ -45,6 +48,7 @@ impl Container {
             _ => None,
         }
     }
+    #[cfg(feature = "compiler")]
     pub fn arity(self) -> usize {
         if self == Self::Map { 2 } else { 1 }
     }
@@ -66,6 +70,7 @@ impl Container {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(in crate::rust_crates) fn slots(v: &mut Json, names: &[&str]) {
     if let Some(i) = v["generic"]
         .as_str()
@@ -81,6 +86,7 @@ pub(in crate::rust_crates) fn slots(v: &mut Json, names: &[&str]) {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn mark_default(value: &mut Json, name: &str) {
     if value["generic"] == name {
         *value = serde_json::json!({"airr_storage_default":true});
@@ -95,6 +101,7 @@ fn mark_default(value: &mut Json, name: &str) {
 
 /// Use the owned key as the lookup type when the method asks for K: Borrow<Q>
 /// and Q: Hash + Eq. Each supported key implements the reflexive Borrow impl.
+#[cfg(feature = "compiler")]
 fn bind_query(doc: &Json, function: &mut Json, key: &str) -> Option<()> {
     let generics = &function["generics"];
     let [param] = generics["params"].as_array()?.as_slice() else {
@@ -149,6 +156,7 @@ fn bind_query(doc: &Json, function: &mut Json, key: &str) -> Option<()> {
 /// Instantiate the default allocator and hasher, leaving the data types for
 /// the AirR call site. Other impl predicates must be checked before admitting
 /// a method. In particular a bound on a callback cannot be discarded here.
+#[cfg(feature = "compiler")]
 pub(in crate::rust_crates) fn method(
     doc: &Json,
     f: &Json,

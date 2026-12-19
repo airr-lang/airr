@@ -181,7 +181,7 @@ impl Compiler<'_, '_> {
         let mut sig = SimtSignature {
             definition: format!(
                 "{}@{}:{}:{}",
-                f.name, self.project.modules[m].source, f.pos.line, f.pos.column
+                f.name, self.project.modules[m].artifact_source, f.pos.line, f.pos.column
             ),
             outputs: vec![count],
             ..Default::default()

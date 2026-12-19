@@ -30,7 +30,9 @@ airr check --offline --proof-axioms=airr-strict --proof-report work/includeMembe
 
 Try giving `x` alone to `Exists::intro`. AirR expects `Subtype<S>` and gets A. Restore `Subtype::mk(x, hx)`. Evidence for another set or another element will also fail.
 
-You can write the same computation directly in a statement.
+In a proof, you can name the predicate with `Subtype::mk(p = S, x, hx)`. If your current goal is `Subtype<S>`, `apply(Subtype::mk, x)` leaves the goal `member(x, S)`.
+
+In a statement, use the positional form `Subtype::mk(x, hx)`.
 
 `work/valmk.airr`
 

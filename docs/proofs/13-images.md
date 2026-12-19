@@ -124,6 +124,8 @@ airr check --offline --proof-axioms=lean-compatible --proof-report work/imageEq.
 
 Try `Eq::trans(fb, fc)`. Both equations end at y. Reverse the second one with `Eq::symm(fc)` so the chain goes from f(b) to y to f(c).
 
+You can name the middle term with `Eq::trans(fb, b = y, Eq::symm(fc))`. For a goal of `f(b) == f(c)`, `apply(Eq::trans(b = y))` leaves two goals, `f(b) == y` and `y == f(c)`. If you already have `fb`, use `apply(Eq::trans, fb)` to leave only the second goal.
+
 ## Test the difference law
 
 Take W = {0}, X = {1} and a constant function with value 7. The image of W minus X contains 7. Taking the two images first and subtracting gives the empty set. This counterexample rules out the unrestricted image equality in the section's project.

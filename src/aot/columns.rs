@@ -1,7 +1,7 @@
 pub(super) use crate::storage::scalar_vector;
 use crate::{
     check::{Checked, Instruction, Step, Terminator},
-    dialect::Rewrites,
+    rewrites::Rewrites,
     value::{Element, Operator, Ty, Value},
 };
 use std::collections::{HashMap, HashSet};
@@ -204,8 +204,7 @@ impl Columns {
         }
         match op {
             Operator::Filled(_) | Operator::Repeat => {
-                let prefix = crate::diagnostic::Diagnostic::new("LengthError", step.pos, "")
-                    .at(&step.source);
+                let prefix = step.runtime_error("LengthError", "");
                 let (count, seed) = args.split_last()?;
                 let call = if self.index_storage.contains(&id) {
                     format!("airr_std::vector_storage::indices(_value{count})")

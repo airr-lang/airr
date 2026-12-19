@@ -52,6 +52,7 @@ impl Types {
         self.box_names.contains(name)
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn borrowed_function(&self, f: &Function<'_>) -> bool {
         let valid = |ty: &TypeName| {
             if !ty.any_name(&|name| f.generics.contains(&name)) {
@@ -78,6 +79,7 @@ impl Types {
 
     /// The REPL can share a concrete, owned record across cells by compiling
     /// its declaration into the session's persistent item library exactly once.
+    #[cfg(feature = "compiler")]
     pub(in crate::aot) fn repl(
         file: &SourceFile<'_>,
         published: usize,
@@ -114,6 +116,7 @@ impl Types {
         types
     }
 
+    #[cfg(feature = "compiler")]
     pub(in crate::aot) fn read(file: &SourceFile<'_>) -> Result<Self, String> {
         Self::collect(file, false)
     }

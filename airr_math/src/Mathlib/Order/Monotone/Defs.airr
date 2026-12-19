@@ -1,0 +1,14 @@
+pub mod Monotone {
+    pub proof fn comp<A: Type, B: Type, C: Type>(
+        ab: fn(A) -> B, bc: fn(B) -> C, leA: fn(A,A) -> Prop, leB: fn(B,B) -> Prop, leC: fn(C,C) -> Prop
+    )
+        requires first: forall |x:A, y:A| leA(x,y) -> leB(ab(x),ab(y))
+        requires second: forall |x:B, y:B| leB(x,y) -> leC(bc(x),bc(y))
+        ensures forall |x:A, y:A| leA(x,y) -> leC(bc(ab(x)),bc(ab(y)))
+    by {
+        intro(x)
+        intro(y)
+        intro(h)
+        exact(second(ab(x), ab(y), first(x,y,h)))
+    }
+}

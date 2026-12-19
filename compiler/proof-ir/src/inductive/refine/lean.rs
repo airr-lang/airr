@@ -221,11 +221,7 @@ impl Printer<'_> {
                     return Ok(format!("({lhs} → {rhs})"));
                 }
                 Quantified(kind, n, dom, body) => {
-                    let symbol = if kind == Quantifier::Exists {
-                        "∃"
-                    } else {
-                        "∀"
-                    };
+                    let symbol = if kind.is_exists() { "∃" } else { "∀" };
                     let mut binder = identifier(&n)?;
                     while self.scope.contains(&binder) {
                         binder = format!("airrBound{}", self.fuel);

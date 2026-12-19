@@ -1,0 +1,120 @@
+proof fn shrink_fuel(x: Nat, f: Nat)
+    requires bound: Nat::succ(Nat::succ(x)) < Nat::succ(f)
+    ensures x < f
+by {
+    apply(Nat::lt_of_succ_le)
+    exact(Nat::le_trans(Nat::le_succ_of_le(Nat::le_refl(Nat::succ(x))), Nat::le_of_lt_succ(bound)))
+}
+
+# P(x, k) says division of x by two returns k for every sufficient fuel.
+# The two premises are instantiated by reduction of Nat.div.go.
+proof fn even_induction(p: fn(Nat, Nat) -> Prop)
+    requires zero: p(0, 0)
+    requires step: forall |x: Nat, k: Nat| p(x, k) -> p(Nat::succ(Nat::succ(x)), Nat::succ(k))
+    ensures forall |k: Nat| p(k + k, k)
+by {
+    intro(k)
+    induction(k) {
+        zero => { rw(Nat::add_zero(0)) exact(zero) },
+        succ(j, ih) => {
+            rw(Nat::succ_add(j, Nat::succ(j)), Nat::add_succ(j, j))
+            exact(step(j + j, j, ih))
+        },
+    }
+}
+
+# The same prefix identity as Mathlib/Algebra/BigOperators/Intervals.airr.
+# Keep the compiler independent of the project's package graph.
+proof fn twice_sum_range_id(s: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + k
+    ensures forall |n: Nat| (s(n) + s(n)) + n == n * n
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, Nat::mul_zero(0), Nat::add_zero(0), Nat::add_zero(0)) },
+        succ(k, ih) => {
+            rw(step(k), Nat::add_add_add_comm(s(k), k, s(k), k),
+                Nat::add_assoc(s(k) + s(k), k, k).symm(), ih,
+                Nat::succ_mul(k, Nat::succ(k)), Nat::mul_succ(k, k))
+        },
+    }
+}
+
+proof fn closed_sum(s: fn(Nat) -> Nat, pred: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + k
+    requires start: pred(0) == 0
+    requires prev: forall |k: Nat| pred(Nat::succ(k)) == k
+    requires half: forall |x: Nat| (x + x) / 2 == x
+    ensures forall |n: Nat| s(n) == n * pred(n) / 2
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, start, Nat::mul_zero(0)) exact(Eq::refl(0)) },
+        succ(k, ih) => {
+            twice: s(k) + s(k) + k == k * k := twice_sum_range_id(s, base, step, k)
+            rw(step(k), prev(k), Nat::succ_mul(k, k), twice.symm(),
+                Nat::add_assoc(s(k) + s(k), k, k),
+                Nat::add_add_add_comm(s(k), k, s(k), k).symm(), half(s(k) + k))
+        },
+    }
+}
+
+proof fn distribute(k: Nat, a: Nat, b: Nat)
+    ensures k * (a + b) == k * a + k * b
+by {
+    induction(b) {
+        zero => { rw(Nat::add_zero(a), Nat::mul_zero(k), Nat::add_zero(k * a)) },
+        succ(i, ih) => {
+            rw(Nat::add_succ(a, i), Nat::mul_succ(k, a + i), ih,
+                Nat::mul_succ(k, i), Nat::add_assoc(k * a, k * i, k))
+        },
+    }
+}
+
+proof fn scaled_sum(k: Nat, s: fn(Nat) -> Nat, c: fn(Nat) -> Nat)
+    requires start: s(0) == 0
+    requires next: forall |i: Nat| s(Nat::succ(i)) == s(i) + i
+    requires base: c(0) == 0
+    requires step: forall |i: Nat| c(Nat::succ(i)) == c(i) + k * i
+    ensures forall |n: Nat| c(n) == k * s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, start, Nat::mul_zero(k)) },
+        succ(i, ih) => { rw(step(i), next(i), ih, distribute(k, s(i), i)) },
+    }
+}
+
+proof fn add_charge(a: Nat, b: Nat, k: Nat)
+    requires h: a <= b
+    ensures a + k <= b + k
+by {
+    induction(k) {
+        zero => { rw(Nat::add_zero(a), Nat::add_zero(b)) exact(h) },
+        succ(i, ih) => {
+            rw(Nat::add_succ(a, i), Nat::add_succ(b, i))
+            exact(Nat::succ_le_succ(ih))
+        },
+    }
+}
+
+proof fn upper_sum(k: Nat, s: fn(Nat) -> Nat, c: fn(Nat) -> Nat)
+    requires start: s(0) == 0
+    requires next: forall |i: Nat| s(Nat::succ(i)) == s(i) + i
+    requires base: c(0) == 0
+    requires step: forall |i: Nat| c(Nat::succ(i)) <= c(i) + k * i
+    ensures forall |n: Nat| c(n) <= k * s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, start, Nat::mul_zero(k)) exact(Nat::le_refl(0)) },
+        succ(i, ih) => {
+            rw(next(i), distribute(k, s(i), i))
+            apply(Nat::le_trans, step(i))
+            exact(add_charge(c(i), k * s(i), k * i, ih))
+        },
+    }
+}
+

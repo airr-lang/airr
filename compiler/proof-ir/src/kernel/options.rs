@@ -51,7 +51,9 @@ impl ProofOptions {
         for &(src, root) in expressions {
             for (_, expr) in src.walk(root) {
                 if let Some(name) = expr.constant() {
-                    let name = env.resolve(src, name)?;
+                    let name = env
+                        .resolve(src, name)
+                        .with_context(|| src.display_name(name))?;
                     if seen.insert(name) {
                         library.check(name).map_err(|why| {
                             let err = env.refusal(

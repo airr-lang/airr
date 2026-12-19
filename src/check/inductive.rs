@@ -16,6 +16,9 @@ use anyhow::{Context, Result, bail, ensure};
 mod equation;
 mod generic;
 mod iteration;
+mod measured;
+pub(crate) use measured::{binary_definition, measured};
+pub(super) use measured::{tail_statements, verify_measure};
 mod natural;
 pub(crate) use natural::recursion;
 pub(crate) use iteration::count_loop;
@@ -88,6 +91,7 @@ impl<'a> Family<'a> {
         )
     }
 
+    #[cfg(feature = "compiler")]
     fn emit(&self, name: &str, body: UnaryBody) -> Result<String> {
         airr_proof_ir::emit_unary_definition(&self.path, self.variants, name, body)
     }
@@ -198,6 +202,7 @@ fn list_variants<'a>(
     Ok(variants)
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn constant(
     project: &Project<'_>,
     owner: usize,
@@ -234,12 +239,18 @@ fn constant_body(
     lower().map_err(|e: anyhow::Error| error(project, owner, decl.pos, decl.name, e))
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn function(
     project: &Project<'_>,
     owner: usize,
     index: usize,
 ) -> Result<String, Diagnostic> {
     let f = &project.modules[owner].file.functions[index];
+    if let Some(definition) = binary_definition(project, owner, f) {
+        return definition
+            .emit(&project.proof_name(owner, f.name), project.proof_options())
+            .map_err(|why| error(project, owner, f.pos, f.name, why));
+    }
     if f.is_indexed() {
         return vector::head(project, owner, f);
     }

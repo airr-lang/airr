@@ -34,6 +34,7 @@ pub(crate) fn spans(source: &str, first_line: usize) -> impl Iterator<Item = Tok
 }
 
 /// The formatter keeps comments but replaces whitespace between tokens.
+#[cfg(feature = "compiler")]
 pub(crate) fn format_spans(source: &str) -> impl Iterator<Item = TokenSpan> + '_ {
     scan(source, 1).filter(|span| {
         span.kind != Kind::Skip || !source[span.range.clone()].starts_with([' ', '\t'])

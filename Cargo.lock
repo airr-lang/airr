@@ -55,6 +55,7 @@ dependencies = [
  "toml",
  "typed-arena",
  "unicode-width 0.2.3",
+ "wasm-bindgen",
  "windows-sys",
  "winnow",
 ]

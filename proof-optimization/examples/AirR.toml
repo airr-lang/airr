@@ -1,0 +1,9 @@
+[package]
+name = "linear_proofs"
+version = "0.1.0"
+
+[dependencies]
+airr_math = { path = "../../airr_math" }
+
+[proof]
+axioms = "airr-strict"

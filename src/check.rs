@@ -9,14 +9,20 @@ mod columns;
 mod constants;
 mod contracts;
 pub(crate) use arrays::specialize_lengths;
-pub(crate) use closures::{callable_signature, captures};
+pub(crate) use closures::callable_signature;
 pub(crate) use constants::{
-    Constants, evaluate_constants, named as constant_value, owns_constant_data, prove_target,
-    validate_proofs,
+    Constants, evaluate_constants, interpret, named as constant_value, validate_proofs,
 };
-pub(crate) use contracts::{
-    ContractSession, Rewrite as PrefixRewrite, ordered_parameter, ordered_sequence,
-    validate_contracts,
+pub(crate) use contracts::{ContractSession, ordered_parameter, validate_contracts};
+pub(crate) use {
+    closures::captures,
+    constants::owns_constant_data,
+    contracts::{Rewrite as PrefixRewrite, ordered_sequence},
+};
+#[cfg(feature = "compiler")]
+pub(crate) use {
+    constants::prove_target,
+    repl::{ReplHistory, ReplSlot, ReplSlots},
 };
 mod decisions;
 mod enums;
@@ -46,8 +52,8 @@ mod query;
 mod ranges;
 mod reference_joins;
 mod references;
+#[cfg(feature = "compiler")]
 mod repl;
-pub(crate) use repl::{ReplHistory, ReplSlot, ReplSlots};
 mod result;
 mod rust_block;
 mod rust_callbacks;
@@ -57,10 +63,15 @@ mod parallel;
 mod scoped;
 mod signature;
 mod threads;
+#[cfg(feature = "compiler")]
 mod tensor;
+#[cfg(feature = "compiler")]
 mod tensor_view;
+#[cfg(feature = "compiler")]
 mod simt;
+#[cfg(feature = "compiler")]
 mod cute;
+#[cfg(feature = "compiler")]
 mod tile;
 mod unification;
 use crate::diagnostic::{Diagnostic, Position};
@@ -159,7 +170,9 @@ impl Instruction {
 #[derive(Clone)]
 pub(crate) struct InlineSite {
     pub file: Rc<str>,
+    pub artifact_file: Rc<str>,
     pub pos: Position,
+    #[cfg(feature = "compiler")]
     pub device_function: Option<Rc<str>>,
     pub parent: Option<Rc<InlineSite>>,
 }
@@ -175,6 +188,17 @@ enum RefinementFact {
 }
 
 impl Step {
+    pub(crate) fn runtime_error(&self, kind: &'static str, message: impl Into<String>) -> String {
+        Diagnostic::new(kind, self.pos, message).at(&self.artifact_source)
+    }
+
+    pub(crate) fn artifact_location(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.artifact_source, self.pos.line, self.pos.column
+        )
+    }
+
     pub fn nonzero_divisor(&self) -> bool {
         self.refinement == Some(RefinementFact::NonzeroDivisor)
     }
@@ -216,6 +240,7 @@ pub struct Step {
     pub ty: Ty,
     pub pos: Position,
     pub source: Rc<str>,
+    pub(crate) artifact_source: Rc<str>,
 }
 
 pub enum Terminator {
@@ -701,6 +726,7 @@ pub fn check_file<'a>(
         .enumerate()
         .find(|(_, f)| f.name == "main");
     functions::program(project, |compiler| {
+        #[cfg(feature = "compiler")]
         if test.is_none() && project.rust.build.is_some() {
             compiler.outlines = Some(Default::default());
         }
@@ -752,6 +778,7 @@ pub fn check_file<'a>(
     })
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Default)]
 pub(crate) struct ReplScope {
     pub moved: BTreeSet<String>,
@@ -764,6 +791,7 @@ pub(crate) struct ReplScope {
 
 /// Check the retained script so prior moves, loans and declarations
 /// still constrain this input. Capture the ownership flags before finish().
+#[cfg(feature = "compiler")]
 pub(crate) fn check_repl(
     project: &Project<'_>,
     dropped: &[(usize, String)],
@@ -824,6 +852,7 @@ pub(crate) fn check_repl(
 
 /// The retained script has already passed check_repl. Build a callable for
 /// just the new statements, with the live worker values as parameters.
+#[cfg(feature = "compiler")]
 pub(crate) fn repl_body<'p, 'a>(
     project: &'p Project<'a>,
     prior: usize,
@@ -914,6 +943,7 @@ pub(crate) fn repl_body<'p, 'a>(
 }
 
 /// Compile an explicitly selected scalar ABI entry with real input slots.
+#[cfg(feature = "compiler")]
 pub fn native_entry(project: &Project<'_>, name: &str) -> Result<(Vec<Ty>, Checked), Diagnostic> {
     let pos = Position::START;
     let Some((Item::Function(owner, index), _)) = project.direct(0, name) else {
@@ -1078,8 +1108,11 @@ pub(crate) fn typed_body(
 }
 
 struct Compiler<'p, 'a> {
+    #[cfg(feature = "compiler")]
     tracing_tensor: bool,
+    #[cfg(feature = "compiler")]
     tile: Option<tile::Entry>,
+    #[cfg(feature = "compiler")]
     simt: simt::Context,
     const_eval: bool,
     const_progress: constants::Progress,
@@ -1138,10 +1171,20 @@ struct Compiler<'p, 'a> {
 }
 
 impl<'p, 'a> Compiler<'p, 'a> {
+    fn on_device(&self) -> bool {
+        #[cfg(feature = "compiler")]
+        return self.simt.device();
+        #[cfg(not(feature = "compiler"))]
+        false
+    }
+
     fn new(project: &'p Project<'a>) -> Self {
         Self {
+            #[cfg(feature = "compiler")]
             tracing_tensor: false,
+            #[cfg(feature = "compiler")]
             tile: None,
+            #[cfg(feature = "compiler")]
             simt: simt::Context::Host,
             const_eval: false,
             const_progress: Default::default(),
@@ -1286,7 +1329,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
     fn finish(
         &mut self,
         result: usize,
-        setup_steps: usize,
+        _setup_steps: usize,
         names: &Locals,
     ) -> Result<Checked, Diagnostic> {
         if let Some(step) = self.steps.iter().find(|s| s.empty_group.is_some()) {
@@ -1347,7 +1390,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
             steps: std::mem::take(&mut self.steps),
             blocks: std::mem::take(&mut self.blocks),
             outputs: vec![result],
-            setup_steps,
+            setup_steps: _setup_steps,
         };
         if program.steps.iter().any(|s| s.allocation_bound) {
             // Writebacks are observable at a declaration boundary, even if
@@ -1596,6 +1639,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
             ty,
             pos,
             source: self.project.modules[module].source.clone(),
+            artifact_source: self.project.modules[module].artifact_source.clone(),
         });
         if self.steps[id].needs_inference() {
             self.pending_types.push(id);
@@ -1645,7 +1689,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
         {
             hints.borrow_mut().observe(pos, &self.steps[value].ty);
         }
-        if self.project.modules[module].owned || self.project.record_dependency_sites {
+        if (!self.project.cfg.single_file || self.project.record_native_calls)
+            && (self.project.modules[module].owned || self.project.record_dependency_sites)
+        {
             let borrowed = self.returned_references.contains_key(&value);
             self.sites.push(((module, pos.line, pos.column), SourceSite { value, target, borrowed }));
         }
@@ -1862,11 +1908,12 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     stack.push(value);
                     continue;
                 }
+                #[cfg(feature = "compiler")]
                 Expr::RustBlock {
                     body,
                     inputs,
                     output,
-                } => {
+                } if !self.project.cfg.single_file => {
                     let id = self.rust_block(
                         module,
                         body,
@@ -1877,6 +1924,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     )?;
                     stack.push(id);
                     continue;
+                }
+                Expr::RustBlock { .. } => {
+                    return Err(Diagnostic::new("BackendError", pos, "inline Rust requires the native compiler"));
                 }
                 Expr::Return => {
                     let value = stack.pop().expect("parsed return value");
@@ -2089,7 +2139,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     } else {
                         number(digits, *negative, pos)?
                     };
-                    let instruction = if self.simt.device() && let Value::F64(bits) = literal
+                    let instruction = if self.on_device() && let Value::F64(bits) = literal
                         && let n = f64::from_bits(bits)
                         && n.is_finite() && f64::from(n as f32) == n {
                         Instruction::Apply(Operator::Tensor(TensorOp::SimtLiteral((n as f32).to_bits())), vec![])
@@ -2614,6 +2664,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                         *receiver = value;
                     }
                     if let Some(&receiver) = stack.last() {
+                        #[cfg(feature = "compiler")]
                         if (self.steps[receiver].ty.tensor_parts().is_some()
                             || self.steps[receiver].ty.graph_inputs(false).is_some())
                             && let Some(op) = TensorOp::query(name)
@@ -2775,7 +2826,10 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     continue;
                 }
             };
-            let mut args = stack.split_off(stack.len() - count);
+            let args = stack.split_off(stack.len() - count);
+            #[cfg(feature = "compiler")]
+            let mut args = args;
+            #[cfg(feature = "compiler")]
             let op = if let Some(math) = self.tile_arithmetic(&op, &args) {
                 Operator::Tensor(TensorOp::TileMath(math))
             } else if matches!(op, Operator::Add | Operator::Sub | Operator::Mul)
@@ -2865,7 +2919,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
     }
 
     fn warn_unused_result(&self, module: usize, statement: &Statement<'_>, value: usize) {
-        if !self.project.cfg.editor
+        if !self.project.cfg.single_file
+            && !self.project.cfg.editor
             && statement.binding.is_none()
             && statement.pattern.is_none()
             && statement.destination.is_empty()
@@ -3476,7 +3531,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                         .map(Target::Builtin)
                 }
                 Some(item) => Some(Target::Item(item)),
-                None if name == "min" && self.simt.device() => {
+                None if name == "min" && self.on_device() => {
                     Some(Target::Builtin(Operator::Tensor(TensorOp::SimtMin)))
                 }
                 None => builtin(name).map(Target::Builtin),
@@ -3528,6 +3583,11 @@ impl<'p, 'a> Compiler<'p, 'a> {
         } = call;
         let project = self.project;
         let imports = self.imports();
+        if project.cfg.single_file
+            && matches!(target, Some(Target::Builtin(Operator::Tensor(_) | Operator::Thread(_) | Operator::Io(..))))
+        {
+            return Err(Diagnostic::new("BackendError", pos, format!("{name} requires the native compiler")));
+        }
         if matches!(target, Some(Target::Item(Item::Struct(..) | Item::Variant(..)))) {
             for &id in &ids {
                 self.require_owned_slice(module, id, pos)?;
@@ -3541,6 +3601,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
         ) {
             return self.thread_scope(module, call, &ids, names);
         }
+        #[cfg(feature = "compiler")]
         if self.simt.device()
             && let Some(Target::Item(Item::Function(m, i))) = &target
             && project.modules[*m].file.functions[*i].raises.is_some()
@@ -3551,6 +3612,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 format!("{name} can raise a host error and is unavailable in a SIMT kernel"),
             ).in_file(&project.modules[module].source));
         }
+        #[cfg(feature = "compiler")]
         if let Some(Target::Builtin(Operator::Tensor(op))) = &target {
             match op {
                 TensorOp::Simt(..) => return self.launch_simt(module, call, &ids, names),
@@ -3817,6 +3879,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 ));
             }
             Some(Target::Item(Item::RustDeclaration(_))) => return Err(Diagnostic::new("TypeError", pos, format!("{name} is a Rust declaration and cannot be called as a function"))),
+            #[cfg(feature = "compiler")]
             Some(Target::Builtin(Operator::Tensor(op))) => {
                 return self.tensor_call(module, call, op, ids, names);
             }

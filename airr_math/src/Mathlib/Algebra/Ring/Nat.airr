@@ -1,0 +1,19 @@
+use crate::Init::Data::Nat::Basic::{add_mul, mul_add, mul_zero, zero_mul}
+use crate::Mathlib::Algebra::Group::Nat::Defs::instAddCommMonoid
+
+# Keep the additive, distributive and zero laws in parent order.
+pub proof fn instNonUnitalNonAssocSemiring()
+    ensures ((forall |x: Nat| 0 + x == x)
+        && ((forall |x: Nat| x + 0 == x)
+        && ((forall |x: Nat, y: Nat, z: Nat| x + y + z == x + (y + z))
+        && ((forall |x: Nat| 0 * x == 0)
+        && (forall |n: Nat, x: Nat| Nat::succ(n) * x == n * x + x)))))
+        && ((forall |x: Nat, y: Nat| x + y == y + x)
+        && (((forall |x: Nat, y: Nat, z: Nat| x * (y + z) == x * y + x * z)
+        && (forall |x: Nat, y: Nat, z: Nat| (x + y) * z == x * z + y * z))
+        && ((forall |x: Nat| 0 * x == 0) && (forall |x: Nat| x * 0 == 0))))
+by {
+    apply(And::intro, And::left(instAddCommMonoid()))
+    apply(And::intro, And::right(instAddCommMonoid()))
+    exact(And::intro(And::intro(mul_add, add_mul), And::intro(zero_mul, mul_zero)))
+}

@@ -1,5 +1,7 @@
 pub mod seq
 pub mod order
+pub mod iter
+pub mod bytes
 
 # Return the first local hypothesis whose type matches the goal.
 pub const fn find_assumption(goal: Goal) -> Option<Expr> {

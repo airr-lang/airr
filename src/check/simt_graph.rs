@@ -473,7 +473,7 @@ impl Compiler<'_, '_> {
                 args: (first..args.len()).collect(),
                 reads,
                 stream,
-                location: format!("{}:{}:{}", step.source, step.pos.line, step.pos.column),
+                location: step.artifact_location(),
             });
             versions[id] = Some(nodes.len());
             last = Some(id);

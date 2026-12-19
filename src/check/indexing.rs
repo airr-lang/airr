@@ -18,7 +18,7 @@ impl<'a> Compiler<'_, 'a> {
         pos: Position,
         read_place: bool,
     ) -> Result<usize, Diagnostic> {
-        if self.simt.device() && !range && self.steps[args[0]].ty.tensor_parts().is_some() {
+        if self.on_device() && !range && self.steps[args[0]].ty.tensor_parts().is_some() {
             return self.push(
                 module,
                 Instruction::Apply(Operator::Tensor(TensorOp::SimtLoad), args),
@@ -323,7 +323,7 @@ impl<'a> Compiler<'_, 'a> {
         if self.blocks[self.current].end.is_some() {
             return Ok(Some(value));
         }
-        if self.simt.device() && self.steps[receiver].ty.tensor_parts().is_some() {
+        if self.on_device() && self.steps[receiver].ty.tensor_parts().is_some() {
             self.scope_access(&input.place, true, names, *pos)?;
             return self
                 .push(

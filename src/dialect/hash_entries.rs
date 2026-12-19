@@ -12,11 +12,11 @@ struct EntryUpdate {
 
 /// An immediately updated entry needs only its old value and the final map.
 /// Keep the intermediate version when it can be saved, borrowed or passed on.
+/// Return (map, read, store) triples for native word-map planning.
 pub(super) fn specialize(
     program: &Checked,
     rewrites: &mut HashMap<usize, Instruction>,
-    map_lengths: &mut HashMap<usize, usize>,
-) -> HashMap<usize, super::WordAccess> {
+) -> Vec<(usize, usize, usize)> {
     use HashOp::{Ensure, GetOrDefault, Put, Replace, SlotValue};
     use Instruction::{Alias, Apply};
     use Operator::Hash;
@@ -26,7 +26,7 @@ pub(super) fn specialize(
         .iter()
         .any(|step| matches!(step.instruction, Apply(Hash(Ensure | SlotValue), _)))
     {
-        return HashMap::new();
+        return Vec::new();
     }
     let mut pending = HashMap::<usize, EntryUpdate>::new();
     for (id, step) in program.steps.iter().enumerate() {
@@ -111,5 +111,5 @@ pub(super) fn specialize(
         }
         rewrites.insert(store, Apply(Hash(Put), vec![entry.map, entry.key, value]));
     }
-    super::word_maps::plan(program, rewrites, &pairs, map_lengths)
+    pairs
 }

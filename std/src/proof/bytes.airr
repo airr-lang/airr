@@ -1,0 +1,10 @@
+# For bytes of an already valid UTF-8 string. A continuation byte
+# (10xxxxxx) cannot start a character. The end is always a boundary.
+pub fn utf8_boundary(ref bytes: Vec<u8>, i: usize) -> Prop {
+    i <= bytes.len() && (i == bytes.len() || bytes[i] < 128 || bytes[i] >= 192)
+}
+
+# Half-open range with byte offsets, including empty slices.
+pub fn utf8_range(ref bytes: Vec<u8>, lo: usize, hi: usize) -> Prop {
+    lo <= hi && utf8_boundary(bytes, lo) && utf8_boundary(bytes, hi)
+}

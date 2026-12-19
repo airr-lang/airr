@@ -1,0 +1,169 @@
+use super::Basic::{
+    append_assoc, append_nil, cons_append, length_append, length_cons, length_singleton, nil_append
+}
+use crate::Init::Prelude::{le_refl, le_succ_of_le, succ_le_succ}
+use crate::Init::Data::Nat::Basic::add_one
+
+pub proof fn reverse_nil<A: Type(_)>() ensures List::reverse(List::nil(A)) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+pub proof fn reverse_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures List::reverse(List::cons(x, xs)) == List::append(List::reverse(xs), List::cons(x, List::nil(A)))
+by { exact(Eq::refl(List::append(List::reverse(xs), List::cons(x, List::nil(A))))) }
+
+pub proof fn reverse_append<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures List::reverse(List::append(xs, ys)) == List::append(List::reverse(ys), List::reverse(xs))
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), reverse_nil(A = A), append_nil(List::reverse(ys))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys), reverse_cons(x, List::append(l, ys)), reverse_cons(x, l), ih,
+                append_assoc(List::reverse(ys), List::reverse(l), List::cons(x, List::nil(A))))
+        },
+    }
+}
+
+pub proof fn reverse_singleton<A: Type(_)>(x: A)
+    ensures List::reverse(List::cons(x, List::nil(A))) == List::cons(x, List::nil(A))
+by { exact(Eq::refl(List::cons(x, List::nil(A)))) }
+
+pub proof fn reverse_reverse<A: Type(_)>(xs: List<A>)
+    ensures List::reverse(List::reverse(xs)) == xs
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(List::nil(A))) },
+        cons(x, l, ih) => {
+            rw(reverse_cons(x, l), reverse_append(List::reverse(l), List::cons(x, List::nil(A))),
+                reverse_singleton(x), ih)
+            exact(Eq::refl(List::cons(x, l)))
+        },
+    }
+}
+
+pub proof fn length_reverse<A: Type(_)>(xs: List<A>)
+    ensures List::length(List::reverse(xs)) == List::length(xs)
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(0)) },
+        cons(x, l, ih) => {
+            rw(reverse_cons(x, l), length_append(List::reverse(l), List::cons(x, List::nil(A))),
+                length_singleton(x), ih, add_one(List::length(l)), length_cons(x, l))
+        },
+    }
+}
+
+pub proof fn foldl_nil<A: Type(_), B: Type(_)>(f: fn(B, A) -> B, z: B)
+    ensures List::foldl(f, z, List::nil(A)) == z
+by { exact(Eq::refl(z)) }
+
+pub proof fn foldl_cons<A: Type(_), B: Type(_)>(f: fn(B, A) -> B, z: B, x: A, xs: List<A>)
+    ensures List::foldl(f, z, List::cons(x, xs)) == List::foldl(f, f(z, x), xs)
+by { exact(Eq::refl(List::foldl(f, f(z, x), xs))) }
+
+proof fn foldl_append_all<A: Type(_), B: Type(_)>(f: fn(B, A) -> B, xs: List<A>, ys: List<A>)
+    ensures forall |z: B| List::foldl(f, z, List::append(xs, ys)) == List::foldl(f, List::foldl(f, z, xs), ys)
+by {
+    induction(xs) {
+        nil => { intro(z) rw(nil_append(ys), foldl_nil(f, z)) },
+        cons(x, l, ih) => {
+            intro(z)
+            rw(cons_append(x, l, ys), foldl_cons(f, z, x, List::append(l, ys)), foldl_cons(f, z, x, l))
+            exact(ih(f(z, x)))
+        },
+    }
+}
+
+pub proof fn foldl_append<A: Type(_), B: Type(_)>(f: fn(B, A) -> B, z: B, xs: List<A>, ys: List<A>)
+    ensures List::foldl(f, z, List::append(xs, ys)) == List::foldl(f, List::foldl(f, z, xs), ys)
+by { exact(foldl_append_all(f, xs, ys)(z)) }
+
+pub proof fn filter_nil<A: Type(_)>(p: fn(A) -> Bool)
+    ensures List::filter(p, List::nil(A)) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+proof fn filter_cons<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    ensures List::filter(p, List::cons(x, xs)) == List::keepIf(p(x), x, List::filter(p, xs))
+by { exact(Eq::refl(List::keepIf(p(x), x, List::filter(p, xs)))) }
+
+pub proof fn filter_cons_of_pos<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    requires yes: p(x) == Bool::true
+    ensures List::filter(p, List::cons(x, xs)) == List::cons(x, List::filter(p, xs))
+by {
+    rw(filter_cons(p, x, xs), yes)
+    exact(Eq::refl(List::cons(x, List::filter(p, xs))))
+}
+
+pub proof fn filter_cons_of_neg<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    requires no: p(x) == Bool::false
+    ensures List::filter(p, List::cons(x, xs)) == List::filter(p, xs)
+by {
+    rw(filter_cons(p, x, xs), no)
+    exact(Eq::refl(List::filter(p, xs)))
+}
+
+pub proof fn filter_append<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>, ys: List<A>)
+    ensures List::filter(p, List::append(xs, ys)) == List::append(List::filter(p, xs), List::filter(p, ys))
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), filter_nil(p), nil_append(List::filter(p, ys))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys))
+            apply(Or::elim, Bool::dichotomy(p(x)))
+            intro(no)
+            rw(filter_cons_of_neg(p, x, List::append(l, ys), no), filter_cons_of_neg(p, x, l, no), ih)
+            intro(yes)
+            rw(filter_cons_of_pos(p, x, List::append(l, ys), yes), filter_cons_of_pos(p, x, l, yes),
+                cons_append(x, List::filter(p, l), List::filter(p, ys)), ih)
+        },
+    }
+}
+
+pub proof fn length_filter_le<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
+    ensures List::length(List::filter(p, xs)) <= List::length(xs)
+by {
+    induction(xs) {
+        nil => { rw(filter_nil(p)) exact(le_refl(List::length(List::nil(A)))) },
+        cons(x, l, ih) => {
+            rw(length_cons(x, l))
+            apply(Or::elim, Bool::dichotomy(p(x)))
+            intro(no)
+            rw(filter_cons_of_neg(p, x, l, no))
+            exact(le_succ_of_le(ih))
+            intro(yes)
+            rw(filter_cons_of_pos(p, x, l, yes), length_cons(x, List::filter(p, l)))
+            exact(succ_le_succ(ih))
+        },
+    }
+}
+
+pub proof fn filter_filter_self<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
+    ensures List::filter(p, List::filter(p, xs)) == List::filter(p, xs)
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(List::nil(A))) },
+        cons(x, l, ih) => {
+            apply(Or::elim, Bool::dichotomy(p(x)))
+            intro(no)
+            rw(filter_cons_of_neg(p, x, l, no), ih)
+            intro(yes)
+            rw(filter_cons_of_pos(p, x, l, yes), filter_cons_of_pos(p, x, List::filter(p, l), yes), ih)
+        },
+    }
+}
+
+pub proof fn zip_nil_left<A: Type(_), B: Type(_)>(ys: List<B>)
+    ensures List::zip(List::nil(A), ys) == List::nil
+by { exact(Eq::refl(List::nil)) }
+
+pub proof fn zip_nil_right<A: Type(_), B: Type(_)>(xs: List<A>)
+    ensures List::zip(xs, List::nil(B)) == List::nil
+by {
+    cases(xs) {
+        nil => { exact(Eq::refl(List::nil)) },
+        cons(x, l) => { exact(Eq::refl(List::nil)) },
+    }
+}
+
+pub proof fn zip_cons_cons<A: Type(_), B: Type(_)>(x: A, y: B, xs: List<A>, ys: List<B>)
+    ensures List::zip(List::cons(x, xs), List::cons(y, ys)) == List::cons((x, y), List::zip(xs, ys))
+by { exact(Eq::refl(List::cons((x, y), List::zip(xs, ys)))) }

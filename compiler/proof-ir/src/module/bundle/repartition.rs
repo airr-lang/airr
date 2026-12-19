@@ -3,8 +3,6 @@
 //! still reject every duplicate declaration in a selected closure.
 use super::*;
 
-
-
 // Two names stay together iff they occur in exactly the same input fragments.
 // Keep positions in wire order, never local NameIds from another decoder.
 fn partitions(

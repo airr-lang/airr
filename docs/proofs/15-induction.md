@@ -191,9 +191,9 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/notBoth.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/notBoth.airr
 ```
 
-The helper `addTwo` needs no axioms. The main proof uses `propext` through Lean's `Nat.succ_ne_zero`. The inner `cases(a)` creates no new induction hypothesis.
+Both `addTwo` and the main proof use `airr-strict` with empty axiom lists. The inner `cases(a)` creates no new induction hypothesis.
 
 Next, [build a divisibility witness from the induction hypothesis](16-inductive-divisibility.md).

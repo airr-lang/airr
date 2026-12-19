@@ -230,7 +230,7 @@ impl Compiler<'_, '_> {
             self.bind_owners(owner, ids.iter().copied(), pos)?;
         }
         let mut arguments = vec![Argument::default(); inputs.len()];
-        if function.tile || self.simt.device() {
+        if function.tile || self.on_device() {
             for (arg, param) in arguments.iter_mut().zip(&function.parameters) {
                 if param.mutable {
                     arg.access = crate::parser::Access::Mut;
@@ -247,6 +247,7 @@ impl Compiler<'_, '_> {
         self.checking_body = Some(id);
         // A logical task has no physical thread parameters. Only its
         // internal entry receives the extent and guards inactive lanes.
+        #[cfg(feature = "compiler")]
         let parallel_exit = if self.simt == super::simt::Context::Parallel {
             let output = function.parameters.iter().position(|p| p.mutable)
                 .expect("checked parallel output");
@@ -257,6 +258,7 @@ impl Compiler<'_, '_> {
         let result = self
             .call_function(owner, id, None, call, ids, &mut caller)
             .map_err(|e| e.in_file(&self.project.modules[owner].source))?;
+        #[cfg(feature = "compiler")]
         let result = if let Some(exit) = parallel_exit {
             self.parallel_exit(owner, pos, result, exit)?
         } else {
@@ -421,7 +423,10 @@ pub(crate) fn validate_declarations(
             types.push(ty);
         }
         let check_body = || check(project, |compiler| {
-            compiler.simt = super::simt::Context::Declaration;
+            #[cfg(feature = "compiler")]
+            {
+                compiler.simt = super::simt::Context::Declaration;
+            }
             compiler.script_panic = function.allow_panic;
             compiler.const_eval = function.const_only;
             if types.first().is_some_and(super::constants::is_proof_handle) {

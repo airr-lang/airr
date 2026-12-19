@@ -1,0 +1,158 @@
+use crate::Init::Data::Nat::Basic::{
+    add_le_add, add_le_add_left, le_add_right, le_of_add_le_add_right, le_total,
+    lt_or_eq_of_le, mul_comm, mul_le_mul_left, mul_lt_mul_of_pos_left
+}
+use crate::Init::Prelude::{le_refl, le_trans, lt_irrefl, lt_of_lt_of_le, zero_lt_succ}
+use crate::Mathlib::Tactic::Ring::Basic::{eval_add, eval_mul, horner_add, horner_mul, horner_pair}
+
+pub proof fn scale_le(a: Nat, b: Nat, m: Nat)
+    requires h: a <= b
+    ensures m * a <= m * b
+by { exact(mul_le_mul_left(m, h)) }
+
+pub proof fn cancel_pos(a: Nat, b: Nat, m: Nat)
+    requires pos: 0 < m
+    requires bound: m * a <= m * b
+    ensures a <= b
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(good)
+    exact(good)
+    intro(rev)
+    apply(Or::elim, lt_or_eq_of_le(rev))
+    intro(less)
+    apply(False::elim)
+    apply(lt_irrefl, m * b)
+    exact(lt_of_lt_of_le(mul_lt_mul_of_pos_left(less, pos), bound))
+    intro(same)
+    rw(same)
+    exact(le_refl(a))
+}
+
+pub proof fn cancel_scale(a: Nat, b: Nat, k: Nat)
+    requires bound: Nat::succ(k) * a <= Nat::succ(k) * b
+    ensures a <= b
+by {
+    pos: 0 < Nat::succ(k) := zero_lt_succ(k)
+    exact(cancel_pos(a, b, Nat::succ(k), pos, bound))
+}
+
+pub proof fn le_of_balance(a: Nat, b: Nat, l: Nat, r: Nat, s: Nat)
+    requires bound: l <= r
+    requires balance: (a + r) + s == b + l
+    ensures a <= b
+by {
+    apply(le_of_add_le_add_right(b = l))
+    rw(balance.symm())
+    exact(le_trans(add_le_add_left(bound, a), le_add_right(a + r, s)))
+}
+
+# Replay a positive common denominator followed by one numerator per
+# linear premise. No search program is needed for a supplied certificate.
+pub const fn linarith_cert(mut ctx: ProofContext, terms: Vec<Expr>) -> Result<Null, ProofError> {
+    if length(terms) == 0 { return ctx.fail("expected a common denominator") }
+    certificate := vec![0; length(terms)]
+    for (i in 0..length(terms)) { certificate[i] = ctx.nat_value(terms[i])? }
+    add := ctx.lemma("horner_add")?
+    pair := ctx.lemma("horner_pair")?
+    mul := ctx.lemma("horner_mul")?
+    plus := ctx.lemma("eval_add")?
+    times := ctx.lemma("eval_mul")?
+    comm := ctx.lemma("mul_comm")?
+    scale := ctx.lemma("scale_le")?
+    sum := ctx.lemma("add_le_add")?
+    balance := ctx.lemma("le_of_balance")?
+    cancel := ctx.lemma("cancel_scale")?
+    ctx.nat_scaled_combination(c(add, pair, mul, plus, times, comm, scale, sum, balance, cancel), certificate)
+}
+
+# Only the integer rows leave the prover. Replay against the current goal.
+pub const fn linarith_lp(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    rows := ctx.nat_linear_rows()?
+    candidate := ctx.offload_vector("linarith", rows)?
+    certificate := candidate.values()?
+    add := ctx.lemma("horner_add")?
+    pair := ctx.lemma("horner_pair")?
+    mul := ctx.lemma("horner_mul")?
+    plus := ctx.lemma("eval_add")?
+    times := ctx.lemma("eval_mul")?
+    comm := ctx.lemma("mul_comm")?
+    scale := ctx.lemma("scale_le")?
+    sum := ctx.lemma("add_le_add")?
+    balance := ctx.lemma("le_of_balance")?
+    cancel := ctx.lemma("cancel_scale")?
+    ctx.nat_scaled_combination(c(add, pair, mul, plus, times, comm, scale, sum, balance, cancel), certificate)
+}
+
+# Each row represents right - left, subtracting one for a strict bound.
+# Subtract premise rows until the remaining coefficients are nonnegative.
+pub const fn linarith(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    add := ctx.lemma("horner_add")?
+    pair := ctx.lemma("horner_pair")?
+    mul := ctx.lemma("horner_mul")?
+    plus := ctx.lemma("eval_add")?
+    times := ctx.lemma("eval_mul")?
+    comm := ctx.lemma("mul_comm")?
+    scale := ctx.lemma("scale_le")?
+    sum := ctx.lemma("add_le_add")?
+    balance := ctx.lemma("le_of_balance")?
+    rows := ctx.nat_linear_rows()?
+    width := rows[0]
+    count := rows[1]
+    rest := vec![0; width]
+    for (j in 0..width) { rest[j] = rows[j.wrapping_add(2)] }
+    weights := vec![0; count]
+    choices := vec![0; 17]
+    chosen := vec![0; 16]
+    attempts := 0
+    for (limit in 1..17) {
+        depth := 0
+        choices[0] = 0
+        deeper := false
+        while true {
+            pivot := width
+            for (j in 0..width) {
+                if rest[j] < 0 {
+                    pivot = j
+                    break
+                }
+            }
+            if pivot == width {
+                return ctx.nat_combination(c(add, pair, mul, plus, times, comm, scale, sum, balance), weights)
+            }
+            if depth == limit { deeper = true }
+            if depth == limit || choices[depth] == count {
+                if depth == 0 { break }
+                depth = depth.wrapping_sub(1)
+                i := chosen[depth]
+                weights[i] = weights[i].wrapping_sub(1)
+                start := i.wrapping_add(1).wrapping_mul(width).wrapping_add(2)
+                for (j in 0..width) {
+                    rest[j] = rest[j].wrapping_add(rows[start.wrapping_add(j)])
+                }
+                next
+            }
+            # At least one remaining premise must fix this negative column.
+            i := choices[depth]
+            choices[depth] = i.wrapping_add(1)
+            start := i.wrapping_add(1).wrapping_mul(width).wrapping_add(2)
+            if rows[start.wrapping_add(pivot)] >= 0 { next }
+            if attempts == 256 {
+                return ctx.fail_with_worker("linear search exhausted 256 attempts",
+                    "linarith", "rational linear weights", "airr_math::tactic::linarith_lp")
+            }
+            attempts = attempts.wrapping_add(1)
+            weights[i] = weights[i].wrapping_add(1)
+            for (j in 0..width) {
+                rest[j] = rest[j].wrapping_sub(rows[start.wrapping_add(j)])
+            }
+            chosen[depth] = i
+            depth = depth.wrapping_add(1)
+            choices[depth] = 0
+        }
+        if !deeper { break }
+    }
+    if count == 0 { return ctx.fail("no linear combination with total weight at most 16") }
+    ctx.fail_with_worker("no linear combination with total weight at most 16",
+        "linarith", "rational linear weights", "airr_math::tactic::linarith_lp")
+}

@@ -1,11 +1,14 @@
 //! Link a counter and a private call to a writable prefix. The original
 //! verified procedure and all of its call obligations remain mandatory.
 use super::*;
+#[cfg(feature = "compiler")]
 use crate::modules::{FunctionId, Project};
+use airr_proof_ir::vc::prefix::Site;
 pub(super) use airr_proof_ir::vc::prefix::Access;
+#[cfg(feature = "compiler")]
 use airr_proof_ir::vc::{
     counting,
-    prefix::{Loop, Site, Target},
+    prefix::{Loop, Target},
 };
 
 #[derive(Default)]
@@ -29,6 +32,7 @@ impl Footprint {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) struct Body {
     context: Conditions,
     parameters: Env,
@@ -38,6 +42,7 @@ pub(super) struct Body {
     call: Option<(Position, Env)>,
 }
 
+#[cfg(feature = "compiler")]
 impl Verifier<'_, '_> {
     pub(super) fn prefix_body(
         &mut self,
@@ -92,6 +97,7 @@ pub(crate) struct Rewrite {
     pub limit: String,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) struct Request<'a> {
     pub plan: Rewrite,
     pub target: Target,
@@ -101,6 +107,7 @@ pub(super) struct Request<'a> {
 
 // All dropped expressions must be plain names or the initial length.
 // No evaluation of a receiver, index or user comparison may disappear.
+#[cfg(feature = "compiler")]
 pub(super) fn request<'a>(
     session: &'a ContractSession,
     project: &Project<'_>,

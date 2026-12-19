@@ -1,7 +1,7 @@
 use super::flow::LoopItem;
 use crate::{
     check::{Checked, ChunksLoop, Instruction, Step, Terminator},
-    dialect::Rewrites,
+    rewrites::Rewrites,
     value::{Operator, Ty, Value},
 };
 use std::{collections::HashMap, fmt::Write};

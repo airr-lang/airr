@@ -1,34 +1,31 @@
-use crate::{
-    cfg::Cfg, check, modules::Project, rust_crates::CargoProject, snapshots::Snapshots, value::Ty,
-};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ffi::{OsStr, OsString},
-    fmt::Write,
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Instant,
-};
+use crate::{check, modules::Project, value::Ty};
+use std::{collections::{BTreeMap, BTreeSet}, fmt::Write};
+#[cfg(feature = "compiler")]
+use crate::{cfg::Cfg, rust_crates::CargoProject, snapshots::Snapshots};
+#[cfg(feature = "compiler")]
+use std::{ffi::{OsStr, OsString}, fs, path::{Path, PathBuf}, process::Command, time::Instant};
 
 mod adapter;
 mod airr {
     airr_embed::compiler_modules!();
 }
+#[cfg(feature = "compiler")]
 mod cargo;
 mod chunks;
 mod columns;
 mod directory;
+#[cfg(feature = "compiler")]
 pub(crate) mod extract;
 mod flow;
 mod host;
 mod numeric;
-#[cfg(feature = "lsp")]
 pub(crate) mod preview;
+pub use preview::Preview;
 mod record_views;
 mod slice_loop;
 mod source_map;
 mod structured;
+#[cfg(feature = "compiler")]
 pub(crate) use structured::{repl_cell, package_cell};
 
 #[derive(Clone, Copy, Default, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -53,13 +50,13 @@ impl Project<'_> {
     }
 
     fn source_comment(&self, module: usize, pos: crate::diagnostic::Position) -> String {
-        self.file_comment(&self.modules[module].source, pos)
+        self.file_comment(&self.modules[module].artifact_source, pos)
     }
 
     fn file_comment(&self, file: &str, pos: crate::diagnostic::Position) -> String {
         let prefix = self.marker_prefix();
         let (line, column) = (pos.line, pos.column);
-        if file == self.modules[0].source.as_ref() {
+        if file == self.modules[0].artifact_source.as_ref() {
             format!("{prefix}{line}:{column}")
         } else {
             let file = serde_json::to_string(file).unwrap();
@@ -68,6 +65,7 @@ impl Project<'_> {
     }
 }
 
+#[cfg(feature = "compiler")]
 const USAGE: &str = "Usage: airr build FILE [--offline] [--release] [--emit=exe|staticlib|cdylib] [--emit=rust|cargo|source-map] [--entry FUNCTION] [-o PATH] [--timings]
        airr build FILE --emit=proof-worker --entry FUNCTION [-o PATH] [--offline] [--release]
        airr build FILE --emit=rust-module [-o PATH] [--offline] [--release]
@@ -76,6 +74,7 @@ const USAGE: &str = "Usage: airr build FILE [--offline] [--release] [--emit=exe|
        airr build [DIRECTORY] [--offline] [--release] [--layout=in-place|staged]
 Proof options: --proof-depth N, --proof-memory SIZE, --proof-axioms=airr-strict|lean-compatible, --proof-report, --proof-worker NAME@DEVICE=PATH, --locked (proof locks are always read-only).
 Host Rust preview: --lower=auto|structured|checked with --emit=rust.
+With --emit=cargo, use --allow-local-paths to keep machine-specific relative paths without prompting.
 Host rewrites: --rewrite=direct|known|search, --explain-rewrites (checked i64 expressions).
 Local compiler plugins: --trust-plugins (authorize native code), --explain-plugins.
 Directory builds require both AirR.toml and Cargo.toml.
@@ -87,8 +86,11 @@ Use --lean-validator EXE to require a trusted Lean checker for integer rewrites,
 Use --use-lean FUNC:OP FILE.lean for a trusted local script or --use-proof FUNC:OP FILE.ndjson for a readA proof.
 Replace FUNC:OP with a proof fn name to finish its open goals, including with --emit=proof-ir.
 Use --vc-report for proof counts. --vc=smt checks solver hints during generation.
-All modes accept --vc=auto|native|smt|z3, --compact (omit Rust source location comments) or --no-compact.";
+--vc=z3_without_native (default) tries native proofs first and trusts Z3 for unresolved goals.
+--vc=z3_only uses trusted Z3 answers for VC solving.
+All modes accept --vc=z3_without_native|native|smt|z3_only, --compact (omit Rust source location comments) or --no-compact.";
 
+#[cfg(feature = "compiler")]
 fn usage(reason: impl std::fmt::Display) -> crate::CommandError {
     crate::CommandError::Usage(format!("{reason}\n{USAGE}"))
 }
@@ -97,10 +99,13 @@ fn usage(reason: impl std::fmt::Display) -> crate::CommandError {
 enum Kind {
     Exe,
     ProofWorker,
+    #[cfg(feature = "compiler")]
     Static,
+    #[cfg(feature = "compiler")]
     Shared,
 }
 
+#[cfg(feature = "compiler")]
 pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> {
     let (mut file, mut output, mut entry) = (None, None, None);
     let (mut proof_target, mut strategy) = (None, None);
@@ -109,6 +114,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     let mut lowering = Lowering::Auto;
     let mut emit_target = false;
     let mut emit_cargo = false;
+    let mut allow_local_paths = false;
     let mut emit_module = false;
     let mut emit_proof = false;
     let mut proof_library = false;
@@ -138,10 +144,10 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             Some("--lower=checked") => lowering = Lowering::Checked,
             Some("--release") => release = true,
             Some("--offline") => cfg.offline = true,
-            Some("--vc=auto") => cfg.vc = crate::cfg::VcMode::Auto,
+            Some("--vc=z3_without_native") => cfg.vc = crate::cfg::VcMode::Z3WithoutNative,
             Some("--vc=native") => cfg.vc = crate::cfg::VcMode::Native,
             Some("--vc=smt") => cfg.vc = crate::cfg::VcMode::Smt,
-            Some("--vc=z3") => cfg.vc = crate::cfg::VcMode::Z3,
+            Some("--vc=z3_only") => cfg.vc = crate::cfg::VcMode::Z3Only,
             Some("--vc-report") => cfg.vc_report = true,
             Some("--use-lean" | "--use-proof") => {
                 let site = args.next().ok_or_else(|| usage("expected proof name or FUNC:OP"))?;
@@ -164,6 +170,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             Some("--compact") => cfg.compact = Some(true),
             Some("--no-compact") => cfg.compact = Some(false),
             Some("--emit=cargo") => emit_cargo = true,
+            Some("--allow-local-paths") => allow_local_paths = true,
             Some("--emit=source-map") => emit_map = true,
             Some("--emit=rust") => emit_rust = true,
             Some("--emit=rust-module") => emit_module = true,
@@ -230,6 +237,9 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     if lowering != Lowering::Auto && !emit_rust {
         return Err(usage("--lower requires --emit=rust"));
     }
+    if allow_local_paths && !emit_cargo {
+        return Err(usage("--allow-local-paths requires --emit=cargo"));
+    }
     if kind == Kind::ProofWorker && entry.is_none() {
         return Err(usage("--emit=proof-worker requires --entry FUNCTION"));
     }
@@ -287,7 +297,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
                 "VC archives require a single host source and Rust or binary output",
             ));
         }
-        if cfg.vc == crate::cfg::VcMode::Z3 {
+        if cfg.vc == crate::cfg::VcMode::Z3Only {
             return Err(usage("VC certificates require native verification"));
         }
         if cfg.vc_input.is_some() || cfg.vc != crate::cfg::VcMode::Smt {
@@ -390,7 +400,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     let arena = typed_arena::Arena::new();
     let mut cfg = cfg.for_build(release);
     if emit_module {
-        cfg.prefix_rewrites = release && cfg.vc != crate::cfg::VcMode::Z3;
+        cfg.prefix_rewrites = release && cfg.vc != crate::cfg::VcMode::Z3Only;
         let rust = directory::source(&file, &cfg)?;
         if default_module_output {
             return directory::write_expansion(&output, &rust).map_err(Into::into);
@@ -525,7 +535,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         }
     };
     if emit_cargo {
-        cargo::export(project, &host, release, work, &output)?;
+        cargo::export(project, &host, release, work, &output, allow_local_paths)?;
         if timings {
             println!("{}", serde_json::json!({"stages_ns": stages}));
         }
@@ -545,13 +555,15 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
 }
 
 struct HostSource {
-    #[cfg(feature = "lsp")]
     lowering: Lowering,
     rust: String,
+    #[cfg(feature = "compiler")]
     kind: Kind,
+    #[cfg(feature = "compiler")]
     features: BTreeSet<&'static str>,
 }
 
+#[cfg(feature = "compiler")]
 fn same_volume(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -617,13 +629,14 @@ fn generate(
             &mut features,
         )?,
     };
-    let mut rust = source_header(&project.modules[0].source);
+    let mut rust = source_header(&project.modules[0].artifact_source);
     rust.push('\n');
     rust.push_str(if direct.is_some() {
         "#![allow(unused_parens)]\n\n"
     } else {
         "#![allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unused_imports)]\n"
     });
+    #[cfg(feature = "compiler")]
     if let Some(source) = project.rust.local_source() {
         rust.push_str(source);
         rust.push('\n');
@@ -660,14 +673,16 @@ fn generate(
         }
     }
     Ok(HostSource {
-        #[cfg(feature = "lsp")]
         lowering: if direct.is_some() { Lowering::Structured } else { Lowering::Checked },
         rust,
+        #[cfg(feature = "compiler")]
         kind,
+        #[cfg(feature = "compiler")]
         features,
     })
 }
 
+#[cfg(feature = "compiler")]
 fn proof_export(
     project: &Project<'_>,
     entry: Option<&str>,
@@ -778,6 +793,7 @@ fn proof_export(
         })
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn resident_rust(
     project: &Project<'_>, checked: Option<&check::Checked>, lowering: Lowering,
 ) -> Result<String, crate::diagnostic::Diagnostic> {
@@ -786,6 +802,7 @@ pub(crate) fn resident_rust(
     Ok(host.rust)
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn publish_text(output: &Path, text: &str) -> Result<(), String> {
     let parent = output
         .parent()
@@ -797,6 +814,7 @@ pub(crate) fn publish_text(output: &Path, text: &str) -> Result<(), String> {
     publish(&path, output, None, &[], None)
 }
 
+#[cfg(feature = "compiler")]
 fn publish(
     product: &Path,
     output: &Path,
@@ -914,6 +932,7 @@ fn {name}({}) -> {} {{
     Ok(())
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn run_test(
     airr: &Project<'_>,
     checked: &mut check::Checked,
@@ -942,7 +961,7 @@ pub(crate) fn run_test(
     const BODY: &str = "<airr-test-body>";
     fn mark_body(frame: &mut check::Checked) {
         for step in &mut frame.steps[frame.setup_steps..] {
-            step.source = format!("{BODY}{}", step.source).into();
+            step.artifact_source = format!("{BODY}{}", step.artifact_source).into();
         }
         for child in frame.functions.iter_mut().chain(&mut frame.workers) {
             mark_body(child);
@@ -958,13 +977,7 @@ pub(crate) fn run_test(
         Kind::Exe,
         Lowering::Checked,
         true,
-    )
-    .map_err(|mut e| {
-        if let Some(path) = e.file.as_deref().and_then(|f| f.strip_prefix(BODY)) {
-            e.file = Some(path.to_owned());
-        }
-        e
-    })?;
+    )?;
     source_map::finish(airr, &mut host.rust);
     let executable = cargo::build(cargo, &host, false, None).map_err(build)?;
     let result = Command::new(executable)
@@ -982,12 +995,18 @@ pub(crate) fn run_test(
         && let (Ok(line), Ok(column)) = (line.parse(), column.parse())
     {
         let path = file.strip_prefix(BODY);
+        let label = path.unwrap_or(file);
+        let file = airr
+            .modules
+            .iter()
+            .find(|m| &*m.artifact_source == label)
+            .map_or(label, |m| &*m.source);
         let mut error = Diagnostic::new(
             "RuntimeError",
             crate::diagnostic::Position { line, column },
             message,
         )
-        .in_file(path.unwrap_or(file));
+        .in_file(file);
         error.kind = kind.into();
         error.test_body_error = path.is_some();
         return Err(error);
@@ -995,6 +1014,7 @@ pub(crate) fn run_test(
     Err(Diagnostic::new("RuntimeError", pos, stderr.trim()).in_file(source))
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn run_host(
     airr: &Project<'_>,
     project: &crate::rust_crates::CargoProject,

@@ -91,7 +91,7 @@ These actions use the current editor contents. Use the command names if your key
 | Complete a name | Use **Trigger Suggest** after `std::` for modules, `.` for methods or `$` for fields. Undo the experiment afterward. |
 | Understand a call | Hover for the signature. Control type and argument labels separately with `airr.inlayHints.types` and `airr.inlayHints.parameters`. |
 | Follow a symbol | Use **Go to Definition**, **Go to References** or **Go to Implementations**. A generic trait call may have several possible targets. |
-| Explore a project | Find symbols in the file or workspace. **Show Call Hierarchy** on a function in [the tour](../examples/tour.airr) shows incoming and outgoing calls. |
+| Explore a project | Find symbols in the file or workspace. **Show Call Hierarchy** on a function in [the orders example](../examples/basics/orders.airr) shows incoming and outgoing calls. |
 | Format code | Use **Format Document** or **Format Selection**. If parsing fails the formatter leaves the text unchanged. See [format on save](#format-on-save). |
 
 ### Follow calls across files

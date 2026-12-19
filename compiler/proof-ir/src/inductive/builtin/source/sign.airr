@@ -1,0 +1,94 @@
+# Additive inverses, and conversion between a nonnegative difference
+# and an explicit natural-number distance.
+
+proof fn sub_self(n: Nat) ensures Int::subNatNat(n, n) == 0
+by {
+    induction(n) {
+        zero => { exact(Eq::refl(Int::ofNat(0))) },
+        succ(k, ih) => { rw(sub_succ(k, k)) exact(ih) },
+    }
+}
+
+proof fn add_neg(a: Int) ensures a + Int::neg(a) == 0
+by {
+    cases(a) {
+        ofNat(n) => {
+            cases(n) {
+                zero => { exact(Eq::refl(Int::ofNat(0))) },
+                succ(k) => { convert(sub_self(Nat::succ(k))) },
+            }
+        },
+        negSucc(k) => { convert(sub_self(Nat::succ(k))) },
+    }
+}
+
+proof fn neg_plus(a: Int) ensures Int::neg(a) + a == 0
+by { rw(add_comm(Int::neg(a), a), add_neg(a)) }
+
+proof fn add_left_cancel(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a + b == a + c
+    ensures b == c
+by {
+    rw(zero_add(b).symm(), zero_add(c).symm(), neg_plus(a).symm(),
+        add_assoc(Int::neg(a), a, b), add_assoc(Int::neg(a), a, c), h)
+}
+
+proof fn neg_neg(a: Int) ensures Int::neg(Int::neg(a)) == a
+by {
+    apply(add_left_cancel(a = Int::neg(a)))
+    rw(add_neg(Int::neg(a)), neg_plus(a))
+}
+
+proof fn neg_add(implicit a: Int, implicit b: Int)
+    ensures Int::neg(a + b) == Int::neg(a) + Int::neg(b)
+by {
+    apply(add_left_cancel(a = a + b))
+    rw(add_neg(a + b), add_assoc(a, b, Int::neg(a) + Int::neg(b)),
+        add_comm(Int::neg(a), Int::neg(b)), add_assoc(b, Int::neg(b), Int::neg(a)).symm(),
+        add_neg(b), zero_add(Int::neg(a)), add_neg(a))
+}
+
+proof fn dest(implicit a: Int, implicit b: Int)
+    requires h: a <= b
+    ensures exists |n: Nat| a + Int::ofNat(n) == b
+by {
+    apply(Exists::elim, extract(h))
+    intro(n, same)
+    apply(Exists::intro, n)
+    rw(same.symm(), add_comm(b, Int::neg(a)), add_assoc(a, Int::neg(a), b).symm(),
+        add_neg(a), zero_add(b))
+}
+
+proof fn intro(implicit a: Int, implicit b: Int, n: Nat)
+    requires h: a + Int::ofNat(n) == b
+    ensures a <= b
+by {
+    apply(give, n)
+    rw(h.symm(), add_comm(a, Int::ofNat(n)), add_assoc(Int::ofNat(n), a, Int::neg(a)),
+        add_neg(a), add_zero(Int::ofNat(n)))
+}
+
+proof fn positive_distance(implicit a: Int, implicit b: Int)
+    requires h: a < b
+    ensures exists |n: Nat| a + Int::ofNat(Nat::succ(n)) == b
+by {
+    apply(Exists::elim, dest(Iff::mp(lt_iff_add_one_le, h)))
+    intro(n, step)
+    apply(Exists::intro, n)
+    rw(nat_add_one(n).symm(), nat_add_comm(n, 1), natCast_add(1, n), add_assoc(a, 1, Int::ofNat(n)).symm())
+    exact(step)
+}
+
+proof fn mul_le_mul_of_nonneg_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h₁: a <= b
+    requires h₂: 0 <= c
+    ensures c * a <= c * b
+by {
+    apply(Exists::elim, dest(h₁))
+    intro(m, ab)
+    apply(Exists::elim, dest(h₂))
+    intro(n, pos)
+    apply(Int::le::intro, n * m)
+    rw(pos.symm(), zero_add(Int::ofNat(n)), ab.symm(), mul_add(Int::ofNat(n), a, Int::ofNat(m)),
+        natCast_mul(n, m))
+}

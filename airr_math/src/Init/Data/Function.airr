@@ -1,0 +1,58 @@
+# Pointwise proofs avoid function extensionality.
+
+pub mod LeftInverse {
+    pub proof fn injective<A: Type, B: Type>(f: fn(A) -> B, g: fn(B) -> A)
+        requires undo: forall |x: A| g(f(x)) == x
+        ensures forall |x: A, y: A| f(x) == f(y) -> x == y
+    by {
+        intro(a, b, same)
+        rw(undo(a).symm(), undo(b).symm(), same)
+    }
+}
+
+pub mod RightInverse {
+    pub proof fn surjective<A: Type, B: Type>(f: fn(A) -> B, g: fn(B) -> A)
+        requires undo: forall |y: B| f(g(y)) == y
+        ensures forall |y: B| exists |x: A| f(x) == y
+    by {
+        intro(b)
+        exact(Exists::intro(g(b), undo(b)))
+    }
+}
+
+pub mod Injective {
+    pub proof fn comp<A: Sort(_), B: Sort(_), C: Sort(_)>(
+        implicit g: fn(B) -> C, implicit f: fn(A) -> B,
+    )
+        requires hg: forall |implicit u: B, implicit v: B| g(u) == g(v) -> u == v
+        requires hf: forall |implicit x: A, implicit y: A| f(x) == f(y) -> x == y
+        ensures forall |implicit x: A, implicit y: A| g(f(x)) == g(f(y)) -> x == y
+    by {
+        intro(a, b, same)
+        exact(hf(hg(same)))
+    }
+
+    # Keep the original argument order for function::injective_comp.
+    pub proof fn comp_explicit<A: Type, B: Type, C: Type>(f: fn(A) -> B, g: fn(B) -> C)
+        requires hf: forall |x: A, y: A| f(x) == f(y) -> x == y
+        requires hg: forall |u: B, v: B| g(u) == g(v) -> u == v
+        ensures forall |x: A, y: A| g(f(x)) == g(f(y)) -> x == y
+    by { exact(comp(hg, hf)) }
+}
+
+pub mod Surjective {
+    pub proof fn comp<A: Type, B: Type, C: Type>(f: fn(A) -> B, g: fn(B) -> C)
+        requires first: forall |b: B| exists |a: A| f(a) == b
+        requires second: forall |c: C| exists |b: B| g(b) == c
+        ensures forall |c: C| exists |a: A| g(f(a)) == c
+    by {
+        intro(z)
+        apply(Exists::elim, second(z))
+        intro(y, hit_g)
+        apply(Exists::elim, first(y))
+        intro(x, hit_f)
+        apply(Exists::intro, x)
+        rw(hit_f)
+        exact(hit_g)
+    }
+}

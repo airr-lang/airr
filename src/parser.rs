@@ -8,6 +8,7 @@ pub(crate) use constants::{ConstLiteral, ConstParameter};
 mod enums;
 mod format;
 mod items;
+#[cfg(feature = "compiler")]
 mod plugin_items;
 mod lexer;
 mod markers;
@@ -23,9 +24,10 @@ mod airr {
     airr_embed::compiler_modules!();
 }
 use airr::token_text;
-pub(crate) use lexer::{Kind, TokenSpan, format_spans, spans};
+#[cfg(feature = "compiler")]
+pub(crate) use lexer::format_spans;
+pub(crate) use lexer::{Kind, TokenSpan, spans};
 mod templates;
-
 mod traits;
 use crate::diagnostic::{Diagnostic, Position};
 use crate::value::{NativeType, Operator, PrintMacro};
@@ -673,6 +675,8 @@ pub struct Trait<'a> {
     pub name: &'a str,
     pub public: bool,
     pub pos: Position,
+    // Parent paths for static operations and proof members.
+    pub parents: Vec<String>,
     pub parameters: Vec<&'a str>,
     pub required_parameters: usize,
     pub associated: Vec<Associated<'a>>,
@@ -858,6 +862,7 @@ enum PathContext {
     Import,
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn qualified_names(source: &str) -> std::collections::BTreeSet<&str> {
     use rustc_lexer::TokenKind;
     let mut names = std::collections::BTreeSet::new();
@@ -1109,6 +1114,7 @@ fn borrow_tokens(
 
 /// Evaluate rustdoc's platform-only cfg predicates with the same target facts
 /// and grammar used by AirR. Library features require the library's own config.
+#[cfg(feature = "compiler")]
 pub(crate) fn target_condition(input: &str) -> Option<bool> {
     let tokens = borrow_tokens(input, lexer::spans(input, 1), 1).ok()?;
     if tokens.iter().any(|t| {
@@ -1180,7 +1186,10 @@ pub(crate) fn parse_tokens<'a>(
             && grammar.rest.get(2).is_some_and(|t| t.text == "{")
             && grammar.current().kind == Kind::Name
         {
+            #[cfg(feature = "compiler")]
             grammar.plugin_items(&mut file, &mut names)?;
+            #[cfg(not(feature = "compiler"))]
+            return Err(grammar.error("declaration plugins require the native compiler"));
         } else {
             grammar.item(&mut file, &mut names)?;
         }

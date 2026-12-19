@@ -165,8 +165,6 @@ impl TileProduct<'_> {
     }
 }
 
-
-
 pub(super) fn operand_address(ir: &mut String, key: &str, p: &str, src: &str, block: [usize; 2]) {
     let (axes, dims) = if p == "a" {
         (["x", "g"], ["rows", "k"])

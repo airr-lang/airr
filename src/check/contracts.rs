@@ -3,6 +3,7 @@
 use super::{Compiler, Diagnostic, Expr, Instruction, Operator, Position, Statement, Ty, Value};
 use crate::parser::{BindingKind, Clause, Function, LogicalOp, TypeName};
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "compiler")]
 mod baseline;
 mod body;
 mod call;
@@ -11,6 +12,7 @@ mod counterexample;
 mod expression;
 mod goals;
 mod lemma;
+#[cfg(feature = "compiler")]
 mod lean;
 mod machine;
 mod order;
@@ -24,7 +26,8 @@ mod stability;
 mod trace;
 use airr_proof_ir::vc::{Conditions, Sort, V};
 pub(super) use body::verify;
-pub(crate) use order::{ordered_parameter, ordered_sequence};
+pub(crate) use order::ordered_parameter;
+pub(crate) use order::ordered_sequence;
 pub(crate) use prefix::Rewrite;
 pub(crate) use session::ContractSession;
 use solver::Solver;
@@ -58,6 +61,7 @@ pub(crate) fn validate_contracts(project: &super::Project<'_>) -> Result<(), Dia
             verify(project, owner, f).map_err(|e| e.in_file(&module.source))?;
         }
     }
+    #[cfg(feature = "compiler")]
     if let Some(path) = &project.cfg.contract_file
         && project.cfg.editable.is_none()
     {
@@ -138,7 +142,11 @@ impl Seq {
     // Fresh arrays model arbitrary typed inputs, including after a loop
     // or a mutable call. Nothing is known about cells outside the slice.
     fn element_range(&self, solver: &mut Solver) -> Option<V> {
-        let t = machine::unsigned(&self.element)?;
+        let t = if self.element == "i64" {
+            Ty::I64
+        } else {
+            machine::unsigned(&self.element)?
+        };
         let i = solver.fresh(Sort::Int);
         let range = machine::range(&t, &self.data.read(&i));
         Some(i.forall(i.index(&self.len).implies(range)))
@@ -276,6 +284,8 @@ impl State {
 
 #[derive(Default)]
 pub(super) struct Verification {
+    pub(super) tail: Option<Box<airr_proof_ir::NatTail>>,
+    #[cfg(feature = "compiler")]
     prefix: Option<Box<prefix::Body>>,
     calls: HashMap<Position, crate::modules::FunctionId>,
     stable: HashSet<String>,

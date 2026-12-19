@@ -1,0 +1,51 @@
+# The strict package supplies shared laws and the executable Rat type.
+pub mod Init
+pub mod Mathlib
+pub use Init::Classical
+pub use Mathlib::Data::Set::Defs as Set
+
+# Import the carrier's instMonoid to use the strict package's generic power law.
+mod proof_instances {
+    pub use airr_math::Monoid::Monoid
+    pub use crate::Mathlib::Algebra::Group::Int::Defs as Int
+    #[cfg(feature = "real")]
+    pub use crate::Mathlib::Basic::Real::Basic as Real
+}
+
+pub mod Nat {
+    pub use crate::Init::Data::Nat::Div::Basic::{
+        div_add_mod, div_lt_self, mod_add_div, add_mul_mod_self_left
+    }
+    pub use crate::Init::Data::Nat::Lemmas::{div_mod_unique, mod_eq_iff_lt}
+    pub use crate::Mathlib::Data::Nat::ModEq
+    pub use self::ModEq::modEq_zero_iff
+}
+
+pub mod Int {
+    pub use airr_math::Int::{add_comm, mul_comm, one_mul, mul_zero, zero_mul, mul_eq_zero, pow_zero}
+    pub use crate::Init::Data::Int::Lemmas::{
+        add_mul, add_sq, add_zero, mul_one, zero_add, add_assoc, mul_assoc, mul_add
+    }
+    pub use crate::Init::Data::Int::Order::{
+        lt_iff_add_one_le, le_add_of_nonneg_right, le_refl, mul_nonneg, mul_nonneg_of_nonpos_of_nonpos,
+        sq_nonneg, le_of_mul_le_mul_right, le_of_lt, le_trans, add_le_add_left,
+        le_antisymm, le_total, mul_le_mul_of_nonneg_right
+    }
+    pub use crate::Init::Data::Int::Pow::{pow_one, pow_add, pow_succ}
+    pub use crate::Mathlib::Algebra::Group::Int::Defs::instMonoid
+    pub use crate::Mathlib::Algebra::Order::Ring::Int::one_add_mul_le_pow
+    pub use self::one_add_mul_le_pow as bernoulli
+}
+
+pub use Int as int
+pub use airr_math::Rat
+
+pub mod rat {
+    pub use crate::Rat
+    pub use crate::Init::Data::Rat::Lemmas as laws
+}
+
+#[cfg(feature = "real")]
+pub use Mathlib::Basic::Real::Basic as Real
+#[cfg(feature = "real")]
+pub use Real::{pow_add, one_add_mul_le_pow as bernoulli, mul_sum as sum_mul_left}

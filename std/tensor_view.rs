@@ -405,8 +405,6 @@ impl ViewMap {
     pub const COPY_THREADS: u32 = 128;
     pub const COPY_LANES: usize = 4;
 
-    
-
     // The image cache knows the kernel, never the addresses of this launch.
     // Rebind both layouts before looking it up, including on a cache hit.
     #[cfg(feature = "simt")]

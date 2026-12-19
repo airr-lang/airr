@@ -2,9 +2,11 @@
 //! owns the goal, its expression handles, and any speculative assignments.
 use super::*;
 use crate::value::{Element, EnumType, ProofOp};
-use airr_proof_ir::{ProofCall, Refinement};
+use airr_proof_ir::{ProofCall, Refinement, WorkerHint};
 use anyhow::{Context as _, Result as Checked, bail, ensure};
 
+mod callbacks;
+mod hints;
 mod state;
 use state::Backend;
 pub(in crate::check::constants) use state::Writable;
@@ -13,8 +15,18 @@ pub(super) fn context() -> RecordType {
     record("ProofContext", &[("#context", Ty::Null)])
 }
 
+pub(super) fn meta() -> RecordType {
+    record("ProofMeta", &[("#meta", Ty::Null)])
+}
+
 pub(super) fn error_type() -> RecordType {
-    record("ProofError", &[("#message", Ty::String)])
+    record(
+        "ProofError",
+        &[
+            ("#message", Ty::String),
+            ("#hint", Ty::Vector(Element::String)),
+        ],
+    )
 }
 
 pub(super) fn saved() -> RecordType {
@@ -109,8 +121,10 @@ impl Compiler<'_, '_> {
                 "use ProofContext in the strategy body, outside nested const evaluation",
             ));
         }
-        if matches!(call.name, "apply" | "close_main_goal" | "rewrite")
-            && let [arg] = args
+        if matches!(
+            call.name,
+            "apply" | "apply_inferred" | "close_main_goal" | "rewrite"
+        ) && let [arg] = args
             && let Ty::Struct(ty) = &self.steps[*arg].ty
             && ty.0.module == MODULE
             && ty.0.name == "ProofCandidate"
@@ -121,36 +135,88 @@ impl Compiler<'_, '_> {
                 "expected a proof expression, got ProofCandidate. Read candidate.value()? and construct evidence",
             ));
         }
+        let is_meta = matches!(&self.steps[receiver].ty, Ty::Struct(s) if s.0.name == "ProofMeta");
         let e = Ty::Struct(expr());
         let (op, ty) = match call.name {
             "value" => (CandidateValue, Ty::I64),
+            "values" => (CandidateValues, Ty::Vector(Element::I64)),
+            "bytes" => (CandidateBytes, Ty::Vector(Element::U8)),
+            "entry" => (
+                CandidateEntry,
+                Ty::Struct(RecordType::tuple(vec![Ty::Bool, Ty::Nat, Ty::Nat])),
+            ),
+            "scaled_values" => (CandidateScaledValues, Ty::Vector(Element::I64)),
+            "expr" => (CandidateExpr, e),
+            "offload_vector" => (OffloadVector, Ty::Struct(candidate())),
+            "offload_bytes" => (OffloadBytes, Ty::Struct(candidate())),
+            "offload_matrix" => (OffloadMatrix, Ty::Struct(candidate())),
+            "offload_sparse" => (OffloadSparse, Ty::Struct(candidate())),
+            "offload_expr" => (OffloadExpr, Ty::Struct(candidate())),
+            "has_worker" => (HasWorker, Ty::Bool),
+            "fail_with_worker" => (FailWithWorker, Ty::Null),
             "nat_value" => (NatValue, Ty::I64),
             "witness" => (Witness, Ty::Null),
             "get_main_target" => (Target, e),
             "get_target" => (GoalTarget, e),
             "get_main_goal" => (MainGoal, Ty::Struct(mvar())),
-            "get_goals" | "get_unsolved_goals" => (Goals, Ty::Vector(Element::Struct(mvar()))),
+            "get_goals" => (Goals, Ty::Vector(Element::Struct(mvar()))),
+            "get_unsolved_goals" => (UnsolvedGoals, Ty::Vector(Element::Struct(mvar()))),
+            "new_goal" => (NewGoal, Ty::Struct(mvar())),
+            "mk_fresh_expr_mvar" => (MkFreshExprMVar, e),
+            "mk_mvar" => (MkMVar, e),
+            "checked_assign" => (CheckedAssign, Ty::Null),
+            "finish" => (Finish, Ty::Vector(Element::Struct(mvar()))),
             "get_lctx" => (Locals, Ty::Vector(Element::Struct(hypothesis()))),
+            "get_local_decls" => (LocalDecls, Ty::Vector(Element::Struct(hypothesis()))),
+            "get_local_instances" => (LocalInstances, Ty::Vector(Element::Struct(hypothesis()))),
             "find_local_decl_with_type" => (
                 FindLocal,
                 Ty::Enum(self.option_of(Ty::Struct(hypothesis()), call.pos)?),
             ),
             "as_eq" => (AsEq, Ty::Struct(RecordType::tuple(vec![e; 2]))),
+            "as_app" => (AsApp, Ty::Struct(RecordType::tuple(vec![e; 2]))),
+            "infer_type" => (InferType, e),
+            "const_name" => (ConstName, Ty::String),
+            "mk_const" => (MkConst, e),
+            "mk_nat" => (MkNat, e),
+            "mk_app" => (MkApp, e),
+            "forall_domain" => (ForallDomain, e),
+            "exists_domain" => (ExistsDomain, e),
+            "instantiate_forall" => (InstantiateForall, e),
+            "instantiate_exists" => (InstantiateExists, e),
+            "mk_forall" => (MkForall, e),
+            "mk_lambda" => (MkLambda, e),
+            "instantiate_mvars" => (InstantiateMVars, e),
             "is_def_eq" => (DefEq, Ty::Bool),
+            "is_def_eq_readonly" => (DefEqReadonly, Ty::Bool),
+            "can_unify" => (CanUnify, Ty::Bool),
             "mk_eq_refl" => (Refl, e),
             "lemma" => (Lemma, e),
             "normalize_nat" => (NormalizeNat, Ty::Null),
             "nat_linear_rows" => (NatLinearRows, Ty::Vector(Element::I64)),
             "nat_combination" => (NatCombination, Ty::Null),
+            "nat_scaled_combination" => (NatScaledCombination, Ty::Null),
+            "nat_lp_combination" => (NatLpCombination, Ty::Null),
+            "nat_sos" => (NatSos, Ty::Null),
             "apply" => (Apply, Ty::Null),
+            "apply_inferred" => (ApplyInferred, Ty::Null),
             "rewrite" => (Rewrite, Ty::Bool),
             "simplify" => (Simplify, Ty::Bool),
             "same_target" => (SameTarget, Ty::Bool),
             "close_main_goal" => (Close, Ty::Null),
             "done" => (Done, Ty::Null),
+            "fail" if is_meta => (Fail, Ty::Vector(Element::Struct(mvar()))),
             "fail" => (Fail, Ty::Null),
             "save_state" => (Save, Ty::Struct(saved())),
             "restore" => (Restore, Ty::Null),
+            "focus"
+            | "focus_and_done"
+            | "all_goals"
+            | "or_else"
+            | "lift_meta_tactic"
+            | "without_modifying_state" => {
+                return self.proof_callbacks(module, receiver, call, args);
+            }
             _ => {
                 return Err(Diagnostic::new(
                     "TypeError",
@@ -159,18 +225,52 @@ impl Compiler<'_, '_> {
                 ));
             }
         };
+        if is_meta && !op.meta_method() || !is_meta && op.requires_meta() {
+            return Err(Diagnostic::new(
+                "TypeError",
+                call.pos,
+                if is_meta {
+                    format!("{} cannot be used in a ProofMeta callback", call.name)
+                } else {
+                    format!(
+                        "{} requires a ProofMeta callback in lift_meta_tactic",
+                        call.name
+                    )
+                },
+            ));
+        }
+        self.push_proof_op(module, receiver, op, ty, args, call.pos)
+    }
+
+    fn push_proof_op(
+        &mut self,
+        module: usize,
+        receiver: usize,
+        op: ProofOp,
+        ty: Ty,
+        args: &[usize],
+        pos: Position,
+    ) -> Result<usize, Diagnostic> {
         let Ty::Enum(out) = self
             .project
-            .result_type(ty, Ty::Struct(error_type()), call.pos)?
+            .result_type(ty, Ty::Struct(error_type()), pos)?
         else {
             unreachable!()
         };
         let mut operands = vec![receiver];
+        if matches!(op, ProofOp::Lemma | ProofOp::MkConst) {
+            let owner = self.project.modules[module].identity.clone();
+            operands.push(self.push(
+                module,
+                Instruction::Literal(Value::String(owner.into())),
+                pos,
+            )?);
+        }
         operands.extend(args);
         self.push(
             module,
             Instruction::Apply(Operator::ProofContext(op, out), operands),
-            call.pos,
+            pos,
         )
     }
 }
@@ -183,7 +283,14 @@ impl Project<'_> {
         pos: Position,
         steps: Refinement,
     ) -> Checked<(Refinement, Result<(), String>)> {
-        let diagnostic = |e: Diagnostic| anyhow::anyhow!("{}", e.at(&self.modules[owner].source));
+        let diagnostic = |mut e: Diagnostic| {
+            let hint = e.details.as_mut().and_then(|d| d.proof_worker.take());
+            let error = anyhow::anyhow!("{}", e.at(&self.modules[owner].source));
+            match hint {
+                Some(hint) => error.context(hint),
+                None => error,
+            }
+        };
         let name = &call.action.text;
         let Some(Item::Function(m, i)) = self
             .resolve_item(owner, name, pos, None)
@@ -191,7 +298,7 @@ impl Project<'_> {
         else {
             bail!("unknown proof strategy {name}");
         };
-        let mut context = Writable::new(Backend::Steps(steps), self);
+        let mut context = Writable::new(Backend::Steps(steps));
         let arguments = context.arguments(call)?;
         let (context, outcome) = evaluate_context(
             self,
@@ -203,9 +310,15 @@ impl Project<'_> {
             arguments,
         )
         .map_err(diagnostic)?;
-        let Backend::Steps(steps) = context.backend else {
+        let Backend::Steps(mut steps) = context.backend else {
             unreachable!()
         };
+        let outcome = outcome.map_err(|failure| {
+            if let Some(hint) = failure.hint {
+                steps.set_failure_hint(hint);
+            }
+            failure.message
+        });
         Ok((steps, outcome))
     }
 }
@@ -218,15 +331,16 @@ pub(super) fn single(
     pos: Position,
     function: FunctionId,
 ) -> Result<(Goal, Option<Term>), Diagnostic> {
-    let context = Writable::new(Backend::Single(goal), project);
+    let context = Writable::new(Backend::Single(goal));
     let (context, outcome) =
         evaluate_context(project, owner, name, pos, function, context, vec![])?;
     let Backend::Single(goal) = context.backend else {
         unreachable!()
     };
-    if let Err(message) = outcome {
+    if let Err(failure) = outcome {
         return Err(
-            Diagnostic::new("ProofError", pos, format!("{name}: {message}"))
+            Diagnostic::new("ProofError", pos, format!("{name}: {}", failure.message))
+                .with_worker_hint(failure.hint.as_ref())
                 .with_proof_state(goal.proof_state()),
         );
     }
@@ -263,21 +377,25 @@ pub(in crate::check::constants) fn operation(
     let args: Vec<_> = args.iter().map(|&i| &values[i]).collect();
     let mut ctx = ctx.borrow_mut();
     budget.charge(ctx.work(op), step.pos)?;
+    let hint = match op {
+        ProofOp::FailWithWorker => {
+            hints::suggestion(&args, &budget.search).map_err(|e| error(e.to_string()))?
+        }
+        ProofOp::EndScope => ctx.callback_hint(),
+        _ => None,
+    };
     let result = ctx
-        .run(op, &output.0.arguments[0], &args)
-        .map_err(|e| error(format!("{e:#}")))?;
+        .run(op, &output.0.arguments[0], &args, budget, step.pos)
+        .map_err(|e| offload::diagnostic(step.pos, e))?;
     Ok(match result {
         Ok(v) => {
             budget.check_fields(step, std::iter::once(&v))?;
             variant(output, "Ok", vec![v])
         }
-        Err(msg) => variant(
+        Err(message) => variant(
             output,
             "Err",
-            vec![Value::Struct(
-                error_type(),
-                Values(vec![Value::String(msg.into())]),
-            )],
+            vec![hints::Failure { message, hint }.value()],
         ),
     })
 }
@@ -290,7 +408,7 @@ fn evaluate_context(
     function: FunctionId,
     context: Writable,
     mut arguments: Vec<Value>,
-) -> Result<(Writable, Result<(), String>), Diagnostic> {
+) -> Result<(Writable, Result<(), hints::Failure>), Diagnostic> {
     let error = |message: &str| Diagnostic::new("ProofError", pos, message);
     let mut budget = Budget::new(project.constants.limits);
     let shared = Rc::new(RefCell::new(context));
@@ -316,9 +434,8 @@ fn evaluate_context(
     };
     let outcome = match (ty.0.variants[tag].name.as_str(), &payload.0[..]) {
         ("Ok", [Value::Null]) => Ok(()),
-        ("Err", [Value::Struct(_, fields)]) if let [Value::String(msg)] = &fields.0[..] => {
-            Err(msg.to_string())
-        }
+        ("Err", [Value::Struct(_, fields)]) => Err(hints::Failure::from_fields(fields)
+            .ok_or_else(|| error("invalid proof strategy error"))?),
         _ => return Err(error("invalid proof strategy result")),
     };
     let ctx = Rc::try_unwrap(shared)

@@ -182,14 +182,9 @@ pub(super) fn operation(
             let child = &program.workers[*worker];
             let worker = workers[*worker];
             let result = &child.steps[child.outputs[0]].ty;
-            let source = &steps[id].source;
-            let prefix = Diagnostic::new("ThreadError", steps[id].pos, "").at(source);
-            let shape = Diagnostic::new(
-                "ShapeError",
-                steps[id].pos,
-                "scoped write must preserve its range",
-            )
-            .at(source);
+            let prefix = steps[id].runtime_error("ThreadError", "");
+            let shape =
+                steps[id].runtime_error("ShapeError", "scoped write must preserve its range");
             let mut code = String::from("{");
             let mut params = vec!["&std::cell::Cell::new(0)".to_owned()];
             for (i, &arg) in args[1..2 + count].iter().enumerate() {

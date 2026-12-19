@@ -105,13 +105,13 @@ End each file with a newline. Combine all three files in the order shown.
 
 ```sh
 cat work/factorial.airr work/exponents.airr work/growth.part > work/growth.airr
-airr check --offline --proof-axioms=lean-compatible --proof-report work/growth.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/growth.airr
 airr query goal work/growth.airr:130:13 --json
 airr query goal work/growth.airr:175:5 --json
 ```
 
 At line 130 the induction hypothesis compares the first factors. Compare the second factors with `Nat::le_succ_of_le`. At line 175, look for `fact((Nat::pow(k, 2) + Nat::pow(k, 2)))` on the right. Try passing k as the last argument to `Exercise_6_3_13a`. This would only advance k steps. Restore `Nat::pow(k, 2)`.
 
-Of the new proofs, `reachStart` and the two exercise results use `propext`. The other four have empty axiom lists.
+All seven new proofs have empty axiom lists.
 
 Next, [sum the squares of the first odd numbers](28-odd-squares.md).

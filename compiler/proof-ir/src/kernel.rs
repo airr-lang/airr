@@ -28,9 +28,9 @@ use cache::{Accepted, Instance};
 pub use library::Library;
 mod cost;
 mod generic;
+mod helpers;
 mod lowering;
 pub use generic::GenericComparison;
-
 pub use cost::{Cost, DeclarationCost, Limit, Profile};
 mod equality;
 mod list;
@@ -214,16 +214,7 @@ impl Pending {
         options: impl Into<ProofOptions>,
     ) -> Result<Checked<'_>> {
         let options = options.into();
-        options
-            .checker(candidate)
-            .check_named(proof, true)
-            .map_err(|e| {
-                if proof == target {
-                    e
-                } else {
-                    AxiomReport::via(target, e)
-                }
-            })?;
+        candidate.check_proposal(target, proof, &options)?;
         let original = self.theorem(target)?;
         let proposed = candidate.theorem(proof)?;
         let mut session = options.goal_session(
@@ -238,6 +229,20 @@ impl Pending {
         session
             .replay(target, candidate, proof)
             .map_err(|e| self.refusal(&session.active, 0, session.diagnostic(&e), e))
+    }
+
+    fn check_proposal(&self, target: &str, proof: &str, options: &ProofOptions) -> Result<()> {
+        options
+            .checker(self)
+            .check_named(proof, true)
+            .map_err(|e| {
+                if proof == target {
+                    e
+                } else {
+                    AxiomReport::via(target, e)
+                }
+            })?;
+        Ok(())
     }
 
     pub(super) fn theorem(&self, name: &str) -> Result<&Declaration> {

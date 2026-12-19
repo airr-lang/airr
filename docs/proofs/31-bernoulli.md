@@ -64,18 +64,18 @@ Try replacing `Real::ofNat(n) * x` by `n * x`. The index needs an explicit conve
 
 ## Allow a negative base
 
-With the [airr_math dependency](30-real-powers.md#reuse-the-proof-from-airr_math),
+With the [airr_math_with_lean dependency](30-real-powers.md#reuse-the-proof-from-airr_math_with_lean),
 you can weaken the premise to `-2 <= x`. At the endpoint the base is −1.
 
 `work/endpoint.airr`
 
 ```rust
 use mathlib::Real
-use airr_math::bernoulli
+use airr_math_with_lean::Real::one_add_mul_le_pow
 
 proof fn endpoint(n: Nat)
     ensures 1 + Real::ofNat(n) * (-2) <= Real::pow(1 + (-2), n)
-by { exact(bernoulli(-2, Real::le_refl(-2), n)) }
+by { exact(one_add_mul_le_pow(-2, Real::le_refl(-2), n)) }
 ```
 
 ```sh

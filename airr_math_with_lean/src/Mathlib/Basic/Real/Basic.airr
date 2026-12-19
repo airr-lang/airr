@@ -1,0 +1,59 @@
+use airr_math::{Monoid, one_add_mul_le_pow_of_sq_nonneg}
+
+pub proof fn instMonoid()
+    ensures ((forall |x: Real| 1 * x == x) && (forall |x: Real| x * 1 == x))
+        && ((forall |x: Real, y: Real, z: Real| x * y * z == x * (y * z))
+        && ((forall |x: Real| Real::pow(x, 0) == 1)
+        && (forall |n: Nat, x: Real| Real::pow(x, Nat::succ(n)) == Real::pow(x, n) * x)))
+by {
+    apply(And::intro)
+    exact(And::intro(Real::one_mul, Real::mul_one))
+    apply(And::intro)
+    exact(Real::mul_assoc)
+    apply(And::intro)
+    exact(Real::pow_zero)
+    intro(n, x)
+    exact(Real::pow_succ(x, n))
+}
+
+# Specialize the monoid law to real multiplication.
+pub proof fn pow_add(a: Real, m: Nat)
+    ensures forall |n: Nat|
+        Real::pow(a, m + n) == Real::pow(a, m) * Real::pow(a, n)
+by {
+    intro(n)
+    exact(Monoid::pow_add(Real, 1, |x| |y| x * y, |x| |k| Real::pow(x, k),
+        a, m, Real::mul_one, Real::mul_assoc, Real::pow_zero, Real::pow_succ, n))
+}
+
+pub proof fn one_add_mul_le_pow(x: Real)
+    requires above: -2 <= x
+    ensures forall |n: Nat| 1 + Real::ofNat(n) * x <= Real::pow(1 + x, n)
+by {
+    apply(one_add_mul_le_pow_of_sq_nonneg, Real, 0, 1, |a| |b| a + b, |a| |b| a * b,
+        |a| |b| a <= b, |i| Real::ofNat(i), |a| |k| Real::pow(a, k), x, Real::add_zero,
+        Real::add_comm, Real::add_assoc, Real::mul_assoc, Real::zero_mul, Real::one_mul,
+        Real::mul_one, Real::add_mul, Real::mul_add, Real::le_trans, Real::le_refl,
+        Real::le_add_of_nonneg_right, Real::mul_le_mul_of_nonneg_right, Eq::refl(Real::ofNat(0)),
+        Real::ofNat_succ, Real::pow_zero, Real::pow_succ, Real::sq_nonneg(x), Real::sq_nonneg(1 + x))
+    rw(Real::add_assoc(1, 1, x).symm(), Real::one_add_one())
+    exact(Real::nonneg_of_neg_le(above))
+}
+
+# The sum includes both 0 and n.
+pub proof fn mul_sum(f: fn(Nat) -> Real, c: Real)
+    ensures forall |n: Nat|
+        Real::sum_from_zero(|i| c * f(i), n) == c * Real::sum_from_zero(f, n)
+by {
+    intro(n)
+    induction(n) {
+        zero => {
+            rw(Real::sum_from_zero_base(|i| c * f(i)), Real::sum_from_zero_base(f))
+        },
+        succ(k, ih) => {
+            rw(Real::sum_from_zero_step(|i| c * f(i), k), ih)
+            rw(Real::sum_from_zero_step(f, k),
+                Real::mul_add(c, Real::sum_from_zero(f, k), f(Nat::succ(k))))
+        },
+    }
+}

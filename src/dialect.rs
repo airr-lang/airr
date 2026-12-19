@@ -1,10 +1,8 @@
-mod compaction;
-mod element_writes;
-mod hash_entries;
 pub(crate) mod tile;
-mod word_maps;
-pub use word_maps::{WordAccess, WordOp};
+#[cfg(feature = "mlir")]
+pub(crate) use crate::rewrites::{Rewrites, WordAccess, WordOp};
 
+#[cfg(feature = "mlir")]
 use crate::check::{Checked, Instruction, Terminator};
 use crate::diagnostic::{Diagnostic, Position};
 use crate::value::{ClosureType, Element, EnumType, Operator, RecordType, Ty, Value as AirValue};
@@ -39,26 +37,6 @@ use pliron::{
 };
 #[cfg(feature = "mlir")]
 use std::collections::HashSet;
-
-pub(crate) struct Rewrites {
-    pub instructions: std::collections::HashMap<usize, Instruction>,
-    pub word_maps: std::collections::HashMap<usize, WordAccess>,
-    pub map_lengths: std::collections::HashMap<usize, usize>,
-}
-
-impl Rewrites {
-    pub fn analyze(program: &Checked) -> Self {
-        let mut instructions = compaction::rewrites(program);
-        element_writes::specialize(program, &mut instructions);
-        let mut map_lengths = std::collections::HashMap::new();
-        let word_maps = hash_entries::specialize(program, &mut instructions, &mut map_lengths);
-        Self {
-            instructions,
-            word_maps,
-            map_lengths,
-        }
-    }
-}
 
 #[pliron_type(name = "airr.scalar", format = "$0", generate_get = true)]
 #[derive(Hash, PartialEq, Eq, Debug)]

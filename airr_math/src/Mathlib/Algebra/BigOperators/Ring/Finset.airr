@@ -1,0 +1,67 @@
+use crate::Mathlib::Algebra::BigOperators::Group::Finset::Defs::map_sum
+use crate::Mathlib::Algebra::Ring::Defs::NonUnitalNonAssocSemiring
+
+mod proof_instances {
+    pub use super::mul_sum_range as mul_sum
+    pub use super::sum_mul_range as sum_mul
+}
+
+pub proof fn mul_sum<A: Type>(
+    zero: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, c: A, f: fn(Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires mul_zero: mul(c, zero) == zero
+    requires mul_add: forall |x: A, y: A| mul(c, add(x, y)) == add(mul(c, x), mul(c, y))
+    ensures forall |n: Nat| sum(|i| mul(c, f(i)), n) == mul(c, sum(f, n))
+by {
+    intro(n)
+    exact(map_sum(A, A, zero, zero, add, add, sum, sum,
+        |x| mul(c, x), f, base, base, step, step, mul_zero, mul_add, n))
+}
+
+pub proof fn sum_mul<A: Type>(
+    zero: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, c: A, f: fn(Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires zero_mul: mul(zero, c) == zero
+    requires add_mul: forall |x: A, y: A| mul(add(x, y), c) == add(mul(x, c), mul(y, c))
+    ensures forall |n: Nat| sum(|i| mul(f(i), c), n) == mul(sum(f, n), c)
+by {
+    intro(n)
+    exact(map_sum(A, A, zero, zero, add, add, sum, sum,
+        |x| mul(x, c), f, base, base, step, step, zero_mul, add_mul, n))
+}
+
+# For a range, the length n stands for Finset.range n. The short calls
+# distribute multiplication in the same direction as Mathlib.
+pub proof fn mul_sum_range<R: NonUnitalNonAssocSemiring>(
+    n: Nat, f: fn(Nat) -> R, a: R, sum: fn(fn(Nat) -> R, Nat) -> R
+)
+    requires empty: forall |g: fn(Nat) -> R| sum(g, 0) == 0
+    requires push: forall |g: fn(Nat) -> R, k: Nat| sum(g, Nat::succ(k)) == sum(g, k) + g(k)
+    ensures a * sum(f, n) == sum(|i| a * f(i), n)
+by {
+    rw(mul_sum(R, 0, R::add, R::mul, sum, a, f, empty, push,
+        R::mul_zero(a), R::left_distrib(a), n))
+}
+
+# Fix the last argument of right_distrib to obtain the map law used by sum_mul.
+proof fn add_mul_right<A: Type>(add: fn(A, A) -> A, mul: fn(A, A) -> A, a: A)
+    requires law: forall |x: A, y: A, z: A| mul(add(x, y), z) == add(mul(x, z), mul(y, z))
+    ensures forall |x: A, y: A| mul(add(x, y), a) == add(mul(x, a), mul(y, a))
+by { intro(x, y) exact(law(x, y, a)) }
+
+pub proof fn sum_mul_range<R: NonUnitalNonAssocSemiring>(
+    n: Nat, f: fn(Nat) -> R, a: R, sum: fn(fn(Nat) -> R, Nat) -> R
+)
+    requires empty: forall |g: fn(Nat) -> R| sum(g, 0) == 0
+    requires push: forall |g: fn(Nat) -> R, k: Nat| sum(g, Nat::succ(k)) == sum(g, k) + g(k)
+    ensures sum(f, n) * a == sum(|i| f(i) * a, n)
+by {
+    rw(sum_mul(R, 0, R::add, R::mul, sum, a, f, empty, push, R::zero_mul(a),
+        add_mul_right(R, R::add, R::mul, a, R::right_distrib), n))
+}

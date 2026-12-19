@@ -1,0 +1,85 @@
+use crate::Init::Data::Nat::Basic::{
+    add_assoc, add_lt_add, mul_add, mul_assoc, mul_comm, mul_le_mul_left, mul_one, succ_le_of_lt
+}
+use crate::Init::Data::Nat::Div::Basic::div_mod_of_split
+use crate::Init::Data::Nat::Lemmas::{block_index, div_mod_unique, exists_eq_add_of_le, lt_of_add_lt_add_left}
+use crate::Lean::Meta::Tactic::Assert::have_eq
+
+# A row of width cols occupies exactly one block.
+pub proof fn row_major_lt(rows: Nat, cols: Nat, row: Nat, col: Nat)
+    requires inside: row < rows
+    requires lane: col < cols
+    ensures row * cols + col < rows * cols
+by {
+    rw(mul_comm(row, cols), mul_comm(rows, cols))
+    exact(block_index(row, col, cols, cols * rows, lane, mul_le_mul_left(cols, succ_le_of_lt(inside))))
+}
+
+# The same split recovers two base-256 digits from a packed value.
+pub proof fn row_major_div_mod(cols: Nat, row: Nat, col: Nat)
+    requires lane: col < cols
+    ensures (row * cols + col) / cols == row && (row * cols + col) % cols == col
+by {
+    apply(div_mod_of_split)
+    rw(mul_comm(cols, row))
+    exact(lane)
+}
+
+proof fn sum_excess_lt(a: Nat, b: Nat, d: Nat, rest: Nat)
+    requires left: a < d
+    requires right: b < d
+    requires sum: a + b == d + rest
+    ensures rest < d
+by {
+    apply(lt_of_add_lt_add_left(n = d))
+    rw(sum.symm())
+    exact(add_lt_add(left, right))
+}
+
+proof fn one_block(d: Nat, q: Nat, r: Nat, rest: Nat)
+    requires inside: r < d
+    requires small: rest < d
+    requires same: d * q + r == d + rest
+    ensures q == 1 && r == rest
+by {
+    apply(div_mod_unique, d, q, r, 1, rest, inside, small)
+    rw(mul_one(d))
+    exact(same)
+}
+
+# Two in-range addends can cross the limit only once.
+pub proof fn add_mod_of_carry(a: Nat, b: Nat, d: Nat, q: Nat, r: Nat)
+    requires left: a < d
+    requires right: b < d
+    requires carry: d <= a + b
+    requires inside: r < d
+    requires split: a + b == d * q + r
+    ensures q == 1 && a + b == d + r
+by {
+    apply(Exists::elim, exists_eq_add_of_le(carry))
+    intro(rest)
+    intro(sum)
+    small: rest < d := sum_excess_lt(a, b, d, rest, left, right, sum)
+    have_eq(Iff::intro, split, d + rest)
+    rw(split.symm(), sum)
+    intro(same)
+    pair: q == 1 && r == rest := one_block(d, q, r, rest, inside, small, same)
+    apply(And::intro, And::left(pair))
+    rw(And::right(pair))
+    exact(sum)
+}
+
+# Dropping high bits in two stages gives a valid split at the smaller width.
+pub proof fn narrow_twice(n: Nat, d: Nat, width: Nat, factor: Nat, hi: Nat,
+                          mid: Nat, q: Nat, lo: Nat)
+    requires multiple: width == d * factor
+    requires first: n == width * hi + mid
+    requires second: mid == d * q + lo
+    requires inside: lo < d
+    ensures n == d * (factor * hi + q) + lo && lo < d
+by {
+    apply(And::intro)
+    rw(first, multiple, second, mul_assoc(d, factor, hi), mul_add(d, factor * hi, q),
+        add_assoc(d * (factor * hi), d * q, lo))
+    exact(inside)
+}

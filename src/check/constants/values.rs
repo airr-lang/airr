@@ -73,6 +73,7 @@ impl Compiler<'_, '_> {
 pub(super) enum Destination {
     Local,
     Runtime,
+    Script,
 }
 
 pub(super) fn materializable(ty: &Ty) -> bool {
@@ -120,8 +121,16 @@ impl Destination {
             }
             Ty::Struct(_) if is_proof_handle(ty) => match self {
                 Self::Local => Ok(()),
-                Self::Runtime => Err(format!("proof handle {ty:?}")),
+                Self::Runtime | Self::Script => Err(format!("proof handle {ty:?}")),
             },
+            // The checker inlines calls. Iterator adapters can carry closures
+            // as data, but all captures must be supported by the interpreter.
+            Ty::Closure(c) if matches!(self, Self::Script) => {
+                for capture in &c.0.captures {
+                    self.visit(&capture.ty)?;
+                }
+                Ok(())
+            }
             Ty::Struct(s)
                 if s.is_tuple()
                     || (s.0.module != "<builtin>"

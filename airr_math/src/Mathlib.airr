@@ -1,0 +1,73 @@
+pub mod Algebra {
+    pub mod BigOperators {
+        pub mod Group {
+            pub mod List {
+                pub mod Basic
+            }
+            pub mod Finset {
+                pub mod Basic
+                pub mod Defs
+            }
+        }
+        pub mod Intervals
+        pub mod Ring {
+            pub mod Finset
+        }
+    }
+    pub mod Group {
+        pub mod Basic
+        pub mod Commute {
+            pub mod Defs
+        }
+        pub mod DivInvMonoid
+        pub mod Monoid
+        pub mod Nat {
+            pub mod Defs
+        }
+    }
+    pub mod GroupWithZero {
+        pub mod Defs
+    }
+    pub mod Ring {
+        pub mod Defs
+        pub mod Nat
+    }
+    pub mod Order {
+        pub mod Ring {
+            pub mod Pow
+        }
+    }
+}
+pub mod Basic {
+    pub mod Logic {
+        pub mod Basic
+    }
+}
+pub mod Data {
+    pub mod Fin {
+        pub mod Basic
+    }
+    pub mod List {
+        pub mod Pairwise
+    }
+    pub mod Nat {
+        pub mod Cast {
+            pub mod Basic
+            pub mod Defs
+        }
+        pub mod Find
+        pub mod Init
+        pub mod Log
+        pub mod ModEq
+    }
+    pub mod Set {
+        pub mod Basic
+        pub mod Image
+    }
+}
+pub mod Order {
+    pub mod Monotone {
+        pub mod Defs
+    }
+}
+pub mod Tactic

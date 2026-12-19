@@ -1,0 +1,68 @@
+use crate::Init::Prelude::{le_refl, le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_lt_of_le, lt_succ_self, lt_trans}
+use crate::Init::Data::Nat::Basic::{
+    eq_zero_of_le_zero, le_of_eq, le_of_not_gt, lt_succ_of_lt, mul_assoc, mul_comm, mul_le_mul_right,
+    mul_one, pow_succ, pow_zero
+}
+use crate::Init::Data::Nat::Lemmas::le_mul_of_pos_left
+
+# w(i) is the interval width after i comparisons. Every step may
+# discard more than half, e.g. when the pivot itself is discarded.
+pub proof fn halving_width_le(w: fn(Nat) -> Nat, k: Nat)
+    ensures (forall |i: Nat| i < k -> w(Nat::succ(i)) * 2 <= w(i)) ->
+        w(k) * Nat::pow(2, k) <= w(0)
+by {
+    induction(k) {
+        zero => {
+            intro(step)
+            rw(pow_zero(2), mul_one(w(0)))
+            exact(le_refl(w(0)))
+        },
+        succ(j, ih) => {
+            intro(step)
+            rw(pow_succ(2, j), mul_comm(Nat::pow(2, j), 2),
+                mul_assoc(w(Nat::succ(j)), 2, Nat::pow(2, j)).symm())
+            apply(le_trans, mul_le_mul_right(Nat::pow(2, j), step(j, lt_succ_self(j))))
+            apply(ih)
+            intro(i, inside)
+            exact(step(i, lt_succ_of_lt(inside)))
+        },
+    }
+}
+
+# If the next comparison is actually made, the interval is still nonempty.
+pub proof fn pow_two_le_of_round(w: fn(Nat) -> Nat, rounds: Nat, k: Nat)
+    requires step: forall |i: Nat| i < rounds -> w(Nat::succ(i)) * 2 <= w(i)
+    requires live: forall |i: Nat| i < rounds -> 0 < w(i)
+    requires inside: k < rounds
+    ensures Nat::pow(2, k) <= w(0)
+by {
+    apply(le_trans, le_mul_of_pos_left(Nat::pow(2, k), live(k, inside)))
+    apply(halving_width_le, w, k)
+    intro(i, before)
+    exact(step(i, lt_trans(before, inside)))
+}
+
+# For n > 0 choose bits = floor(log2(n)) + 1. For n = 0 choose bits = 0.
+pub proof fn halving_steps_le(w: fn(Nat) -> Nat, rounds: Nat, bits: Nat)
+    requires step: forall |i: Nat| i < rounds -> w(Nat::succ(i)) * 2 <= w(i)
+    requires live: forall |i: Nat| i < rounds -> 0 < w(i)
+    requires fits: w(0) < Nat::pow(2, bits)
+    ensures rounds <= bits
+by {
+    apply(le_of_not_gt)
+    intro(extra)
+    exact(lt_irrefl(Nat::pow(2, bits),
+        lt_of_le_of_lt(pow_two_le_of_round(w, rounds, bits, step, live, extra), fits)))
+}
+
+# The empty case only needs the condition for starting a round.
+pub proof fn halving_steps_zero(w: fn(Nat) -> Nat, rounds: Nat)
+    requires live: forall |i: Nat| i < rounds -> 0 < w(i)
+    requires empty: w(0) == 0
+    ensures rounds == 0
+by {
+    apply(eq_zero_of_le_zero)
+    apply(le_of_not_gt)
+    intro(start)
+    exact(lt_irrefl(0, lt_of_lt_of_le(live(0, start), le_of_eq(empty))))
+}

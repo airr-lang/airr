@@ -1,0 +1,90 @@
+# Close only the current goal by a local hypothesis or reflexivity.
+pub const fn trivial(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    target := ctx.get_main_target()?
+    match ctx.find_local_decl_with_type(target)? {
+        Some(h) => return ctx.close_main_goal(h.term()),
+        None => NULL,
+    }
+    let (a, b) = match target.as_eq() {
+        Ok(sides) => sides,
+        Err(_) => return ctx.fail("no matching local hypothesis"),
+    }
+    if !ctx.is_def_eq(a, b)? {
+        return ctx.fail("no local proof and the sides are not definitionally equal")
+    }
+    proof := ctx.mk_eq_refl(a)?
+    ctx.close_main_goal(proof)
+}
+
+const fn apply_and_solve(mut ctx: ProofContext, rule: Expr) -> Result<Null, ProofError> {
+    ctx.apply(rule)?
+    ctx.all_goals(trivial)
+}
+
+pub const fn apply_then_trivial(mut ctx: ProofContext, rule: Expr) -> Result<Null, ProofError> {
+    ctx.focus_and_done(apply_and_solve, rule)
+}
+
+# Search the main goal only. The caller's other goals stay outside the search.
+pub const fn solveByElim(mut ctx: ProofContext, rules: Vec<Expr>) -> Result<Null, ProofError> {
+    ctx.focus_and_done(search, rules)
+}
+
+# Try shorter proofs first. Each saved state precedes one rule application.
+const fn search(mut ctx: ProofContext, rules: Vec<Expr>) -> Result<Null, ProofError> {
+    root := ctx.save_state()?
+    match trivial(mut ctx) {
+        Ok(_) => return Ok(NULL),
+        Err(_) => NULL,
+    }
+    attempts := 0
+    # Count rule applications across the whole proof of this goal.
+    for (limit in 1..5) {
+        states := vec![root; 4]
+        choices := vec![0; 4]
+        depth := 1
+        deeper := false
+        while depth > 0 {
+            slot := depth.wrapping_sub(1)
+            index := choices[slot]
+            if index == length(rules) {
+                depth = slot
+                next
+            }
+            if attempts == 64 {
+                ctx.restore(root)?
+                return ctx.fail("rule search exhausted 64 attempts")
+            }
+            attempts = attempts.wrapping_add(1)
+            choices[slot] = index.wrapping_add(1)
+            ctx.restore(states[slot])?
+            target := ctx.get_main_target()?
+            count := length(ctx.get_unsolved_goals()?)
+            match ctx.apply(rules[index]) {
+                Err(_) => { next },
+                Ok(_) => NULL,
+            }
+            # An identity rule would otherwise just visit the same target again.
+            if length(ctx.get_unsolved_goals()?) == count && ctx.get_main_target()?.same_expr(target) {
+                next
+            }
+            while length(ctx.get_unsolved_goals()?) > 0 {
+                match trivial(mut ctx) {
+                    Ok(_) => NULL,
+                    Err(_) => { break },
+                }
+            }
+            if length(ctx.get_unsolved_goals()?) == 0 { return Ok(NULL) }
+            if depth == limit {
+                deeper = true
+                next
+            }
+            states[depth] = ctx.save_state()?
+            choices[depth] = 0
+            depth = depth.wrapping_add(1)
+        }
+        if !deeper { break }
+    }
+    ctx.restore(root)?
+    ctx.fail("no proof within four rule applications")
+}

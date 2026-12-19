@@ -1,6 +1,50 @@
 use super::{Diagnostic, Item, NativeType, Project, module_error};
 
 impl Project<'_> {
+    /// Enumerate proofs using the spelling available to a caller of this module.
+    /// Resolve glob members again so an ambiguous or shadowed name cannot leak in.
+    #[cfg(feature = "query")]
+    pub(crate) fn imported_proofs(
+        &self,
+        owner: usize,
+    ) -> impl Iterator<Item = (usize, usize, String)> {
+        self.modules[owner]
+            .file
+            .imports
+            .iter()
+            .flat_map(move |import| {
+                let path = import.path.strip_suffix(&["*"]).unwrap_or(&import.path);
+                let (single, module) = match self.path(owner, path, false) {
+                    Ok(Item::Proof(m, i)) => (Some((m, i, import.alias.to_owned())), None),
+                    Ok(Item::Module(id)) => (None, Some(&self.modules[id])),
+                    _ => (None, None),
+                };
+                let members = module.into_iter().flat_map(|m| {
+                    let local = m
+                        .file
+                        .proofs
+                        .iter()
+                        .filter(|d| d.public)
+                        .map(|d| d.proof.name());
+                    let exported = m.exports.iter().filter_map(|(&name, item)| {
+                        matches!(item, Item::Proof(..)).then_some(name)
+                    });
+                    local.chain(exported)
+                });
+                single.into_iter().chain(members.filter_map(move |name| {
+                    let spelling = if import.alias == "*" {
+                        name.to_owned()
+                    } else {
+                        format!("{}::{name}", import.alias)
+                    };
+                    match self.resolve_item(owner, &spelling, import.pos, None) {
+                        Ok(Some(Item::Proof(m, i))) => Some((m, i, spelling)),
+                        _ => None,
+                    }
+                }))
+            })
+    }
+
     // Keep the original item so a re-export of a trait, a type, or a generic
     // function has the same identity and defining scope at every entry point.
     pub(super) fn collect_exports(&mut self) -> Result<(), Diagnostic> {

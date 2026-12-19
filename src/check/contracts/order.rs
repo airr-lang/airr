@@ -172,8 +172,12 @@ pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
     let mut laws = HashMap::new();
     for (owner, module) in project.modules.iter().enumerate() {
         for (index, tr) in module.file.traits.iter().enumerate() {
-            if !tr.laws.is_empty() {
-                let id = TraitId { owner, index };
+            let id = TraitId { owner, index };
+            if crate::modules::instances::algebraic(tr) {
+                project
+                    .validate_algebraic(id)
+                    .map_err(|e| error(tr.pos, format!("{e:#}")).in_file(&module.source))?;
+            } else if !tr.laws.is_empty() {
                 laws.insert(
                     id,
                     schemas(project, id).map_err(|e| e.in_file(&module.source))?,
@@ -185,6 +189,13 @@ pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
         for imp in &module.file.implementations {
             let id = project.trait_id(owner, &imp.trait_name, imp.pos)?;
             let decl = project.trait_decl(id);
+            if crate::modules::instances::algebraic(decl) {
+                return Err(error(
+                    imp.pos,
+                    "runtime impl cannot supply algebraic proof members yet",
+                )
+                .in_file(&module.source));
+            }
             if decl.laws.is_empty() && imp.laws.is_empty() {
                 continue;
             }

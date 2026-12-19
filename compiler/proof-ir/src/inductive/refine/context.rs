@@ -2,12 +2,16 @@
 //! No tactic or snapshot survives in the emitted proof.
 use super::rewrite::Rewrite;
 use super::*;
+mod expressions;
+mod goals;
+mod search;
 
 struct Snapshot {
     parts: Vec<Part>,
     goals: Vec<(Id, Id)>,
     exprs: usize,
     names: usize,
+    levels: usize,
 }
 
 /// An isolated first-order invocation. Indices are local to the invocation.
@@ -26,21 +30,17 @@ pub struct Refinement {
     hypotheses: Vec<(Id, Id)>,
     fuel: usize,
     saved: Vec<Snapshot>,
+    focused: Vec<goals::Focus>,
+    failure_hint: Option<crate::WorkerHint>,
 }
 
 impl Attempt<'_> {
-    pub(super) fn run_context(
-        &mut self,
-        call: &ProofCall,
-        slots: &[Id],
-        script: &mut Script<'_, '_>,
-        optional: bool,
-    ) -> Result<()> {
+    fn refinement(&mut self, slots: &[Id], script: &Script<'_, '_>) -> Result<Refinement> {
         *self.fuel = self
             .fuel
             .checked_sub(self.b.exprs.len() + self.parts.len() + self.goals.len() + slots.len())
             .context("proof refinement work limit exceeded")?;
-        let mut ctx = Refinement {
+        Ok(Refinement {
             path: script.path.to_owned(),
             statement: script.statement,
             options: script.select.options.clone(),
@@ -54,7 +54,101 @@ impl Attempt<'_> {
             hypotheses: vec![],
             fuel: *self.fuel,
             saved: vec![],
+            focused: vec![],
+            failure_hint: None,
+        })
+    }
+
+    // An explicit reflexivity proof only needs a read-only comparison.
+    // Avoid cloning the whole elaboration environment for each side.
+    pub(super) fn convertible(
+        &mut self,
+        a: Id,
+        b: Id,
+        path: &str,
+        statement: (ExprId, usize),
+        options: &ProofOptions,
+    ) -> Result<bool> {
+        let start = self.b.exprs.len();
+        let names = self.b.names.len();
+        let levels = self.b.levels.len();
+        let terms = self
+            .emit(a, 0)
+            .and_then(|left| self.emit(b, 0).map(|right| [left, right]));
+        let result = match terms {
+            Ok([left, right]) => self.compare_closed(left, right, path, statement, options),
+            Err(e) if e.is::<Mismatch>() => Ok(false),
+            Err(e) => Err(e),
         };
+        self.b.exprs.truncate(start);
+        self.b.names.truncate(names);
+        self.b.levels.truncate(levels);
+        result
+    }
+
+    fn compare_closed(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        path: &str,
+        statement: (ExprId, usize),
+        options: &ProofOptions,
+    ) -> Result<bool> {
+        // Charge the source and the closing binders. The immutable library
+        // is not copied. The kernel meters its actual use on every request.
+        *self.fuel = self
+            .fuel
+            .checked_sub(self.b.source_terms() + 3 * self.telescope.len())
+            .context("proof refinement work limit exceeded")?;
+        let env = &mut *self.b;
+        let [left, right] = [left, right].map(|mut body| {
+            for &(name, ty) in self.telescope.iter().rev() {
+                body = env.binder(name, ty, body, BinderInfo::Default, true);
+            }
+            body
+        });
+        let name = env.path(path)?;
+        // The temporary declaration reserves the original theorem, just like
+        // into_goal. No proof under construction can be used as evidence.
+        let (mut ty, count) = statement;
+        // A Sort(_) or Type(_) binder contributes its own universe.
+        // Keep the parameters in their original binder order.
+        let levels = self.telescope[..count]
+            .iter()
+            .filter_map(|&(_, domain)| {
+                if let Expr::Sort(u) = env.exprs[domain.0]
+                    && let Some((p, _)) = env.level_parameter(u)
+                {
+                    return Some(p);
+                }
+                None
+            })
+            .collect::<indexmap::IndexSet<_>>();
+        for &(name, domain) in self.telescope[..count].iter().rev() {
+            ty = env.pi(name, domain, ty);
+        }
+        env.declare(
+            name,
+            levels.into_iter().collect(),
+            ty,
+            Kind::Theorem {
+                value: ty,
+                all: vec![name],
+            },
+        )?;
+        let result = env.with_pending(|input| input.convertible(path, left, right, options));
+        env.declarations.pop();
+        result
+    }
+
+    pub(super) fn run_context(
+        &mut self,
+        call: &ProofCall,
+        slots: &[Id],
+        script: &mut Script<'_, '_>,
+        optional: bool,
+    ) -> Result<()> {
+        let mut ctx = self.refinement(slots, script)?;
         ctx.hypotheses = ctx.with_attempt(|a, slots| {
             let mut hyps = vec![];
             for (i, &slot) in slots.iter().enumerate() {
@@ -80,6 +174,7 @@ impl Attempt<'_> {
             Ok(hyps)
         })?;
         let (ctx, outcome) = (script.select.context)(script.path, call, ctx)?;
+        ensure!(ctx.focused.is_empty(), "unfinished proof callback");
         *self.fuel = ctx.fuel;
         if optional && outcome.is_err() {
             return Ok(());
@@ -89,11 +184,22 @@ impl Attempt<'_> {
         *self.b = ctx.b;
         self.parts = ctx.parts;
         self.goals = ctx.goals;
-        outcome.map_err(|why| Mismatch(format!("{}: {why}", call.action.text)).into())
+        outcome.map_err(|why| {
+            let error = anyhow::Error::new(Mismatch(format!("{}: {why}", call.action.text)));
+            match ctx.failure_hint {
+                Some(hint) => error.context(hint),
+                None => error,
+            }
+        })
     }
 }
 
 impl Refinement {
+    /// Only the final failing alternative can contribute a diagnostic hint.
+    pub fn set_failure_hint(&mut self, hint: crate::WorkerHint) {
+        self.failure_hint = Some(hint);
+    }
+
     fn with_attempt<T>(
         &mut self,
         f: impl FnOnce(&mut Attempt<'_>, &[Id]) -> Result<T>,
@@ -152,6 +258,7 @@ impl Refinement {
             goals: self.goals.clone(),
             exprs: self.b.exprs.len(),
             names: self.b.names.len(),
+            levels: self.b.levels.len(),
         })
     }
 
@@ -160,6 +267,7 @@ impl Refinement {
         self.goals = state.goals;
         self.b.exprs.truncate(state.exprs);
         self.b.names.truncate(state.names);
+        self.b.levels.truncate(state.levels);
     }
 
     pub fn save(&mut self) -> Result<usize> {
@@ -178,19 +286,27 @@ impl Refinement {
         self.goals.clone_from(&s.goals);
         self.b.exprs.truncate(s.exprs);
         self.b.names.truncate(s.names);
+        self.b.levels.truncate(s.levels);
         self.saved.truncate(id + 1);
         Ok(())
     }
 
     // A failed unification may already have filled shared holes. Roll back
     // even if the AirR tactic catches the failure and continues searching.
-    fn trial(
+    fn trial<T>(
         &mut self,
-        f: impl FnOnce(&mut Attempt<'_>, &[Id]) -> Result<()>,
-    ) -> Result<Result<(), String>> {
+        f: impl FnOnce(&mut Attempt<'_>, &[Id]) -> Result<T>,
+    ) -> Result<Result<T, String>> {
+        self.transaction(|ctx| ctx.with_attempt(f))
+    }
+
+    fn transaction<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<Result<T, String>> {
         let checkpoint = self.snapshot()?;
-        match self.with_attempt(f) {
-            Ok(()) => Ok(Ok(())),
+        match f(self) {
+            Ok(value) => Ok(Ok(value)),
             Err(e) if e.is::<Mismatch>() => {
                 self.rollback(checkpoint);
                 Ok(Err(e.to_string()))
@@ -202,52 +318,45 @@ impl Refinement {
     pub fn is_def_eq(&mut self, a: Id, b: Id) -> Result<bool> {
         self.check(a)?;
         self.check(b)?;
-        if self.trial(|ctx, _| ctx.unify(a, b))?.is_ok() {
+        let matched = self.transaction(|ctx| {
+            let mut assigned = std::collections::HashSet::new();
+            ctx.with_attempt(|attempt, _| {
+                attempt.unify_tracking(a, b, |hole| {
+                    assigned.insert(hole);
+                })
+            })?;
+            if !assigned.is_empty() && ctx.assigned_goal(&assigned) {
+                bail!(Mismatch("unification cannot fill a pending goal".into()));
+            }
+            Ok(())
+        })?;
+        if matched.is_ok() {
             return Ok(true);
         }
-        // After rolling back a partial match, the kernel can compare terms
-        // with no remaining holes (e.g. 2 + 3 and 5). Close both over exactly
-        // the current telescope, including any branch-local hypotheses.
-        let start = self.b.exprs.len();
-        let terms = self.with_attempt(|ctx, _| Ok([ctx.emit(a, 0)?, ctx.emit(b, 0)?]));
-        let [left, right] = match terms {
-            Ok(ids) => ids,
-            Err(e) if e.is::<Mismatch>() => {
-                self.b.exprs.truncate(start);
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
-        };
-        self.fuel = self
-            .fuel
-            .checked_sub(self.b.exprs.len() + 3 * self.telescope.len())
-            .context("proof refinement work limit exceeded")?;
-        let mut env = self.b.clone();
-        self.b.exprs.truncate(start);
-        let [left, right] = [left, right].map(|mut body| {
-            for &(name, ty) in self.telescope.iter().rev() {
-                body = env.binder(name, ty, body, BinderInfo::Default, true);
-            }
-            body
-        });
-        let name = env.path(&self.path)?;
-        // The temporary arena reserves the original theorem, just like
-        // into_goal. No proof under construction can be used as evidence.
-        let (mut ty, count) = self.statement;
-        for &(name, domain) in self.telescope[..count].iter().rev() {
-            ty = env.pi(name, domain, ty);
+        self.convertible(a, b)
+    }
+
+    /// Treat unsolved variables as rigid. Never assign a shared hole.
+    pub fn is_def_eq_readonly(&mut self, a: Id, b: Id) -> Result<bool> {
+        self.check(a)?;
+        self.check(b)?;
+        if self.with_attempt(|ctx, _| ctx.identical(a, b))? {
+            return Ok(true);
         }
-        env.declare(
-            name,
-            vec![],
-            ty,
-            Kind::Theorem {
-                value: ty,
-                all: vec![name],
-            },
-        )?;
-        env.pending()
-            .convertible(&self.path, left, right, &self.options)
+        self.convertible(a, b)
+    }
+
+    /// Probe the assigning comparison, undoing even a successful match.
+    pub fn can_unify(&mut self, a: Id, b: Id) -> Result<bool> {
+        let state = self.snapshot()?;
+        let result = self.is_def_eq(a, b);
+        self.rollback(state);
+        result
+    }
+
+    fn convertible(&mut self, a: Id, b: Id) -> Result<bool> {
+        let (path, statement, options) = (self.path.clone(), self.statement, self.options.clone());
+        self.with_attempt(|ctx, _| ctx.convertible(a, b, &path, statement, &options))
     }
 
     pub fn sides(&mut self, ty: Id) -> Result<Option<[Id; 2]>> {
@@ -271,6 +380,12 @@ impl Refinement {
     /// Use the same typed application and rollback as
     /// `apply(Exists::intro, n)`. The instantiated body remains a goal.
     pub fn witness(&mut self, n: u64) -> Result<Result<(), String>> {
+        self.witness_nat_literal(&n.to_string())
+    }
+
+    /// Validate the complete decimal literal before constructing a proof path.
+    pub fn witness_nat_literal(&mut self, digits: &str) -> Result<Result<(), String>> {
+        Builder::check_nat_literal(digits)?;
         self.apply(
             &[
                 ProofPath {
@@ -279,7 +394,7 @@ impl Refinement {
                     arity: 1,
                 },
                 ProofPath {
-                    text: n.to_string(),
+                    text: digits.into(),
                     token: 0,
                     arity: 0,
                 },
@@ -331,6 +446,23 @@ impl Refinement {
         })
     }
 
+    /// Omit just the new arguments fixed by matching the conclusion.
+    /// Ordinary apply keeps these goals for scripts that supply them explicitly.
+    pub fn apply_inferred(&mut self, terms: &[ProofPath]) -> Result<Result<(), String>> {
+        let siblings = self
+            .goals
+            .len()
+            .checked_sub(1)
+            .context("no remaining proof goal")?;
+        let result = self.apply(terms, true)?;
+        if result.is_ok() {
+            let mut pending = self.goals.split_off(siblings);
+            pending.retain(|&(arg, _)| matches!(self.parts[arg], Part::Hole(None)));
+            self.goals.extend(pending);
+        }
+        Ok(result)
+    }
+
     pub fn rewrite(&mut self, rule: &[ProofPath]) -> Result<Result<bool, String>> {
         self.probe_rewrite(Rewrite::Rule(rule))
     }
@@ -367,7 +499,43 @@ impl Refinement {
         weights: &[i64],
     ) -> Result<Result<(), String>> {
         let hypotheses = self.hypotheses.clone();
-        self.trial(|a, slots| a.nat_combination(slots, &hypotheses, rules, weights))
+        self.trial(|a, slots| a.nat_combination(slots, &hypotheses, rules, weights, None))
+    }
+
+    /// A positive common denominator followed by one numerator per premise.
+    /// The last rule cancels the positive factor after normalization.
+    pub fn nat_scaled_combination(
+        &mut self,
+        rules: &[&str],
+        certificate: &[i64],
+    ) -> Result<Result<(), String>> {
+        let Some((&denominator, weights)) = certificate.split_first() else {
+            return Ok(Err("linear search found no certificate".into()));
+        };
+        let Some((&cancel, rules)) = rules.split_last() else {
+            return Ok(Err("missing cancellation lemma".into()));
+        };
+        let hypotheses = self.hypotheses.clone();
+        self.trial(|a, slots| {
+            a.nat_combination(
+                slots,
+                &hypotheses,
+                rules,
+                weights,
+                Some((denominator, cancel)),
+            )
+        })
+    }
+
+    /// Only integer coefficients cross the worker boundary. Keep the
+    /// original goal in this attempt until its proof is reconstructed.
+    pub fn nat_sos(
+        &mut self,
+        rules: &[&str],
+        search: impl FnOnce(&[i64]) -> Result<Vec<i64>>,
+    ) -> Result<Result<(), String>> {
+        let hypotheses = self.hypotheses.clone();
+        self.trial(|a, slots| a.nat_sos(slots, &hypotheses, rules, search))
     }
 
     /// A miss retains neither assignments nor fresh holes. Work is still charged.

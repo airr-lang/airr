@@ -1,0 +1,214 @@
+use crate::Init::Prelude::{le_antisymm, le_refl, le_trans, succ_le_succ, lt_of_le_of_lt, lt_of_lt_of_le}
+use super::Basic::{
+    add_comm, add_right_cancel, add_sub_of_le, le_add_left, le_total, sub_add_cancel, sub_eq_zero_of_le,
+    sub_le, sub_zero, zero_add
+}
+
+# Truncated subtraction keeps both definitions total, even at zero.
+pub fn min(a: Nat, b: Nat) -> Nat { a - (a - b) }
+pub fn max(a: Nat, b: Nat) -> Nat { a - b + b }
+
+proof fn min_def(a: Nat, b: Nat) ensures min(a, b) == a - (a - b)
+{ Eq::refl(a - (a - b)) }
+
+proof fn max_def(a: Nat, b: Nat) ensures max(a, b) == a - b + b
+{ Eq::refl(a - b + b) }
+
+pub proof fn min_eq_left(implicit a: Nat, implicit b: Nat)
+    requires h: a <= b
+    ensures min(a, b) == a
+by { rw(min_def(a, b), sub_eq_zero_of_le(h), sub_zero(a)) }
+
+pub proof fn min_eq_right(implicit a: Nat, implicit b: Nat)
+    requires h: b <= a
+    ensures min(a, b) == b
+by {
+    rw(min_def(a, b))
+    apply(add_right_cancel(m = a - b))
+    rw(sub_add_cancel(sub_le(a, b)), add_sub_of_le(h))
+}
+
+pub proof fn max_eq_left(implicit a: Nat, implicit b: Nat)
+    requires h: b <= a
+    ensures max(a, b) == a
+by { rw(max_def(a, b), sub_add_cancel(h)) }
+
+pub proof fn max_eq_right(implicit a: Nat, implicit b: Nat)
+    requires h: a <= b
+    ensures max(a, b) == b
+by { rw(max_def(a, b), sub_eq_zero_of_le(h), zero_add(b)) }
+
+pub proof fn min_comm(a: Nat, b: Nat) ensures min(a, b) == min(b, a)
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(left)
+    rw(min_eq_left(left), min_eq_right(left))
+    intro(right)
+    rw(min_eq_right(right), min_eq_left(right))
+}
+
+pub proof fn max_comm(a: Nat, b: Nat) ensures max(a, b) == max(b, a)
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(left)
+    rw(max_eq_right(left), max_eq_left(left))
+    intro(right)
+    rw(max_eq_left(right), max_eq_right(right))
+}
+
+pub proof fn min_le_left(a: Nat, b: Nat) ensures min(a, b) <= a
+by { rw(min_def(a, b)) exact(sub_le(a, a - b)) }
+
+pub proof fn min_le_right(a: Nat, b: Nat) ensures min(a, b) <= b
+by { rw(min_comm(a, b)) exact(min_le_left(b, a)) }
+
+pub proof fn le_max_right(a: Nat, b: Nat) ensures b <= max(a, b)
+by { rw(max_def(a, b)) exact(le_add_left(b, a - b)) }
+
+pub proof fn le_max_left(a: Nat, b: Nat) ensures a <= max(a, b)
+by { rw(max_comm(a, b)) exact(le_max_right(b, a)) }
+
+pub proof fn le_min(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires ha: c <= a
+    requires hb: c <= b
+    ensures c <= min(a, b)
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(left)
+    rw(min_eq_left(left))
+    exact(ha)
+    intro(right)
+    rw(min_eq_right(right))
+    exact(hb)
+}
+
+pub proof fn max_le(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires ha: a <= c
+    requires hb: b <= c
+    ensures max(a, b) <= c
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(left)
+    rw(max_eq_right(left))
+    exact(hb)
+    intro(right)
+    rw(max_eq_left(right))
+    exact(ha)
+}
+
+pub proof fn min_self(a: Nat) ensures min(a, a) == a
+by { exact(min_eq_left(le_refl(a))) }
+
+pub proof fn max_self(a: Nat) ensures max(a, a) == a
+by { exact(max_eq_left(le_refl(a))) }
+
+pub proof fn min_le_max(a: Nat, b: Nat) ensures min(a, b) <= max(a, b)
+by { exact(le_trans(min_le_left(a, b), le_max_left(a, b))) }
+
+pub proof fn min_add_max(a: Nat, b: Nat) ensures min(a, b) + max(a, b) == a + b
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(ab)
+    rw(min_eq_left(ab), max_eq_right(ab))
+    intro(ba)
+    rw(min_eq_right(ba), max_eq_left(ba), add_comm(b, a))
+}
+
+pub proof fn le_min_iff(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures a <= min(b, c) <-> a <= b && a <= c
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(le_trans(h, min_le_left(b, c)), le_trans(h, min_le_right(b, c))))
+    intro(both)
+    exact(le_min(And::left(both), And::right(both)))
+}
+
+pub proof fn max_le_iff(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures max(a, b) <= c <-> a <= c && b <= c
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(le_trans(le_max_left(a, b), h), le_trans(le_max_right(a, b), h)))
+    intro(both)
+    exact(max_le(And::left(both), And::right(both)))
+}
+
+pub proof fn lt_min_iff(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures a < min(b, c) <-> a < b && a < c
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(lt_of_lt_of_le(h, min_le_left(b, c)), lt_of_lt_of_le(h, min_le_right(b, c))))
+    intro(both)
+    apply(Or::elim, le_total(b, c))
+    intro(bc)
+    rw(min_eq_left(bc))
+    exact(And::left(both))
+    intro(cb)
+    rw(min_eq_right(cb))
+    exact(And::right(both))
+}
+
+pub proof fn max_lt_iff(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures max(a, b) < c <-> a < c && b < c
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(lt_of_le_of_lt(le_max_left(a, b), h), lt_of_le_of_lt(le_max_right(a, b), h)))
+    intro(both)
+    apply(Or::elim, le_total(a, b))
+    intro(ab)
+    rw(max_eq_right(ab))
+    exact(And::right(both))
+    intro(ba)
+    rw(max_eq_left(ba))
+    exact(And::left(both))
+}
+
+pub proof fn min_le_min(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h: a <= c
+    requires k: b <= d
+    ensures min(a, b) <= min(c, d)
+by { exact(le_min(le_trans(min_le_left(a, b), h), le_trans(min_le_right(a, b), k))) }
+
+pub proof fn max_le_max(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h: a <= c
+    requires k: b <= d
+    ensures max(a, b) <= max(c, d)
+by { exact(max_le(le_trans(h, le_max_left(c, d)), le_trans(k, le_max_right(c, d)))) }
+
+pub proof fn min_assoc(a: Nat, b: Nat, c: Nat)
+    ensures min(min(a, b), c) == min(a, min(b, c))
+by {
+    apply(le_antisymm)
+    apply(le_min)
+    exact(le_trans(min_le_left(min(a, b), c), min_le_left(a, b)))
+    exact(min_le_min(min_le_right(a, b), le_refl(c)))
+    apply(le_min)
+    exact(min_le_min(le_refl(a), min_le_left(b, c)))
+    exact(le_trans(min_le_right(a, min(b, c)), min_le_right(b, c)))
+}
+
+pub proof fn max_assoc(a: Nat, b: Nat, c: Nat)
+    ensures max(max(a, b), c) == max(a, max(b, c))
+by {
+    apply(le_antisymm)
+    apply(max_le)
+    exact(max_le_max(le_refl(a), le_max_left(b, c)))
+    exact(le_trans(le_max_right(b, c), le_max_right(a, max(b, c))))
+    apply(max_le)
+    exact(le_trans(le_max_left(a, b), le_max_left(max(a, b), c)))
+    exact(max_le_max(le_max_right(a, b), le_refl(c)))
+}
+
+
+pub proof fn min_succ_succ(a: Nat, b: Nat)
+    ensures min(Nat::succ(a), Nat::succ(b)) == Nat::succ(min(a, b))
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(left)
+    rw(min_eq_left(succ_le_succ(left)), min_eq_left(left))
+    intro(right)
+    rw(min_eq_right(succ_le_succ(right)), min_eq_right(right))
+}

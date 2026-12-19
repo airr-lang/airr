@@ -71,7 +71,8 @@ impl Attempt<'_> {
             }
             if matches!(
                 self.parts[ty],
-                Part::Arrow(..) | Part::Quantified(Quantifier::Forall, ..)
+                Part::Arrow(..)
+                    | Part::Quantified(Quantifier::Forall | Quantifier::StrictForall, ..)
             ) {
                 implications.push(self.locals.get_index(i).unwrap().0.clone());
             } else if self.is_equality(ty)? {

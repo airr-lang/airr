@@ -1,0 +1,58 @@
+use crate::Init::Core::add_zero
+use crate::Init::Data::Cast::NatCast
+use crate::Init::Data::Nat::Basic::add_succ
+use crate::Init::Prelude::One
+use crate::Mathlib::Algebra::Group::Monoid::{AddMonoid, AddCommMonoid}
+
+pub trait AddMonoidWithOne: AddMonoid + One + NatCast {
+    proof fn natCast_zero()
+        ensures Self::natCast(0) == 0
+    proof fn natCast_succ(n: Nat)
+        ensures Self::natCast(Nat::succ(n)) == Self::natCast(n) + 1
+}
+
+pub trait AddCommMonoidWithOne: AddMonoidWithOne + AddCommMonoid {}
+
+pub proof fn cast_zero<R: AddMonoidWithOne>()
+    ensures R::natCast(0) == 0
+by { exact(R::natCast_zero()) }
+
+pub proof fn cast_succ<R: AddMonoidWithOne>(n: Nat)
+    ensures R::natCast(Nat::succ(n)) == R::natCast(n) + 1
+by { exact(R::natCast_succ(n)) }
+
+pub proof fn cast_one<R: AddMonoidWithOne>()
+    ensures R::natCast(1) == 1
+by { rw(cast_succ(0), cast_zero(), R::zero_add(1)) }
+
+pub proof fn cast_add<R: AddMonoidWithOne>(m: Nat, n: Nat)
+    ensures R::natCast(m + n) == R::natCast(m) + R::natCast(n)
+by {
+    induction(n) {
+        zero => { rw(add_zero(m), cast_zero(), R::add_zero(R::natCast(m))) },
+        succ(k, ih) => {
+            rw(add_succ(m, k), cast_succ(m + k), ih, cast_succ(k),
+                R::add_assoc(R::natCast(m), R::natCast(k), 1))
+        },
+    }
+}
+
+pub proof fn cast_add_one<R: AddMonoidWithOne>(n: Nat)
+    ensures R::natCast(n + 1) == R::natCast(n) + 1
+by { rw(cast_add(n, 1), cast_one()) }
+
+pub proof fn cast_one_add<R: AddMonoidWithOne>(n: Nat)
+    ensures R::natCast(1 + n) == 1 + R::natCast(n)
+by { rw(cast_add(1, n), cast_one()) }
+
+pub proof fn cast_two<R: NatCast>()
+    ensures R::natCast(2) == 2
+by { exact(Eq::refl(2)) }
+
+pub proof fn cast_three<R: NatCast>()
+    ensures R::natCast(3) == 3
+by { exact(Eq::refl(3)) }
+
+pub proof fn cast_four<R: NatCast>()
+    ensures R::natCast(4) == 4
+by { exact(Eq::refl(4)) }

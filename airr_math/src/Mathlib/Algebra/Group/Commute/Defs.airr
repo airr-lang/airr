@@ -1,0 +1,50 @@
+use crate::Lean::Meta::Tactic::Assert::have_eq
+
+# If a commutes with b, so does every power of a.
+pub proof fn pow_left<A: Type>(
+    one: A, mul: fn(A, A) -> A, pow: fn(A, Nat) -> A, a: A, b: A
+)
+    requires one_mul: forall |x: A| mul(one, x) == x
+    requires mul_one: forall |x: A| mul(x, one) == x
+    requires assoc: forall |x: A, y: A, z: A| mul(mul(x, y), z) == mul(x, mul(y, z))
+    requires base: forall |x: A| pow(x, 0) == one
+    requires step: forall |x: A, k: Nat| pow(x, Nat::succ(k)) == mul(pow(x, k), x)
+    requires commute: mul(a, b) == mul(b, a)
+    ensures forall |n: Nat| mul(pow(a, n), b) == mul(b, pow(a, n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base(a), one_mul(b), mul_one(b)) },
+        succ(k, ih) => {
+            rw(step(a, k), assoc(pow(a, k), a, b), commute,
+                assoc(pow(a, k), b, a).symm(), ih, assoc(b, pow(a, k), a))
+        },
+    }
+}
+
+pub proof fn mul_pow<A: Type>(
+    one: A, mul: fn(A, A) -> A, pow: fn(A, Nat) -> A, a: A, b: A
+)
+    requires one_mul: forall |x: A| mul(one, x) == x
+    requires mul_one: forall |x: A| mul(x, one) == x
+    requires assoc: forall |x: A, y: A, z: A| mul(mul(x, y), z) == mul(x, mul(y, z))
+    requires base: forall |x: A| pow(x, 0) == one
+    requires step: forall |x: A, k: Nat| pow(x, Nat::succ(k)) == mul(pow(x, k), x)
+    requires commute: mul(a, b) == mul(b, a)
+    ensures forall |n: Nat| pow(mul(a, b), n) == mul(pow(a, n), pow(b, n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base(mul(a, b)), base(a), base(b), mul_one(one)) },
+        succ(k, ih) => {
+            have_eq(Iff::intro, commute, mul(a, b))
+            rw(commute)
+            intro(flipped)
+            rw(step(mul(a, b), k), ih, step(a, k), step(b, k))
+            rw(assoc(pow(a, k), pow(b, k), mul(a, b)), assoc(pow(b, k), a, b).symm(),
+                pow_left(A, one, mul, pow, b, a, one_mul, mul_one, assoc,
+                    base, step, flipped, k),
+                assoc(a, pow(b, k), b), assoc(pow(a, k), a, mul(pow(b, k), b)))
+        },
+    }
+}

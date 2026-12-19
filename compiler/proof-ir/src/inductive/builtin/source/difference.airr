@@ -1,0 +1,182 @@
+# Arithmetic on the two signed constructors. These local lemmas are
+# elaborated before the integer ring proofs in Init.Data.Int.Lemmas.
+
+proof fn ofNat_mul_negOfNat(m: Nat, n: Nat)
+    ensures Int::ofNat(m) * Int::negOfNat(n) == Int::negOfNat(m * n)
+by {
+    cases(n) {
+        zero => { exact(Eq::refl(Int::ofNat(0))) },
+        succ(k) => { exact(Eq::refl(Int::negOfNat(m * Nat::succ(k)))) },
+    }
+}
+
+proof fn negOfNat_mul_ofNat(m: Nat, n: Nat)
+    ensures Int::negOfNat(m) * Int::ofNat(n) == Int::negOfNat(m * n)
+by {
+    rw(mul_comm(Int::negOfNat(m), Int::ofNat(n)), ofNat_mul_negOfNat(n, m), nat_mul_comm(n, m))
+}
+
+proof fn negSucc_mul_negOfNat(m: Nat, n: Nat)
+    ensures Int::negSucc(m) * Int::negOfNat(n) == Int::ofNat(Nat::succ(m) * n)
+by {
+    cases(n) {
+        zero => { exact(Eq::refl(Int::ofNat(0))) },
+        succ(k) => { exact(Eq::refl(Int::ofNat(Nat::succ(m) * Nat::succ(k)))) },
+    }
+}
+
+proof fn negOfNat_mul_negSucc(m: Nat, n: Nat)
+    ensures Int::negOfNat(n) * Int::negSucc(m) == Int::ofNat(n * Nat::succ(m))
+by {
+    rw(mul_comm(Int::negOfNat(n), Int::negSucc(m)), negSucc_mul_negOfNat(m, n), nat_mul_comm(Nat::succ(m), n))
+}
+
+proof fn negOfNat_eq_subNatNat_zero(n: Nat)
+    ensures Int::negOfNat(n) == Int::subNatNat(0, n)
+by {
+    cases(n) {
+        zero => { exact(Eq::refl(Int::ofNat(0))) },
+        succ(k) => { exact(Eq::refl(Int::negSucc(k))) },
+    }
+}
+
+proof fn negOfNat_add(m: Nat, n: Nat)
+    ensures Int::negOfNat(m) + Int::negOfNat(n) == Int::negOfNat(m + n)
+by {
+    cases(m) {
+        zero => {
+            rw(nat_zero_add(n))
+            cases(n) {
+                zero => { exact(Eq::refl(Int::ofNat(0))) },
+                succ(j) => { exact(Eq::refl(Int::negSucc(j))) },
+            }
+        },
+        succ(i) => {
+            cases(n) {
+                zero => { exact(Eq::refl(Int::negSucc(i))) },
+                succ(j) => {
+                    rw(nat_add_succ(Nat::succ(i), j), nat_succ_add(i, j))
+                    exact(Eq::refl(Int::negSucc(Nat::succ(i + j))))
+                },
+            }
+        },
+    }
+}
+
+# Strip matching successors until one side of the difference is zero.
+proof fn subNatNat_add(m: Nat, n: Nat)
+    ensures forall |k: Nat| Int::subNatNat(m + n, k) == Int::ofNat(m) + Int::subNatNat(n, k)
+by {
+    induction(n) {
+        zero => {
+            intro(k)
+            rw(nat_add_zero(m))
+            cases(k) {
+                zero => { rw(sub_zero(m), sub_zero(0)) exact(Eq::refl(Int::ofNat(m))) },
+                succ(j) => { exact(Eq::refl(Int::subNatNat(m, Nat::succ(j)))) },
+            }
+        },
+        succ(i, ih) => {
+            intro(k)
+            cases(k) {
+                zero => { rw(sub_zero(m + Nat::succ(i)), sub_zero(Nat::succ(i))) exact(Eq::refl(Int::ofNat(m + Nat::succ(i)))) },
+                succ(j) => {
+                    rw(nat_add_succ(m, i), sub_succ(m + i, j), sub_succ(i, j))
+                    exact(ih(j))
+                },
+            }
+        },
+    }
+}
+
+proof fn add_negative(n: Nat, k: Nat)
+    ensures forall |m: Nat| Int::subNatNat(m, n) + Int::negSucc(k) == Int::subNatNat(m, n + Nat::succ(k))
+by {
+    induction(n) {
+        zero => {
+            intro(m)
+            rw(sub_zero(m), nat_zero_add(Nat::succ(k)))
+            exact(Eq::refl(Int::subNatNat(m, Nat::succ(k))))
+        },
+        succ(i, ih) => {
+            intro(m)
+            rw(nat_succ_add(i, Nat::succ(k)))
+            cases(m) {
+                zero => { rw(nat_add_succ(i, k)) exact(Eq::refl(Int::negSucc(Nat::succ(i + k)))) },
+                succ(j) => {
+                    rw(sub_succ(j, i), sub_succ(j, i + Nat::succ(k)))
+                    exact(ih(j))
+                },
+            }
+        },
+    }
+}
+
+proof fn subNatNat_add_negSucc(m: Nat, n: Nat, k: Nat)
+    ensures Int::subNatNat(m, n) + Int::negSucc(k) == Int::subNatNat(m, n + Nat::succ(k))
+by { exact(add_negative(n, k, m)) }
+
+proof fn sub_add_common(m: Nat, n: Nat, k: Nat)
+    ensures Int::subNatNat(m + k, n + k) == Int::subNatNat(m, n)
+by {
+    induction(k) {
+        zero => { exact(Eq::refl(Int::subNatNat(m, n))) },
+        succ(i, ih) => {
+            rw(nat_add_succ(m, i), nat_add_succ(n, i), sub_succ(m + i, n + i))
+            exact(ih)
+        },
+    }
+}
+
+proof fn ofNat_mul_subNatNat(m: Nat, n: Nat)
+    ensures forall |k: Nat| Int::ofNat(m) * Int::subNatNat(n, k) == Int::subNatNat(m * n, m * k)
+by {
+    induction(n) {
+        zero => {
+            intro(k)
+            rw(negOfNat_eq_subNatNat_zero(k).symm(), ofNat_mul_negOfNat(m, k), nat_mul_zero(m),
+                negOfNat_eq_subNatNat_zero(m * k))
+        },
+        succ(i, ih) => {
+            intro(k)
+            cases(k) {
+                zero => {
+                    rw(sub_zero(Nat::succ(i)), nat_mul_zero(m), sub_zero(m * Nat::succ(i)))
+                    exact(Eq::refl(Int::ofNat(m * Nat::succ(i))))
+                },
+                succ(j) => {
+                    rw(sub_succ(i, j), nat_mul_succ(m, i), nat_mul_succ(m, j),
+                        sub_add_common(m * i, m * j, m))
+                    exact(ih(j))
+                },
+            }
+        },
+    }
+}
+
+proof fn negSucc_mul_subNatNat(m: Nat, n: Nat)
+    ensures forall |k: Nat| Int::negSucc(m) * Int::subNatNat(n, k) == Int::subNatNat(Nat::succ(m) * k, Nat::succ(m) * n)
+by {
+    induction(n) {
+        zero => {
+            intro(k)
+            rw(negOfNat_eq_subNatNat_zero(k).symm(), negSucc_mul_negOfNat(m, k), nat_mul_zero(Nat::succ(m)),
+                sub_zero(Nat::succ(m) * k))
+        },
+        succ(i, ih) => {
+            intro(k)
+            cases(k) {
+                zero => {
+                    rw(sub_zero(Nat::succ(i)), nat_mul_zero(Nat::succ(m)),
+                        negOfNat_eq_subNatNat_zero(Nat::succ(m) * Nat::succ(i)).symm())
+                    exact(Eq::refl(Int::negOfNat(Nat::succ(m) * Nat::succ(i))))
+                },
+                succ(j) => {
+                    rw(sub_succ(i, j), nat_mul_succ(Nat::succ(m), i), nat_mul_succ(Nat::succ(m), j),
+                        sub_add_common(Nat::succ(m) * j, Nat::succ(m) * i, Nat::succ(m)))
+                    exact(ih(j))
+                },
+            }
+        },
+    }
+}

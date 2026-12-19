@@ -45,7 +45,7 @@ impl Euclid {
                 "8190a882f71d403cef5e86a397344afbb6243f37147954e497ba60ac4dd12bb1",
             ),
         ];
-        // The two constructors in examples/proof/Euclid.lean fix the execution
+        // The two constructors of Euclid.Runs fix the execution
         // relation independently of any candidate equivalence theorem.
         let model = [
             (

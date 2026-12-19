@@ -3,7 +3,7 @@ use crate::rust_crates::{CargoProject, copy_tree, run, write_if_changed};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -172,17 +172,50 @@ pub(super) fn build(
     Err("Cargo did not report the requested airr_host artifact".into())
 }
 
+fn confirm_local_paths(allowed: bool) -> Result<(), String> {
+    eprintln!("The exported Cargo.toml will contain local machine information.");
+    if allowed {
+        return Ok(());
+    }
+    let stdin = io::stdin();
+    if !stdin.is_terminal() || !io::stderr().is_terminal() {
+        return Err(
+            "Cargo export cancelled. Use --allow-local-paths to keep relative paths for local builds."
+                .into(),
+        );
+    }
+    eprint!("Keep relative paths so the exported project builds here? [y/N] ");
+    io::stderr().flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    stdin.read_line(&mut answer).map_err(|e| e.to_string())?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err("Cargo export cancelled.".into())
+    }
+}
+
 pub(super) fn export(
     project: &CargoProject,
     host: &HostSource,
     release: bool,
     stage: &Path,
     output: &Path,
+    allow_local_paths: bool,
 ) -> Result<(), String> {
     prepare(project, host, release)?;
     // Resolve the generated package and selected features against the seed or
     // project lock before shipping the result. Cargo path IDs are relocatable.
     run(project.command("metadata").args(["--format-version", "1"]))?;
+    let mut manifest = project.manifest()?;
+    if project.bundled_support {
+        manifest["dependencies"][&project.support_alias]["path"] = "airr-host-std".into();
+    }
+    let exposes_home =
+        crate::rust_crates::export_paths(&mut manifest, output).map_err(|e| e.to_string())?;
+    if exposes_home {
+        confirm_local_paths(allow_local_paths)?;
+    }
     let stage = stage.join("cargo");
     let work = project.dir();
     let copy = || -> io::Result<()> {
@@ -214,14 +247,18 @@ pub(super) fn export(
                 &stage.join("airr-host-std"),
             )?;
         }
+        // Outside the checkout, rustup may default to a Cargo too old for
+        // trim-paths. Select AirR's default channel without recording a local
+        // RUSTUP_TOOLCHAIN override or replacing a project's own selection.
+        let toolchain = stage.join("rust-toolchain.toml");
+        if !toolchain.try_exists()? && !stage.join("rust-toolchain").try_exists()? {
+            fs::File::create_new(toolchain)?
+                .write_all(b"[toolchain]\nchannel = \"nightly\"\nprofile = \"minimal\"\n")?;
+        }
         Ok(())
     };
     copy().map_err(|e| format!("exporting Cargo sources: {e}"))?;
-    let mut manifest: toml::Table =
-        toml::from_str(&fs::read_to_string(work.join("Cargo.toml")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
     if project.bundled_support {
-        manifest["dependencies"][&project.support_alias]["path"] = "airr-host-std".into();
         let workspace = manifest["workspace"].as_table_mut().unwrap();
         workspace
             .entry("exclude")

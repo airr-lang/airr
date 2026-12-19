@@ -6,12 +6,23 @@ your [PATH](../docs/README.md#setup). Run commands from the checkout root.
 ```sh
 airr run examples/basics/change.airr
 airr run examples/basics/sales.airr
-airr run examples/tour.airr
+airr run examples/basics/orders.airr
 ```
 
 [Change](basics/change.airr) prints `14`. [Sales](basics/sales.airr) counts only
-orders for two or more units and prints `8`. The [tour](tour.airr) combines
+orders for two or more units and prints `8`. [Orders](basics/orders.airr) combines
 filtering, named arguments and error handling to print `8 units, total 96`.
+
+## Read two languages side by side
+
+Open the [full AirR tour](tour.airr) beside [Rust](tour.rs).
+Line numbers match and each test teaches a language feature. The AirR file
+includes proposed syntax and does not yet compile as a whole. Run the Rust
+lessons with `cargo test --no-default-features --example tour`.
+
+Compare ten [AirR proofs](proof/tour.airr) with [Lean](proof/tour.lean) line by
+line. Run `airr check --offline examples/proof/tour.airr` or, with Lean installed,
+`lean examples/proof/tour.lean`.
 
 ## Choose a CPU example
 
@@ -53,11 +64,8 @@ airr check examples/tile/tile_add.airr
 | --- | --- |
 | [simt/](simt/) | [Grid coordinates](simt/simt_grid.airr), [shared memory](simt/simt_shared.airr) and [block scans](simt/simt_block.airr) |
 | [tile/](tile/) | [Indexing](tile/indexing/), [reductions and scans](tile/collectives/), [matrix products](tile/matrix/), [attention and mixture of experts](tile/nn/) |
-| [gpu/](gpu/) | [Graph capture and replay](gpu/graphs/), [multiply-accumulate](gpu/mma/) and [training and sharding](gpu/training/) |
+| [gpu/](gpu/) | [Graph capture and replay](gpu/graphs/), [multiply-accumulate](gpu/mma/gpu_mma.airr) and [training and sharding](gpu/training/) |
 
 Read [kernel tails](../docs/topics/kernels.md) and follow [backend setup](../BUILD.md)
 before running CUDA or XLA examples. Files with both host and CUDA branches can
 require the CUDA build even when selecting the CPU path.
-
-The six files under [gpu/drafts/](gpu/drafts/) illustrate planned FP8, Mamba2
-and scan APIs. The current compiler rejects them during parsing or type checking.

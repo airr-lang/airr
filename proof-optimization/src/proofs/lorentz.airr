@@ -1,0 +1,230 @@
+use airr_math::Init::Data::Nat::Basic::{
+    add_le_add, le_add_left, le_of_add_le_add_left, le_total, mul_assoc, mul_comm
+}
+use airr_math::Init::Data::Nat::Lemmas::exists_eq_add_of_le
+use airr_math::Mathlib::Tactic::Linarith::Frontend::cancel_pos
+use airr_math::Mathlib::Tactic::Sos::dot_le_of_norm
+use airr_math::tactic::{linarith, ring}
+
+proof fn cone_scale(x: Nat, y: Nat, k: Nat)
+    ensures k*k*(x*x + y*y) == (x*k)*(x*k) + (y*k)*(y*k)
+by { ring() }
+
+# (x/r,y/r) = (i/k,j/k). A change of denominator sends the disk
+# inequality to the Lorentz constraint on (k,i,j).
+proof fn scale_inside(x: Nat, y: Nat, r: Nat, i: Nat, j: Nat, k: Nat)
+    requires pos: 0 < r
+    requires hx: x*k == i*r
+    requires hy: y*k == j*r
+    requires inside: x*x + y*y <= r*r
+    ensures i*i + j*j <= k*k
+by {
+    apply(cancel_pos, i*i + j*j, k*k, r, pos)
+    apply(cancel_pos, r*(i*i + j*j), r*(k*k), r, pos)
+    rw(mul_assoc(r, r, i*i + j*j).symm(), mul_assoc(r, r, k*k).symm(),
+       cone_scale(i, j, r), hx.symm(), hy.symm(), cone_scale(x, y, k).symm(), mul_comm(r*r, k*k))
+    exact(Nat::mul_le_mul(Nat::le_refl(k*k), inside))
+}
+
+proof fn cone_objective(a: Nat, b: Nat, x: Nat, y: Nat, k: Nat)
+    ensures (a*x + b*y)*k == a*(x*k) + b*(y*k)
+by { ring() }
+
+# The two formulations agree on feasibility and objective value.
+pub proof fn disk_to_cone(a: Nat, b: Nat, x: Nat, y: Nat, r: Nat, i: Nat, j: Nat, k: Nat)
+    requires pos: 0 < r
+    requires scale: 0 < k
+    requires hx: x*k == i*r
+    requires hy: y*k == j*r
+    ensures (x*x + y*y <= r*r <-> i*i + j*j <= k*k) && (a*x + b*y)*k == (a*i + b*j)*r
+by {
+    apply(And::intro)
+    apply(Iff::intro)
+    intro(inside)
+    exact(scale_inside(x, y, r, i, j, k, pos, hx, hy, inside))
+    intro(cone)
+    exact(scale_inside(i, j, k, x, y, r, scale, Eq::symm(hx), Eq::symm(hy), cone))
+    rw(cone_objective(a, b, x, y, k), cone_objective(a, b, i, j, r), hx, hy)
+}
+
+# Represent signed coordinates as x-u and y-v. The absolute value of
+# x-u is z. Both clauses use Nat addition, including when x < u.
+proof fn abs_difference(x: Nat, u: Nat)
+    ensures exists |z: Nat| x*x + u*u == 2*(x*u) + z*z && x <= z+u
+by {
+    apply(Or::elim, le_total(u, x))
+    intro(positive)
+    apply(Exists::elim, exists_eq_add_of_le(positive))
+    intro(p, same)
+    apply(Exists::intro, p)
+    rw(same)
+    apply(And::intro)
+    ring()
+    rw(Nat::add_comm(p, u))
+    exact(Nat::le_refl(u+p))
+    intro(negative)
+    apply(Exists::elim, exists_eq_add_of_le(negative))
+    intro(q, reverse)
+    apply(Exists::intro, q)
+    rw(reverse)
+    apply(And::intro)
+    ring()
+    exact(Nat::le_trans(Nat::le_add_right(x, q), le_add_left(x+q, q)))
+}
+
+proof fn cone_pairs(a: Nat, b: Nat, c: Nat, d: Nat)
+    ensures (a+b) + (c+d) == (a+c) + (b+d)
+by { ring() }
+
+proof fn signed_norm(x: Nat, u: Nat, y: Nat, v: Nat, r: Nat, i: Nat, j: Nat)
+    requires inside: (x*x + u*u) + (y*y + v*v) <= 2*(x*u) + 2*(y*v) + r*r
+    requires hx: x*x + u*u == 2*(x*u) + i*i
+    requires hy: y*y + v*v == 2*(y*v) + j*j
+    ensures i*i + j*j <= r*r
+by {
+    apply(le_of_add_le_add_left(a = 2*(x*u) + 2*(y*v)))
+    rw(cone_pairs(2*(x*u), 2*(y*v), i*i, j*j), hx.symm(), hy.symm())
+    exact(inside)
+}
+
+proof fn cone_expand(p: Nat, q: Nat, i: Nat, j: Nat, u: Nat, v: Nat)
+    ensures p*(i+u) + q*(j+v) == (p*i + q*j) + (p*u + q*v)
+by { ring() }
+
+# (m,-p,-q) pairs nonnegatively with every (r,x-u,y-v) in the cone.
+pub proof fn lorentz_dual(m: Nat, p: Nat, q: Nat, r: Nat, x: Nat, u: Nat, y: Nat, v: Nat)
+    requires dual: p*p + q*q <= m*m
+    requires inside: (x*x + u*u) + (y*y + v*v) <= 2*(x*u) + 2*(y*v) + r*r
+    ensures p*x + q*y <= m*r + (p*u + q*v)
+by {
+    apply(Exists::elim, abs_difference(x, u))
+    intro(i, hx)
+    apply(Exists::elim, abs_difference(y, v))
+    intro(j, hy)
+    norm: i*i + j*j <= r*r := signed_norm(x, u, y, v, r, i, j, inside, And::left(hx), And::left(hy))
+    apply(Nat::le_trans, add_le_add(Nat::mul_le_mul(Nat::le_refl(p), And::right(hx)),
+                                    Nat::mul_le_mul(Nat::le_refl(q), And::right(hy))))
+    rw(cone_expand(p, q, i, j, u, v))
+    exact(add_le_add(dot_le_of_norm(p, q, m, i, j, r, norm, dual), Nat::le_refl(p*u + q*v)))
+}
+
+proof fn cone_zero_tail(p: Nat, q: Nat)
+    ensures p*0 + q*0 == 0
+by { ring() }
+
+proof fn nonnegative_pair(m: Nat, p: Nat, q: Nat, r: Nat, x: Nat, y: Nat)
+    requires dual: p*p + q*q <= m*m
+    requires inside: x*x + y*y <= r*r
+    ensures p*x + q*y <= m*r
+by {
+    rw(Nat::add_zero(m*r).symm(), cone_zero_tail(p, q).symm())
+    apply(lorentz_dual, m, p, q, r, x, 0, y, 0, dual)
+    simp_only()
+    rw(Nat::zero_add(r*r))
+    exact(inside)
+}
+
+proof fn cone_dot(a: Nat, b: Nat, x: Nat, y: Nat, k: Nat)
+    ensures (a*x + b*y)*k == (a*k)*x + (b*k)*y
+by { ring() }
+
+# Stationarity fixes the bound multipliers at p-a*k and q-b*k.
+pub proof fn socp_weak_duality(a: Nat, b: Nat, k: Nat, m: Nat, p: Nat, q: Nat,
+                              x: Nat, y: Nat, r: Nat)
+    requires lx: a*k <= p
+    requires ly: b*k <= q
+    requires dual: p*p + q*q <= m*m
+    requires inside: x*x + y*y <= r*r
+    ensures (a*x + b*y)*k <= m*r
+by {
+    rw(cone_dot(a, b, x, y, k))
+    apply(Nat::le_trans, add_le_add(Nat::mul_le_mul(lx, Nat::le_refl(x)),
+                                    Nat::mul_le_mul(ly, Nat::le_refl(y))))
+    exact(nonnegative_pair(m, p, q, r, x, y, dual, inside))
+}
+
+proof fn rearrange(x: Nat, y: Nat, z: Nat)
+    ensures x*(y*z) == (y*x)*z
+by { ring() }
+
+proof fn swap_factor(x: Nat, y: Nat, z: Nat)
+    ensures (x*y)*z == (x*z)*y
+by { ring() }
+
+proof fn socp_minimum(a: Nat, b: Nat, k: Nat, m: Nat, x: Nat, y: Nat, r: Nat)
+    requires pos: 0 < r
+    requires inside: x*x + y*y <= r*r
+    requires gap: (a*x + b*y)*k == m*r
+    ensures forall |l: Nat, t: Nat, u: Nat, v: Nat| 0 < l ->
+        a*l <= u -> b*l <= v -> u*u + v*v <= t*t -> m*l <= t*k
+by {
+    intro(l, t, u, v, den, left, right, norm)
+    apply(cancel_pos, m*l, t*k, r, pos)
+    rw(rearrange(r, m, l), gap.symm(), swap_factor(a*x + b*y, k, l), rearrange(r, t, k))
+    exact(Nat::mul_le_mul(socp_weak_duality(a, b, l, t, u, v, x, y, r, left, right, norm, inside),
+                          Nat::le_refl(k)))
+}
+
+proof fn cone_le(a: Nat, b: Nat)
+    requires eq: exists |z: Nat| a + z == b
+    ensures a <= b
+by {
+    apply(Exists::elim, eq)
+    intro(z, split)
+    rw(split.symm())
+    exact(Nat::le_add_right(a, z))
+}
+
+proof fn cone_pos(a: Nat)
+    requires eq: exists |z: Nat| 1 + z == a
+    ensures 0 < a
+by {
+    bound: 1 <= a := cone_le(1, a, eq)
+    linarith()
+}
+
+# Nonnegative slacks turn the numerical inequalities into exact equalities.
+pub proof fn check_upper(a: Nat, b: Nat, k: Nat, m: Nat, p: Nat, q: Nat)
+    requires scale: exists |z: Nat| 1 + z == k
+    requires left: exists |z: Nat| a*k + z == p
+    requires right: exists |z: Nat| b*k + z == q
+    requires dual: exists |z: Nat| p*p + q*q + z == m*m
+    ensures 0 < k &&
+        ((a*k <= p && b*k <= q) &&
+         (p*p + q*q <= m*m &&
+          (forall |i: Nat, j: Nat, s: Nat| 0 < s ->
+              i*i + j*j <= s*s -> (a*i + b*j)*k <= m*s)))
+by {
+    hx: a*k <= p := cone_le(a*k, p, left)
+    hy: b*k <= q := cone_le(b*k, q, right)
+    norm: p*p + q*q <= m*m := cone_le(p*p + q*q, m*m, dual)
+    apply(And::intro, cone_pos(k, scale))
+    apply(And::intro, And::intro(hx, hy))
+    apply(And::intro, norm)
+    intro(i, j, s, pos, inside)
+    exact(socp_weak_duality(a, b, k, m, p, q, i, j, s, hx, hy, norm, inside))
+}
+
+pub proof fn check_optimal(a: Nat, b: Nat, k: Nat, m: Nat, p: Nat, q: Nat, x: Nat, y: Nat, r: Nat)
+    requires scale: exists |z: Nat| 1 + z == k
+    requires left: exists |z: Nat| a*k + z == p
+    requires right: exists |z: Nat| b*k + z == q
+    requires dual: exists |z: Nat| p*p + q*q + z == m*m
+    requires pos: exists |z: Nat| 1 + z == r
+    requires inside: exists |z: Nat| x*x + y*y + z == r*r
+    requires gap: (a*x + b*y)*k == m*r
+    ensures (0 < k &&
+        ((a*k <= p && b*k <= q) &&
+         (p*p + q*q <= m*m &&
+          (forall |i: Nat, j: Nat, s: Nat| 0 < s ->
+              i*i + j*j <= s*s -> (a*i + b*j)*k <= m*s)))) &&
+        ((0 < r && (x*x + y*y <= r*r && (a*x + b*y)*k == m*r)) &&
+         (forall |l: Nat, t: Nat, u: Nat, v: Nat| 0 < l ->
+             a*l <= u -> b*l <= v -> u*u + v*v <= t*t -> m*l <= t*k))
+by {
+    den: 0 < r := cone_pos(r, pos)
+    disk: x*x + y*y <= r*r := cone_le(x*x + y*y, r*r, inside)
+    apply(And::intro, check_upper(a, b, k, m, p, q, scale, left, right, dual))
+    apply(And::intro, And::intro(den, And::intro(disk, gap)))
+    exact(socp_minimum(a, b, k, m, x, y, r, den, disk, gap))
+}

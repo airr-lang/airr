@@ -1,4 +1,7 @@
+mod operations;
+
 use super::*;
+use crate::primitive::{level, term};
 
 #[derive(Clone, Copy)]
 pub enum ListConstructor<'a> {
@@ -108,4 +111,101 @@ pub(super) fn list(b: &mut Builder, path: &str, variants: [ListConstructor<'_>; 
         rec_ty,
         rules,
     })
+}
+
+// Define only the operations named by the claim. Each is a fold over the
+// checked List recursor, with one implicit type per universe parameter.
+impl Builder {
+    fn list_definition(
+        &mut self,
+        name: NameId,
+        parameters: &[(&str, &str)],
+        mut ty: ExprId,
+        mut value: ExprId,
+    ) -> Result<()> {
+        let levels: Vec<_> = parameters
+            .iter()
+            .map(|(_, u)| self.name(NameId(0), u))
+            .collect();
+        for ((key, _), &u) in parameters.iter().zip(&levels).rev() {
+            let key = self.name(NameId(0), key);
+            let level = self.level(Level::Param(u));
+            let sort = self.level(Level::Succ(level));
+            let domain = self.node(Expr::Sort(sort));
+            ty = self.binder(key, domain, ty, BinderInfo::Implicit, false);
+            value = self.binder(key, domain, value, BinderInfo::Implicit, true);
+        }
+        self.declare(
+            name,
+            levels,
+            ty,
+            Kind::Definition {
+                value,
+                hints: Hints::Abbrev,
+                safety: Safety::Safe,
+                all: vec![name],
+            },
+        )
+    }
+
+    pub(super) fn list_length(&mut self) -> Result<()> {
+        let name = self.path("List.length")?;
+        if self.declarations.contains_key(&name) {
+            return Ok(());
+        }
+        let (ty, value) = self.with_terms(|m| {
+            let [v0, v1, v2] = m.vars();
+            let list = term!(m, ("List"[u]));
+            let ty = term!(m, (pi [(list v0)] "Nat"));
+            // α, xs. Count each cons by taking the successor of the tail length.
+            let zero = m.node(Expr::Nat("0".into()));
+            let value = term!(m, (fun [(list v0)]
+                ("List.rec" [1 u] v1 (fun [(list v1)] "Nat") zero
+                    (fun [v1 (list v2) "Nat"] ("Nat.succ" v0)) v0)));
+            (ty, value)
+        });
+        self.list_definition(name, &[("α", "u")], ty, value)
+    }
+
+    pub(super) fn list_append(&mut self) -> Result<()> {
+        let name = self.path("List.append")?;
+        if self.declarations.contains_key(&name) {
+            return Ok(());
+        }
+        let (ty, value) = self.with_terms(|m| {
+            let [v0, v1, v2, v3, v4, v5] = m.vars();
+            let list = term!(m, ("List"[u]));
+            let ty = term!(m, (pi [(list v0) (list v1)] (list v2)));
+            // α, xs, ys. Fold xs onto ys, preserving the order of the heads.
+            let value = term!(m, (fun [(list v0) (list v1)]
+                ("List.rec" [(succ u) u] v2 (fun [(list v2)] (list v3)) v0
+                    (fun [v2 (list v3) (list v4)] ("List.cons" [u] v5 v2 v0)) v1)));
+            (ty, value)
+        });
+        self.list_definition(name, &[("α", "u")], ty, value)
+    }
+
+    pub(super) fn list_map(&mut self) -> Result<()> {
+        let name = self.path("List.map")?;
+        if self.declarations.contains_key(&name) {
+            return Ok(());
+        }
+        // Preserve the same function-domain marker as a source fn(A) -> B.
+        let marker = self.name(NameId(0), crate::frontend::ProofPath::FUNCTION);
+        let a = self.var(1);
+        let f = self.pi(marker, a, a);
+        let (ty, value) = self.with_terms(|m| {
+            let [v0, _, v2, v3, v4, v5] = m.vars();
+            let input = term!(m, ("List"[u]));
+            let output = term!(m, ("List"[v]));
+            let ty = term!(m, (pi [f (input v2)] (output v2)));
+            // α, β, f, xs. The folded tail is already a List β.
+            let value = term!(m, (fun [f (input v2)]
+                ("List.rec" [(succ v) u] v3 (fun [(input v3)] (output v3))
+                    ("List.nil" [v] v2)
+                    (fun [v3 (input v4) (output v4)] ("List.cons" [v] v5 (v4 v2) v0)) v0)));
+            (ty, value)
+        });
+        self.list_definition(name, &[("α", "u"), ("β", "v")], ty, value)
+    }
 }

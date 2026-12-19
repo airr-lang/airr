@@ -265,7 +265,7 @@ impl Emitter<'_, '_> {
         guards: Option<&[[i64; 2]]>,
         mut witness: Option<&mut Vec<i64>>,
     ) -> Result<(i64, i64), &'static str> {
-        let allow_range = self.project.cfg.vc != crate::cfg::VcMode::Z3
+        let allow_range = self.project.cfg.vc != crate::cfg::VcMode::Z3Only
             && !self.project.contracts.borrow().uses_trusted_solver();
         let (frame, first) = self.site_in_frame(nodes[start].1).ok_or("missing_site")?;
         let block = frame.steps[first.value].block;

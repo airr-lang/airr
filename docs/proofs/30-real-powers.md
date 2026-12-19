@@ -37,12 +37,12 @@ At line 13 the left exponent is `m + Nat::succ(k)`. The hypothesis `ih` only kno
 
 Try changing m to type `Real`. The exponent still requires a natural number, so the checker rejects the sum. Restore `m: Nat`. The proof uses the same three axioms as the [previous page](29-real-numbers.md).
 
-## Reuse the proof from airr_math
+## Reuse the proof from airr_math_with_lean
 
-The [AirR math library](../../airr_math/src/lib.airr) specializes the [monoid power law](../topics/airr-math.md#reuse-power-and-sum-laws) to real multiplication. Add this line under `[dependencies]` in `work/AirR.toml`, keeping the existing `mathlib` entry.
+The [real number extension](../../airr_math_with_lean/src/Mathlib/Basic/Real/Basic.airr) specializes the [monoid power law](../topics/airr-math.md#reuse-power-and-sum-laws) to real multiplication. Add this line under `[dependencies]` in `work/AirR.toml`, keeping the existing `mathlib` entry.
 
 ```toml
-airr_math = { path = "../airr_math" }
+airr_math_with_lean = { path = "../airr_math_with_lean", features = ["real"] }
 ```
 
 Take both exponents equal to k. The last argument of `pow_add` selects k for the universally quantified n.
@@ -51,7 +51,7 @@ Take both exponents equal to k. The last argument of `pow_add` selects k for the
 
 ```rust
 use mathlib::Real
-use airr_math::pow_add
+use airr_math_with_lean::Real::pow_add
 
 proof fn square_power(x: Real, k: Nat)
     ensures Real::pow(x, k + k) == Real::pow(x, k) * Real::pow(x, k)
@@ -62,6 +62,35 @@ by { exact(pow_add(x, k, k)) }
 airr check --offline --proof-report work/double.airr
 ```
 
-Look for a checked report for `square_power` and for `airr_math.pow_add`. The root project chooses the Mathlib source and the axiom policy.
+Look for checked reports for `square_power` and `airr_math_with_lean.Mathlib.Basic.Real.Basic.pow_add`. The root project chooses the Mathlib source and the axiom policy.
+
+## Use the same power law for real bases
+
+To share the generic proof with [natural and integer bases](../topics/airr-math.md#split-a-power-of-an-arbitrary-integer),
+keep the two dependencies above and add the base package under `[dependencies]`.
+
+```toml
+airr_math = { path = "../airr_math" }
+```
+
+`work/monoid-real.airr`
+
+```rust
+use mathlib::Real
+use airr_math::pow_add
+use airr_math_with_lean::Real::instMonoid
+
+proof fn client(a: Real, m: Nat, n: Nat)
+    ensures Real::pow(a, m + n) == Real::pow(a, m) * Real::pow(a, n)
+by { exact(pow_add(a, m, n)) }
+```
+
+```sh
+airr check --offline --proof-report work/monoid-real.airr
+```
+
+The import of `Real::instMonoid` supplies the five real multiplication and
+power laws. The generic proof stays in `airr_math`. The report for `client`
+includes `Classical.choice`, `Quot.sound` and `propext` from the real library.
 
 Next, [bound a power by a linear expression](31-bernoulli.md).

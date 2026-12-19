@@ -1,58 +1,275 @@
-pub mod logic
-pub mod function
-pub mod set
-pub mod nat
-pub mod sequence
-pub mod sum
-pub mod monoid
-pub mod semiring
-pub mod ordered
-pub mod rat
-pub mod tactic
-#[cfg(feature = "int-algebra")]
-pub mod int
+# Files follow Lean module paths. These exports follow declaration namespaces.
+pub mod Init
+pub mod Std
+pub mod Lean
+pub mod Mathlib
 
-# Specialize the monoid law to real multiplication.
-#[cfg(feature = "real")]
-pub proof fn pow_add(a: Real, m: Nat)
-    ensures forall |n: Nat|
-        Real::pow(a, m + n) == Real::pow(a, m) * Real::pow(a, n)
-by {
-    intro(n)
-    exact(monoid::pow_add(Real, 1, |x| |y| x * y, |x| |k| Real::pow(x, k),
-        a, m, Real::mul_one, Real::mul_assoc, Real::pow_zero, Real::pow_succ, n))
-}
-
-#[cfg(feature = "real")]
-pub proof fn bernoulli(x: Real)
-    requires above: -2 <= x
-    ensures forall |n: Nat| 1 + Real::ofNat(n) * x <= Real::pow(1 + x, n)
-by {
-    apply(ordered::one_add_mul_le_pow, Real, 0, 1, |a| |b| a + b, |a| |b| a * b,
-        |a| |b| a <= b, |i| Real::ofNat(i), |a| |k| Real::pow(a, k), x, Real::add_zero,
-        Real::add_comm, Real::add_assoc, Real::mul_assoc, Real::zero_mul, Real::one_mul,
-        Real::mul_one, Real::add_mul, Real::mul_add, Real::le_trans, Real::le_refl,
-        Real::le_add_of_nonneg_right, Real::mul_le_mul_of_nonneg_right, Eq::refl(Real::ofNat(0)),
-        Real::ofNat_succ, Real::pow_zero, Real::pow_succ, Real::sq_nonneg(x), Real::sq_nonneg(1 + x))
-    rw(Real::add_assoc(1, 1, x).symm(), Real::one_add_one())
-    exact(Real::nonneg_of_neg_le(above))
-}
-
-# The sum includes both 0 and n.
-#[cfg(feature = "real")]
-pub proof fn sum_mul_left(f: fn(Nat) -> Real, c: Real)
-    ensures forall |n: Nat|
-        Real::sum_from_zero(|i| c * f(i), n) == c * Real::sum_from_zero(f, n)
-by {
-    intro(n)
-    induction(n) {
-        zero => {
-            rw(Real::sum_from_zero_base(|i| c * f(i)), Real::sum_from_zero_base(f))
-        },
-        succ(k, ih) => {
-            rw(Real::sum_from_zero_step(|i| c * f(i), k), ih)
-            rw(Real::sum_from_zero_step(f, k),
-                Real::mul_add(c, Real::sum_from_zero(f, k), f(Nat::succ(k))))
-        },
+# Resolve the elementary operations through the same monoid as pow_add.
+mod proof_instances {
+    pub mod toOne {
+        pub use crate::Monoid::Monoid
     }
+    pub mod toMul {
+        pub use crate::Monoid::Monoid
+    }
+}
+
+pub use Init::Prelude::{And, Or, congrFun}
+pub use Init::Core::{Iff, Exists}
+pub mod Subtype {
+    pub use crate::Init::Prelude::Subtype::property
+    pub use crate::Init::Core::Subtype::ext
+}
+pub use Init::Prelude::{Zero, One, Add, Mul, Eq, congrArg}
+pub use Init::Data::Cast::NatCast
+pub use Init::Core::{and_comm, mt, or_comm}
+pub use Init::SimpLemmas::and_assoc
+pub use Init::PropLemmas::{forall_and, not_exists, not_or}
+pub use Mathlib::Basic::Logic::Basic::Imp
+pub use Init::Data::Function
+pub use Init::Data::Rat::Basic::Rat
+pub use Init::Data::Array::Extract as Array
+pub use Mathlib::Order::Monotone::Defs::Monotone
+pub use Mathlib::Algebra::Group::Monoid
+pub use Mathlib::Algebra::Group::DivInvMonoid::DivInvMonoid
+pub use Monoid::{
+    AddMonoid, AddCommMonoid, MulOneClass, NPow, CommMonoid,
+    npow_eq_pow, pow_zero, pow_succ, one_pow, pow_one, pow_two, pow_add, pow_mul,
+    one_pow_of_monoid, pow_one_of_monoid, pow_two_of_monoid, pow_add_of_monoid, pow_mul_of_monoid,
+}
+pub use Mathlib::Algebra::GroupWithZero::Defs::{MulZeroClass, MulZeroOneClass, MonoidWithZero}
+pub use Mathlib::Algebra::Ring::Defs::{
+    Distrib, NonUnitalNonAssocSemiring, NonAssocSemiring, Semiring, CommSemiring
+}
+pub use Mathlib::Data::Nat::Cast::Defs::{AddMonoidWithOne, AddCommMonoidWithOne}
+pub use Mathlib::Algebra::Group::Commute::Defs as Commute
+pub use Mathlib::Algebra::Group::Basic::add_add_add_comm
+pub use Mathlib::Algebra::BigOperators::Group::Finset::Defs::map_sum
+pub use Mathlib::Algebra::Order::Ring::Pow::one_add_mul_le_pow_of_sq_nonneg
+
+pub mod List {
+    pub use crate::Init::Data::List::Basic::{
+        length_nil, length_cons, length_singleton, length_pos_of_cons, length_eq_zero_iff,
+        nil_append, cons_append, append_nil, append_assoc, append_eq_nil_iff, length_append,
+        length_le_append_left, length_le_append_right,
+        map_nil, map_cons, length_map, map_append, map_id, map_map, map_congr
+    }
+    pub use crate::Init::Data::List::Lemmas::{
+        reverse_nil, reverse_cons, reverse_append, reverse_singleton, reverse_reverse, length_reverse,
+        foldl_nil, foldl_cons, foldl_append, filter_nil, filter_cons_of_pos, filter_cons_of_neg,
+        filter_append, length_filter_le, filter_filter_self, zip_nil_left, zip_nil_right, zip_cons_cons
+    }
+    pub use crate::Init::Data::List::TakeDrop::{
+        take_nil, drop_nil, take_zero, drop_zero, take_succ_cons, drop_succ_cons, take_append_drop
+    }
+    pub use crate::Init::Data::List::Nat::TakeDrop::{length_take, length_drop, length_zip_cons_cons, length_zip}
+    pub use crate::Mathlib::Algebra::BigOperators::Group::List::Basic::{
+        sum_nil, sum_cons, sum_singleton, sum_append, sum_reverse, sum_map_add,
+        sum_take_add_sum_drop, foldl_add, sum_eq_foldl
+    }
+    pub use crate::Init::Data::List::Sublist::IsPrefix
+    pub use crate::Init::Data::List::Perm
+    pub use crate::Std::Do::Triple::SpecLemmas::List::Cursor
+}
+
+pub mod Set {
+    pub use crate::Mathlib::Data::Set::Basic::{
+        Subset, inter_subset_left, inter_subset_right, subset_inter, subset_union_left,
+        subset_union_right, union_subset, inter_subset_inter, union_subset_union
+    }
+    pub use crate::Mathlib::Data::Set::Image::{image_mono, preimage_mono, image_subset_iff}
+    pub use self::Subset::{rfl as subset_refl, trans as subset_trans}
+    pub use crate::Mathlib::Data::Fin::Basic::{
+        forall_lt_iff_initial, exists_lt_iff_initial
+    }
+}
+
+pub mod Fin {
+    pub use crate::Init::Data::Fin::Basic::{
+        val_lt_of_le, eta, val_mk, eq_mk_of_val_eq, ext, val_eq_of_eq, val_inj, val_ne_of_ne
+    }
+    pub use crate::Init::Data::Fin::Lemmas::{
+        is_le, pos, val_eq_zero, val_add_one_le, add_val_lt_of_le, val_add_lt_of_le
+    }
+}
+
+pub mod Int {
+    pub use crate::Init::Data::Int::Lemmas::{
+        natCast_add, natCast_mul, natCast_succ, natCast_add_one, add_comm, mul_comm, one_mul, mul_one,
+        add_zero, zero_add, mul_zero, zero_mul, mul_eq_zero, neg_zero, neg_neg, neg_add, neg_one_mul,
+        mul_neg_one, add_neg_cancel, neg_add_cancel, sub_eq_add_neg, sub_self, sub_zero, zero_sub,
+        sub_add_cancel, add_sub_cancel, sub_neg, neg_sub, sub_eq_zero, natCast_sub,
+        mul_neg, neg_mul, neg_mul_neg, mul_sub, sub_mul
+    }
+    pub use crate::Init::Data::Int::Order::{
+        natCast_inj, natCast_le, natCast_lt, lt_iff_add_one_le, add_le_add_right, add_le_add_iff_right,
+        sub_nonneg, sub_nonpos, neg_le_neg, neg_le_neg_iff, neg_nonneg, mul_le_mul_of_nonneg_left,
+        mul_le_mul_of_nonneg_right, mul_le_mul_of_nonpos_right, mul_le_mul_of_nonpos_left, mul_nonneg,
+        mul_nonneg_of_nonpos_of_nonpos, one_le_of_pos, mul_lt_mul_of_pos_right, mul_lt_mul_of_pos_left,
+        mul_pos, mul_le_mul_iff_right, mul_le_mul_iff_left, neg_lt_neg, neg_lt_neg_iff, neg_pos,
+        mul_lt_mul_of_neg_right, mul_lt_mul_of_neg_left, sub_pos, natAbs_ofNat, natAbs_negSucc,
+        natAbs_negOfNat, natAbs_neg, natAbs_eq_zero, natAbs_mul, natCast_nonneg, eq_natAbs_of_nonneg,
+        toNat_ofNat, toNat_negSucc, toNat_of_nonneg, toNat_of_nonpos, abs_eq_natAbs, abs_nonneg,
+        abs_of_nonneg, abs_neg, abs_of_nonpos, abs_mul, le_abs_self, neg_le_abs, abs_add_le, natAbs_add_le
+    }
+    pub use crate::Init::Data::Int::Pow::{natCast_pow, pow_zero, pow_one}
+}
+
+pub mod Nat {
+    pub use crate::Mathlib::Data::Nat::Log::{
+        halving_width_le, pow_two_le_of_round, halving_steps_le, halving_steps_zero
+    }
+    pub use crate::Mathlib::Data::Nat::Cast::Defs::{
+        cast_zero, cast_succ, cast_one, cast_add, cast_add_one, cast_one_add,
+        cast_two, cast_three, cast_four
+    }
+    pub use crate::Mathlib::Data::Nat::Cast::Basic::cast_mul
+    pub use crate::Mathlib::Algebra::Group::Nat::Defs::{instAddCommMonoid, instMonoid}
+    pub use crate::Mathlib::Algebra::Ring::Nat::instNonUnitalNonAssocSemiring
+    pub use crate::Init::Core::{add_zero, succ}
+    pub use crate::Init::Prelude::{
+        le_refl, le_succ_of_le, le_succ, zero_le, succ_le_succ, zero_lt_succ, succ_pos,
+        lt_succ_of_le, lt_succ_self, lt_add_one, le_trans, lt_of_lt_of_le, lt_of_le_of_lt,
+        lt_trans, eq_or_lt_of_le, lt_of_le_of_ne, not_succ_le_zero, not_lt_zero,
+        le_of_succ_le_succ, le_of_lt_succ, lt_irrefl, not_succ_le_self, le_antisymm,
+        lt_or_ge, lt_of_not_le, mod_lt
+    }
+    pub mod le {
+        pub use crate::Init::Data::Nat::Basic::{le_dest as dest, le_intro as intro}
+    }
+    pub use crate::Init::Data::Nat::Basic::{
+        add_succ, add_one, succ_eq_add_one, succ_ne_zero, zero_add, succ_add, add_assoc, add_comm,
+        add_left_comm, add_right_comm, mul_zero, mul_succ, succ_mul, mul_one, mul_two,
+        one_mul, two_mul, pow_zero, pow_succ, succ_le_of_lt, lt_of_succ_le, lt_or_eq_of_le,
+        le_of_eq, le_of_lt, le_of_lt_add_one, lt_succ_of_lt, succ_lt_succ, lt_of_succ_lt_succ,
+        not_lt_of_ge, ne_of_lt, ne_of_gt, succ_ne_self, eq_zero_of_le_zero, pos_of_ne_zero,
+        pos_iff_ne_zero, eq_zero_or_pos, le_add_right, le_add_left, eq_zero_of_add_eq_zero,
+        lt_add_of_pos_right, lt_add_right, lt_add_left, mul_assoc, add_right_cancel, add_left_cancel,
+        add_le_add_right, add_le_add_left, add_lt_add_right, add_lt_add_left,
+        le_of_add_le_add_right, le_of_add_le_add_left, add_le_add_iff_right, add_le_add, add_lt_add,
+        mul_add, mul_comm, zero_mul, mul_le_mul_left, mul_le_mul_right, mul_le_mul,
+        mul_lt_mul_of_pos_left, add_mul, le_of_not_gt, le_of_not_lt, not_le_of_gt, not_le, not_lt,
+        le_total, pow_one,
+        sub_zero, zero_sub, sub_le, add_sub_cancel, add_sub_cancel_left, sub_add_cancel,
+        add_sub_of_le, sub_eq_zero_of_le, sub_self, le_sub_of_add_le, mul_lt_mul_of_pos_right,
+        le_of_mul_le_mul_left, le_of_mul_le_mul_right
+    }
+    pub use crate::Init::Data::Nat::Lemmas::{
+        add_add_add_comm, add_eq_zero_iff, add_left_cancel_iff, add_right_cancel_iff, mul_mul_mul_comm,
+        le_mul_self, mul_self_le_mul_self, le_mul_of_pos_left, pow_add, pow_mul,
+        lt_of_add_lt_add_right, lt_of_add_lt_add_left,
+        add_lt_add_of_lt_of_le, add_lt_add_of_le_of_lt, weighted_sum_le, weighted_sum_lt,
+        pow_two, add_sq, window_index, exists_eq_add_of_le, remaining_lt,
+        lt_remaining_iff, window_index_of_remaining, block_index, div_mod_unique,
+        div_mod_of_lt, mod_eq_iff_lt,
+        sub_le_iff_le_add, lt_sub_iff_add_lt, sub_pos_iff, sub_lt, le_mul_of_pos_right, mul_pos,
+        mul_eq_zero, mul_ne_zero, mul_left_cancel, mul_right_cancel, mul_le_mul_iff_left,
+        mul_le_mul_iff_right, div_le_div_right, eq_of_forall_lt_iff
+    }
+    pub use crate::Init::Data::Nat::Div::Basic::{
+        div_zero, zero_div, mod_zero, zero_mod, exists_div_mod, div_mod_bounds, div_lt_self,
+        div_add_mod, mod_add_div, div_mul_le_self, mod_le, div_le_self, mod_eq_of_lt,
+        le_div_iff_mul_le, div_lt_iff_lt_mul, div_mod_of_split, div_eq_of_lt, div_one, mod_one,
+        mul_div_cancel, mul_mod_left, div_self, mod_self
+    }
+    pub use crate::Init::Data::Nat::Div::Lemmas::{
+        add_mod_of_carry, narrow_twice, row_major_lt, row_major_div_mod
+    }
+    pub use crate::Init::Data::Nat::Basic::{skipAt_lt, skipAt_ne, skipAt_inj, skipAt_preimage}
+    pub use crate::Init::Data::Nat::MinMax::{
+        min, max, min_eq_left, min_eq_right, max_eq_left, max_eq_right, min_comm, max_comm,
+        min_le_left, min_le_right, le_max_right, le_max_left, le_min, max_le,
+        min_self, max_self, min_le_max, min_add_max, le_min_iff, max_le_iff, lt_min_iff,
+        max_lt_iff, min_le_min, max_le_max, min_assoc, max_assoc, min_succ_succ
+    }
+    pub use crate::Init::Data::Nat::Gcd::{
+        gcd, gcd_zero_left, gcd_zero_right, gcd_rec, gcd_self, gcd_comm, gcd_dvd_left, gcd_dvd_right
+    }
+    pub use crate::Mathlib::Algebra::BigOperators::Intervals::{
+        sum_from_zero_base, sum_from_zero_step, sum_from_zero_congr, sum_from_zero_le_sum_from_zero,
+        sum_from_zero_mono, le_sum_from_zero, sum_from_zero_const, sum_from_zero_add,
+        mul_sum_from_zero, sum_from_zero_mul, sum_from_zero_zero, sum_from_zero_le,
+        sum_from_zero_eq_zero_iff
+    }
+    pub use crate::Mathlib::Data::Nat::ModEq
+    pub use crate::Mathlib::Data::Nat::Init::twoStepInduction
+    pub use crate::Mathlib::Data::Nat::Find::first_match_unique
+    pub use crate::Mathlib::Data::Fin::Basic::{forall_lt_iff_fin, exists_lt_iff_fin}
+
+    # Original spellings used by clients of airr_math::nat.
+    pub use crate::List::Cursor::length_suffix_le_length as remaining_le
+    pub use crate::Init::Data::Nat::Basic::{lt_add_right_of_lt, lt_add_left_of_lt}
+    pub use crate::Init::Data::Nat::Lemmas::exists_remaining
+    pub use self::div_lt_self as quotient_lt_self
+    pub use self::mod_eq_iff_lt as remainder_eq_iff_lt
+    pub use self::ModEq::{add as mod_eq_add, mul as mod_eq_mul}
+}
+
+pub mod Finset {
+    pub use crate::Mathlib::Algebra::BigOperators::Group::Finset::Basic::{
+        sum_const, sum_range_add, sum_range_add_of_add_comm_monoid, sum_add_distrib
+    }
+    pub use crate::Mathlib::Algebra::BigOperators::Group::Finset::Defs::sum_const_zero
+    pub use crate::Mathlib::Algebra::BigOperators::Ring::Finset::{
+        mul_sum, sum_mul, mul_sum_range, sum_mul_range
+    }
+}
+
+# Keep the original imports as aliases of the same definitions.
+pub use Nat as nat
+pub use Set as set
+pub use Mathlib::Algebra::BigOperators::Intervals as sum
+
+pub mod logic {
+    pub use crate::{and_assoc, and_comm, forall_and, mt, not_exists, not_or, or_comm}
+    pub use crate::Imp::{trans as imp_trans, swap as imp_swap}
+}
+
+pub mod function {
+    pub use crate::Function::LeftInverse::injective as left_inverse_injective
+    pub use crate::Function::RightInverse::surjective as right_inverse_surjective
+    pub use crate::Function::Injective::comp_explicit as injective_comp
+    pub use crate::Function::Surjective::comp as surjective_comp
+}
+
+pub mod rat {
+    pub use crate::Rat
+}
+
+pub mod sequence {
+    pub use crate::List::IsPrefix::trans as prefix_trans
+    pub use crate::Array::extract_extract_bounded as slice_of_slice
+    pub use crate::List::Perm::{count_symm as perm_count_symm, count_trans as perm_count_trans}
+    pub use crate::Monotone::comp as monotone_comp
+    pub use crate::Mathlib::Data::List::Pairwise::ordered_at
+    pub use crate::Nat::first_match_unique
+}
+
+pub mod monoid {
+    pub use crate::Monoid::{npow_eq_pow, pow_zero, pow_succ, pow_one, pow_two, one_pow, pow_add, pow_mul}
+    pub use crate::Commute::{pow_left as commute_pow_left, mul_pow as mul_pow_of_commute}
+}
+
+pub mod semiring {
+    pub use crate::Mathlib::Algebra::BigOperators::Group::Finset::Defs::sum_range_unique
+    pub use crate::{add_add_add_comm, map_sum as map_sum_range}
+    pub use crate::Finset::{
+        sum_const_zero as sum_range_zero, sum_const as sum_range_const,
+        sum_range_add as sum_range_append, sum_add_distrib as sum_range_add,
+        mul_sum as mul_sum_range, sum_mul as sum_range_mul
+    }
+}
+
+pub mod ordered {
+    pub use crate::Mathlib::Data::Nat::Init::two_step_induction
+    pub use crate::one_add_mul_le_pow_of_sq_nonneg as one_add_mul_le_pow
+}
+
+pub mod tactic {
+    pub use crate::Lean::Meta::Tactic::SolveByElim::{trivial, apply_then_trivial, solveByElim as solve_by_elim}
+    pub use crate::Mathlib::Tactic::SimpRw::simp_rw
+    pub use crate::Mathlib::Tactic::NormNum::norm_num
+    pub use crate::Mathlib::Tactic::Ring::Basic::ring
+    pub use crate::Mathlib::Tactic::Sos::sos
+    pub use crate::Mathlib::Tactic::Linarith::Frontend::{linarith, linarith_cert, linarith_lp}
 }

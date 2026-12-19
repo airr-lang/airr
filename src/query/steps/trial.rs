@@ -9,11 +9,9 @@ fn locate(calls: &[ProofCall], end: Option<usize>, visit: &mut impl FnMut(usize,
     for call in calls {
         visit(call.action.token, false);
         if let StepKind::Split(split) = &call.kind {
-            for ((label, branch), end) in
-                [(&split.zero, split.zero_end), (&split.succ, split.succ_end)]
-            {
-                visit(label.token, false);
-                locate(branch, Some(end), visit);
+            for branch in &split.branches {
+                visit(branch.label.token, false);
+                locate(&branch.steps, Some(branch.end), visit);
             }
         }
     }
@@ -39,36 +37,27 @@ fn replace(
             return Ok(true);
         }
         match &mut calls[i].kind {
-            StepKind::Intro(n) | StepKind::Let(n, _) => names.push(n.clone()),
+            StepKind::Intro(group) => names.extend(group.iter().map(|(n, _)| n.clone())),
+            StepKind::Let(n, _) => names.push(n.clone()),
             StepKind::Split(split) => {
                 let mut selected = false;
-                for ((label, branch), end) in [
-                    (&mut split.zero, split.zero_end),
-                    (&mut split.succ, split.succ_end),
-                ] {
-                    let base = names.len();
-                    if label.text == "succ" {
-                        names.push(split.predecessor.clone());
-                        names.extend(split.hypothesis.iter().cloned());
+                for branch in &mut split.branches {
+                    if selected {
+                        // Later branches are resolved too. A trial only needs the prefix.
+                        branch.steps.clear();
+                        continue;
                     }
-                    let found = if label.token == target {
-                        *branch = vec![insert(names)?];
+                    let base = names.len();
+                    names.extend(branch.params.iter().cloned());
+                    selected = if branch.label.token == target {
+                        branch.steps = vec![insert(names)?];
                         true
                     } else {
-                        replace(branch, Some(end), target, names, insert)?
+                        replace(&mut branch.steps, Some(branch.end), target, names, insert)?
                     };
-                    if found {
-                        selected = true;
-                        break;
-                    }
                     names.truncate(base);
                 }
                 if selected {
-                    // Resolution walks both branches before executing either.
-                    // Leave the successor empty when the trial is in zero.
-                    if target < split.succ.0.token {
-                        split.succ.1.clear();
-                    }
                     calls.truncate(i + 1);
                     return Ok(true);
                 }

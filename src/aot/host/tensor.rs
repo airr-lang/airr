@@ -84,7 +84,7 @@ pub(super) fn operation(
     vector: VectorStorage,
 ) -> Option<String> {
     let step = &steps[site];
-    let location = format!("{}:{}:{}", step.source, step.pos.line, step.pos.column);
+    let location = step.artifact_location();
     let checked = |expr: String| {
         let expr = if matches!(
             op,
@@ -125,7 +125,7 @@ pub(super) fn operation(
             while let Some(frame) = caller {
                 source.push_str(&format!(
                     " <- {}:{}:{}",
-                    frame.file, frame.pos.line, frame.pos.column
+                    frame.artifact_file, frame.pos.line, frame.pos.column
                 ));
                 caller = frame.parent.as_deref();
             }
@@ -215,7 +215,6 @@ pub(super) fn operation(
     } else {
         input.clone()
     };
-    let bin = crate::gpu::llvm_bin();
     Some(match op {
         TensorOp::LayoutMake => {
             let offset = args
@@ -260,9 +259,9 @@ pub(super) fn operation(
                 axes(args[2])
             ))
         }
-        TensorOp::ViewPack => checked(format!("{input}.contiguous({bin:?})")),
+        TensorOp::ViewPack => checked(format!("{input}.contiguous(airr_std::tensor::llvm_bin())")),
         TensorOp::ViewCopy => checked(format!(
-            "{input}.copy_into(&_value{}, &_value{}, {bin:?})",
+            "{input}.copy_into(&_value{}, &_value{}, airr_std::tensor::llvm_bin())",
             args[1], args[2]
         )),
         TensorOp::CudaStream(_) | TensorOp::CudaMemoryInfo => unreachable!(),
@@ -504,7 +503,7 @@ pub(super) fn operation(
             }).collect::<Option<Vec<_>>>()?.join(", ");
             let streams = refs(&args[args.partition_point(|&id| !steps[id].ty.is_cuda_stream())..]);
             checked(format!(
-                "{{\n// SAFETY: Each SIMT ABI, input count and dense element access was checked at this capture site.\nunsafe {{ airr_std::tensor::CudaGraph::capture_plan(&{input}, {ordinal}, vec![{nodes}], {bin:?}, &[{streams}]) }} }}"
+                "{{\n// SAFETY: Each SIMT ABI, input count and dense element access was checked at this capture site.\nunsafe {{ airr_std::tensor::CudaGraph::capture_plan(&{input}, {ordinal}, vec![{nodes}], airr_std::tensor::llvm_bin(), &[{streams}]) }} }}"
             ))
         }
         TensorOp::CudaRebind => {
@@ -634,7 +633,7 @@ pub(super) fn operation(
                 ""
             };
             let launch = checked(format!(
-                "{{\n// SAFETY: the compiler proved the ABI, lane coverage and shared-memory handoff. The runtime validates extents before launch.\nunsafe {{ airr_std::tensor::launch_simt{generic}(&[{slots}], {config}, {mlir:?}, {bin:?}) }} }}",
+                "{{\n// SAFETY: the compiler proved the ABI, lane coverage and shared-memory handoff. The runtime validates extents before launch.\nunsafe {{ airr_std::tensor::launch_simt{generic}(&[{slots}], {config}, {mlir:?}, airr_std::tensor::llvm_bin()) }} }}",
             ));
             let locals = (0..sig.outputs.len())
                 .map(|i| format!("out{i}"))

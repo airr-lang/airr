@@ -1,0 +1,99 @@
+# Common rules for signed bounds, integer splits and Lorentz supports.
+use std::proof::rfl
+use airr_math::Init::Prelude::{zero_le, lt_irrefl}
+use airr_math::Init::Data::Nat::Basic::le_total
+use airr_math::Mathlib::Tactic::Linarith::Frontend::le_of_balance
+
+proof fn opt_le(implicit a: Nat, implicit b: Nat, s: Nat)
+    requires h: a+s == b
+    ensures a <= b
+by { rw(h.symm()) exact(Nat::le_add_right(a,s)) }
+
+proof fn opt_eq_le(implicit a: Nat, implicit b: Nat)
+    requires h: a == b
+    ensures a <= b
+by { rw(h) exact(Nat::le_refl(b)) }
+
+proof fn opt_eq(implicit a: Nat, implicit b: Nat)
+    requires l: a <= b
+    requires r: b <= a
+    ensures a == b
+by {
+    apply(Or::elim, Nat::lt_or_eq_of_le(l))
+    intro(less)
+    apply(False::elim)
+    exact(lt_irrefl(a, Nat::lt_of_lt_of_le(less,r)))
+    intro(same)
+    exact(same)
+}
+
+# For signed integers x and t, use a=x⁺+t⁻, b=x⁻+t⁺.
+proof fn opt_split(a: Nat, b: Nat)
+    ensures a <= b || Nat::succ(b) <= a
+by {
+    apply(Or::elim, le_total(a,b))
+    intro(left)
+    exact(Or::inl(left))
+    intro(right)
+    apply(Or::elim, Nat::lt_or_eq_of_le(right))
+    intro(less)
+    exact(Or::inr(Nat::succ_le_of_lt(less)))
+    intro(same)
+    exact(Or::inl(opt_eq_le(Eq::symm(same))))
+}
+
+# An integer gap of at least one cannot fit within a unit error
+# after multiplication by 2*(c+1), including at the apex of the cone.
+proof fn opt_force(a: Nat, b: Nat, c: Nat)
+    requires h: 2*(c+1)*a <= 2*(c+1)*b+1
+    ensures a <= b
+by {
+    apply(Or::elim, le_total(a,b))
+    intro(yes)
+    exact(yes)
+    intro(rev)
+    apply(Or::elim, Nat::lt_or_eq_of_le(rev))
+    intro(less)
+    apply(False::elim)
+    apply(lt_irrefl, 1)
+    apply(Nat::lt_of_succ_le)
+    apply(le_of_balance, Nat::succ(1), 1, 2*(c+1)*Nat::succ(b), 2*(c+1)*b+1, 2*c)
+    exact(Nat::le_trans(Nat::mul_le_mul(Nat::le_refl(2*(c+1)), Nat::succ_le_of_lt(less)),h))
+    ring()
+    intro(same)
+    exact(opt_eq_le(Eq::symm(same)))
+}
+
+# Accumulate squared norms, signed scalar products and the norm of
+# the fixed support vector. Each step adds (s*(p-m)+w*(u-v))².
+proof fn opt_start(s: Nat, w: Nat)
+    ensures s*s*0+2*s*w*0 <= s*s*0+2*s*w*0+w*w*0
+by { simp_only() exact(Nat::le_refl(0)) }
+
+proof fn opt_step(implicit a: Nat, implicit b: Nat, implicit l: Nat, implicit h: Nat, implicit q: Nat,
+                  s: Nat, w: Nat, p: Nat, m: Nat, u: Nat, v: Nat)
+    requires prev: s*s*b+2*s*w*l <= s*s*a+2*s*w*h+w*w*q
+    ensures s*s*(b+2*(p*m))+2*s*w*(l+m*u+p*v) <=
+            s*s*(a+(p*p+m*m))+2*s*w*(h+p*u+m*v)+w*w*(q+(u*u+v*v))
+by {
+    apply(combine, s*s*(b+2*(p*m))+2*s*w*(l+m*u+p*v),
+        s*s*(a+(p*p+m*m))+2*s*w*(h+p*u+m*v)+w*w*(q+(u*u+v*v)), 1,
+        add_le_add(prev,add_le_add(square_gap(s*p+w*u,s*m+w*v),zero_le(2*(w*u)*(w*v)))))
+    apply(Exists::intro, 0)
+    simp_only()
+    ring()
+}
+
+proof fn opt_finish(t: Nat, k: Nat, a: Nat, b: Nat, l: Nat, h: Nat, q: Nat)
+    requires inside: a <= b+t*t
+    requires bound: q <= k*k
+    requires test: (k*k)*(k*k)*b+2*(k*k)*(k*t+1)*l <=
+                   (k*k)*(k*k)*a+2*(k*k)*(k*t+1)*h+(k*t+1)*(k*t+1)*q
+    requires pos: exists |z: Nat| z+1 == k*k
+    ensures l <= h+k*t
+by {
+    apply(opt_force, l, h+k*t, k*t)
+    apply(combine, 2*(k*t+1)*l, 2*(k*t+1)*(h+k*t)+1, k*k,
+        add_le_add(add_le_add(weighted((k*k)*(k*k),inside),test),weighted((k*t+1)*(k*t+1),bound)),pos)
+    ring()
+}

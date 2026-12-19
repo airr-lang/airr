@@ -241,8 +241,8 @@ fn evaluate(
         let source = &project.modules[owner].source;
         let finish = || {
             let program = compiler.finish(result?, 0, &names)?;
-            let job = prepare(program, f.pos, compiler.const_progress, project.cfg.editor || project.cfg.resident)?;
-            project.constants.compiled.borrow_mut().evaluate(job)
+            let job = prepare(program, f.pos, compiler.const_progress, project.cfg)?;
+            project.constants.evaluate(job)
         };
         let value = finish().map_err(|e| e.in_file(source))?;
         let frame = stack.pop().unwrap();

@@ -33,7 +33,7 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/exponents.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/exponents.airr
 ```
 
 ## Apply it to the sequence
@@ -80,12 +80,12 @@ End both files with a newline before combining them.
 
 ```sh
 cat work/exponents.airr work/squaring.part > work/squares.airr
-airr check --offline --proof-axioms=lean-compatible --proof-report work/squares.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/squares.airr
 airr query goal work/squares.airr:43:13 --json
 ```
 
 At line 43 the left side is a power multiplied by itself. On the right, the exponent is `Nat::pow(2, k) + Nat::pow(2, k)`. Try replacing the last argument to `addExponents` with k. The rewrite needs an exact match for both summands. Restore `Nat::pow(2, k)`.
 
-The two computation rules use no axioms. The exponent rule and the final proof use `propext` through Lean's `Nat.mul_assoc`.
+Both computation rules, the exponent rule and the final proof pass with empty axiom lists.
 
 Next, [find where the factorial catches up with any fixed base](27-factorial-growth.md).

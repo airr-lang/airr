@@ -9,15 +9,8 @@ mod runtime;
 #[cfg(feature = "cuda")]
 mod tools;
 
-// Cargo does not load the checkout's .cargo/config.toml when invoked from
-// another directory. Only a program using the device tools needs this path.
-pub(crate) fn llvm_bin() -> &'static str {
-    static BIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let prefix = option_env!("MLIR_SYS_230_PREFIX").unwrap_or("/usr/lib/llvm-23");
-        format!("{prefix}/bin")
-    });
-    &BIN
-}
+#[cfg(feature = "cuda")]
+pub(crate) use airr_host_std::tensor::llvm_bin;
 
 #[cfg(feature = "cuda")]
 use crate::CommandError;

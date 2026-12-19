@@ -1,0 +1,20 @@
+# For P := x = y, split G into P and P → G. Iff.intro supplies the type
+# of the implication. Only the two proofs and their application are emitted.
+const fn cut_eq(mut meta: ProofMeta, g: MVarId, intro: Expr, equation: Expr, y: Expr)
+    -> Result<Vec<MVarId>, ProofError> {
+    let (partial, x) = meta.as_app(meta.infer_type(equation)?)?
+    let (eq, _) = meta.as_app(partial)?
+    premise := meta.mk_app(meta.mk_app(eq, x)?, y)?
+    both := meta.mk_app(meta.mk_app(intro, premise)?, meta.get_target(g)?)?
+    implication := meta.forall_domain(meta.infer_type(both)?)?
+    first := meta.new_goal(premise)?
+    next_step := meta.new_goal(implication)?
+    meta.finish(meta.mk_app(meta.mk_mvar(next_step)?, meta.mk_mvar(first)?)?)
+}
+
+# An equation ending in x supplies its carrier, even for signed literals.
+pub const fn have_eq(mut ctx: ProofContext, intro: Expr, equation: Expr, y: Expr)
+    -> Result<Null, ProofError> {
+    ctx.lift_meta_tactic(cut_eq, intro, equation, y)
+}
+

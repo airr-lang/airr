@@ -1,0 +1,147 @@
+pub mod Linarith {
+    pub mod Frontend
+}
+pub mod NormNum
+pub mod Ring {
+    pub mod Basic
+}
+pub mod SimpRw
+
+# AirR provides its own sum-of-squares tactic. Mathlib has no separate Sos module.
+pub mod Sos {
+    use crate::Init::Data::Nat::Basic::{
+        add_assoc, add_comm, add_le_add, add_le_add_left, add_le_add_right, add_mul, add_right_comm,
+        le_add_right, le_total, lt_or_eq_of_le, mul_add, mul_comm, mul_le_mul, mul_le_mul_right, two_mul
+    }
+    use crate::Init::Data::Nat::Lemmas::{add_sq, exists_eq_add_of_le, mul_mul_mul_comm, pow_two}
+    use crate::Init::Prelude::{le_refl, le_trans, lt_of_le_of_lt, zero_le}
+    use crate::Mathlib::Tactic::Linarith::Frontend::{cancel_pos, cancel_scale, le_of_balance, scale_le}
+    use crate::Mathlib::Tactic::Ring::Basic::{eval_add, eval_mul, horner_add, horner_mul, horner_pair}
+
+    # Express the square of a difference without truncated Nat subtraction.
+    proof fn gap_identity(x: Nat, t: Nat)
+        ensures 2 * (x * (x + t)) + t * t == x * x + (x + t) * (x + t)
+    by {
+        rw(pow_two(x + t).symm(), add_sq(x, t), pow_two(x), pow_two(t),
+            mul_add(x, x, t), mul_add(2, x * x, x * t), two_mul(x * x),
+            add_assoc(x * x, x * x, 2 * (x * t)), add_assoc(x * x, x * x + 2 * (x * t), t * t))
+    }
+
+    proof fn ordered_gap(x: Nat, y: Nat)
+        requires h: x <= y
+        ensures 2 * (x * y) <= x * x + y * y
+    by {
+        apply(Exists::elim, exists_eq_add_of_le(h))
+        intro(t)
+        intro(split)
+        rw(split, gap_identity(x, t).symm())
+        exact(le_add_right(2 * (x * (x + t)), t * t))
+    }
+
+    pub proof fn square_gap(x: Nat, y: Nat)
+        ensures 2 * (x * y) <= x * x + y * y
+    by {
+        apply(Or::elim, le_total(x, y))
+        intro(forward)
+        exact(ordered_gap(x, y, forward))
+        intro(reverse)
+        rw(mul_comm(x, y), add_comm(x * x, y * y))
+        exact(ordered_gap(y, x, reverse))
+    }
+
+    pub proof fn le_of_sq_le_sq(a: Nat, b: Nat)
+        requires h: a*a <= b*b
+        ensures a <= b
+    by {
+        apply(Or::elim, le_total(a, b))
+        intro(yes)
+        exact(yes)
+        intro(rev)
+        apply(Or::elim, lt_or_eq_of_le(rev))
+        intro(lt)
+        apply(cancel_pos, a, b, a, lt_of_le_of_lt(zero_le(b), lt))
+        exact(le_trans(h, mul_le_mul_right(b, rev)))
+        intro(same)
+        rw(same)
+        exact(le_refl(a))
+    }
+
+    # The diagonal terms agree. Bound the two cross terms by square_gap.
+    proof fn dot_square(a: Nat, b: Nat, x: Nat, y: Nat)
+        ensures (a*x+b*y)*(a*x+b*y) <= (a*a+b*b)*(x*x+y*y)
+    by {
+        rw(pow_two(a*x + b*y).symm(), add_sq(a*x, b*y), pow_two(a*x), pow_two(b*y),
+            mul_mul_mul_comm(a, x, b, y), mul_comm(x, y), mul_mul_mul_comm(a, y, b, x).symm())
+        rw(mul_add(a*a + b*b, x*x, y*y), add_mul(a*a, b*b, x*x), add_mul(a*a, b*b, y*y),
+            mul_mul_mul_comm(a, a, x, x), mul_mul_mul_comm(b, b, y, y),
+            mul_mul_mul_comm(a, a, y, y), mul_mul_mul_comm(b, b, x, x))
+        rw(add_assoc(a*x*(a*x), b*x*(b*x), a*y*(a*y) + b*y*(b*y)),
+            add_assoc(b*x*(b*x), a*y*(a*y), b*y*(b*y)).symm(),
+            add_comm(b*x*(b*x), a*y*(a*y)), add_assoc(a*x*(a*x), a*y*(a*y) + b*x*(b*x), b*y*(b*y)).symm())
+        exact(add_le_add_right(add_le_add_left(square_gap(a*y, b*x), a*x*(a*x)), b*y*(b*y)))
+    }
+
+    pub proof fn dot_le_of_norm(a: Nat, b: Nat, m: Nat, x: Nat, y: Nat, r: Nat)
+        requires inside: x*x + y*y <= r*r
+        requires bound: a*a + b*b <= m*m
+        ensures a*x + b*y <= m*r
+    by {
+        apply(le_of_sq_le_sq, a*x + b*y, m*r)
+        rw(mul_mul_mul_comm(m, r, m, r))
+        exact(le_trans(dot_square(a, b, x, y), mul_le_mul(bound, inside)))
+    }
+
+    proof fn eq_le(a: Nat, b: Nat)
+        requires h: a == b
+        ensures a <= b
+    by { rw(h) exact(le_refl(b)) }
+
+    proof fn eq_ge(a: Nat, b: Nat)
+        requires h: a == b
+        ensures b <= a
+    by { rw(h) exact(le_refl(b)) }
+
+    # The gap is (r-l)*(b-a). Only additions and products occur in the claim.
+    proof fn mul_gaps(a: Nat, b: Nat, l: Nat, r: Nat)
+        requires h: a <= b
+        requires k: l <= r
+        ensures r * a + l * b <= r * b + l * a
+    by {
+        apply(Exists::elim, exists_eq_add_of_le(k))
+        intro(t)
+        intro(split)
+        rw(split, add_mul(l, t, a), add_mul(l, t, b),
+            add_right_comm(l*a, t*a, l*b), add_right_comm(l*b, t*b, l*a), add_comm(l*b, l*a))
+        exact(add_le_add_left(scale_le(a, b, t, h), l*a + l*b))
+    }
+
+    # sos(r, pos) proves the inequality after multiplying both sides by r.
+    # The goal may already contain an existential witness unknown to the script.
+    pub const fn sos(mut ctx: ProofContext, scale_by: Vec<Expr>) -> Result<Null, ProofError> {
+        if length(scale_by) != 0 && length(scale_by) != 2 {
+            return ctx.fail("expected a factor and its positivity proof")
+        }
+        if length(scale_by) == 2 {
+            rule := ctx.lemma("cancel_pos")?
+            ctx.apply_inferred(rule)?
+            ctx.close_main_goal(scale_by[0])?
+            ctx.close_main_goal(scale_by[1])?
+        }
+        add := ctx.lemma("horner_add")?
+        pair := ctx.lemma("horner_pair")?
+        mul := ctx.lemma("horner_mul")?
+        plus := ctx.lemma("eval_add")?
+        times := ctx.lemma("eval_mul")?
+        comm := ctx.lemma("mul_comm")?
+        scale := ctx.lemma("scale_le")?
+        sum := ctx.lemma("add_le_add")?
+        balance := ctx.lemma("le_of_balance")?
+        cancel := ctx.lemma("cancel_scale")?
+        square := ctx.lemma("square_gap")?
+        nonneg := ctx.lemma("zero_le")?
+        forward := ctx.lemma("eq_le")?
+        reverse := ctx.lemma("eq_ge")?
+        product := ctx.lemma("mul_gaps")?
+        ctx.nat_sos(c(add, pair, mul, plus, times, comm, scale, sum, balance, cancel, square, nonneg, forward, reverse, product), "sos")
+    }
+}

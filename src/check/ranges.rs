@@ -384,7 +384,7 @@ impl Compiler<'_, '_> {
             pos,
             if hi.is_some() { "range " } else { "index " },
         )
-        .at(&self.project.modules[module].source);
+        .at(&self.project.modules[module].artifact_source);
         let mut text = |value: &str| {
             self.push(
                 module,
@@ -432,7 +432,7 @@ impl Compiler<'_, '_> {
         // The device verifier knows launch extents that are unavailable
         // during local inference. Deferred index arithmetic must pass that
         // second proof before it can reach NVVM.
-        if self.simt.device()
+        if self.on_device()
             && matches!(op, Add | Sub | Mul)
             && args.iter().all(|&id| self.steps[id].ty == Ty::I64)
             && !self.within_integer_range(&instruction)
@@ -531,7 +531,7 @@ impl Compiler<'_, '_> {
             };
             let ty = self.project.record_type(m, i, vec![], &mut vec![])?;
             let message = Diagnostic::new("OverflowError", pos, overflow)
-                .at(&self.project.modules[module].source);
+                .at(&self.project.modules[module].artifact_source);
             let message = self.push(
                 module,
                 Instruction::Literal(Value::String(message.into())),

@@ -2,6 +2,8 @@ use super::*;
 use airr_proof_ir::ProofPath;
 use indexmap::IndexMap;
 use std::mem::{Discriminant, discriminant};
+mod payload;
+mod scopes;
 
 pub(super) enum Backend {
     Single(Goal),
@@ -15,7 +17,20 @@ enum Handle {
     Theorem(usize),
     Refl(usize),
     Goal(usize),
-    Candidate { id: usize, goal: usize, code: i64 },
+    Candidate {
+        id: usize,
+        goal: usize,
+        reply: Reply,
+    },
+}
+
+#[derive(Clone)]
+enum Reply {
+    Scalar(i64),
+    Vector(Vec<i64>),
+    Bytes(Vec<u8>),
+    Matrix(Rc<airr_host_std::proof_search::ExactMatrix>),
+    Expr(usize),
 }
 
 impl Handle {
@@ -40,13 +55,15 @@ struct Snapshot {
 pub(in crate::check::constants) struct Writable {
     pub(super) backend: Backend,
     pub(super) closed: Option<Term>,
-    search: Search,
     arguments: Vec<Vec<ProofPath>>,
-    lemmas: HashMap<String, usize>,
+    lemmas: HashMap<String, HashMap<String, usize>>,
+    instances: Vec<usize>,
+    explicit: usize,
     next: usize,
     handles: IndexMap<usize, Handle>,
     indices: HashMap<(Discriminant<Handle>, usize), usize>,
     states: IndexMap<usize, Snapshot>,
+    scopes: Vec<scopes::Scope>,
 }
 
 fn indexed(ty: RecordType, slot: usize) -> Value {
@@ -63,17 +80,19 @@ fn slot(arg: &Value) -> Checked<usize> {
 }
 
 impl Writable {
-    pub(super) fn new(backend: Backend, project: &Project<'_>) -> Self {
+    pub(super) fn new(backend: Backend) -> Self {
         Self {
             backend,
             closed: None,
-            search: Search::new(project),
             arguments: vec![],
             lemmas: HashMap::new(),
+            instances: vec![],
+            explicit: 0,
             next: 0,
             handles: IndexMap::new(),
             indices: HashMap::new(),
             states: IndexMap::new(),
+            scopes: vec![],
         }
     }
 
@@ -98,9 +117,17 @@ impl Writable {
             values.len() == call.action.arity,
             "unexpected proof argument count"
         );
-        if let airr_proof_ir::StepKind::Context { lemmas, .. } = &call.kind {
-            for (name, path) in lemmas {
-                self.lemmas.insert(name.clone(), self.arguments.len());
+        self.explicit = self.arguments.len();
+        if let airr_proof_ir::StepKind::Context {
+            lemmas, instances, ..
+        } = &call.kind
+        {
+            self.instances.clone_from(instances);
+            for (owner, name, path) in lemmas {
+                self.lemmas
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(name.clone(), self.arguments.len());
                 self.arguments.push(vec![ProofPath {
                     text: path.clone(),
                     token: call.action.token,
@@ -166,9 +193,21 @@ impl Writable {
                 Backend::Steps(ctx),
                 ProofOp::FindLocal | ProofOp::Locals | ProofOp::Close | ProofOp::Rewrite,
             ) => ctx.hypotheses().len(),
-            (Backend::Steps(ctx), ProofOp::Goals | ProofOp::GoalTarget) => {
-                ctx.goals().size_hint().0
+            (Backend::Steps(ctx), ProofOp::LocalDecls | ProofOp::LocalInstances) => {
+                ctx.local_count()
             }
+            (
+                Backend::Steps(ctx),
+                ProofOp::Goals
+                | ProofOp::UnsolvedGoals
+                | ProofOp::Done
+                | ProofOp::GoalTarget
+                | ProofOp::NewGoal
+                | ProofOp::MkMVar
+                | ProofOp::MkFreshExprMVar
+                | ProofOp::CheckedAssign
+                | ProofOp::Finish,
+            ) => ctx.goals().size_hint().0,
             _ => 0,
         }
     }
@@ -180,7 +219,7 @@ impl Writable {
         )
     }
 
-    fn snapshot(&mut self) -> Checked<Value> {
+    fn snapshot(&mut self) -> Checked<usize> {
         let id = self.next;
         self.next += 1;
         let state = match &mut self.backend {
@@ -195,7 +234,7 @@ impl Writable {
                 state,
             },
         );
-        Ok(indexed(saved(), id))
+        Ok(id)
     }
 
     fn restore(&mut self, id: usize) -> Checked<()> {
@@ -207,14 +246,19 @@ impl Writable {
             ctx.restore(saved)?;
         }
         self.closed = state.closed.clone();
+        let cut = state.cut;
+        self.states.truncate(index + 1);
+        self.forget_handles(cut);
+        Ok(())
+    }
+
+    fn forget_handles(&mut self, cut: usize) {
         // Keep pre-existing handles stable. Never recycle an AirR index,
         // even if the refiner reuses an underlying slot after rollback.
-        while self.handles.len() > state.cut {
+        while self.handles.len() > cut {
             let (_, handle) = self.handles.pop().unwrap();
             self.indices.remove(&handle.key());
         }
-        self.states.truncate(index + 1);
-        Ok(())
     }
 
     fn target(&self) -> Option<Handle> {
@@ -267,10 +311,15 @@ impl Writable {
         }
     }
 
-    fn close(&mut self, candidate: Handle, apply: bool) -> Checked<Result<(), String>> {
+    fn close(&mut self, candidate: Handle, op: ProofOp) -> Checked<Result<(), String>> {
         match (&mut self.backend, candidate) {
-            (Backend::Steps(ctx), Handle::Theorem(i)) => ctx.apply(&self.arguments[i], apply),
-            (Backend::Steps(ctx), Handle::Part(x)) => ctx.close_local(x),
+            (Backend::Steps(ctx), Handle::Theorem(i)) if op == ProofOp::ApplyInferred => {
+                ctx.apply_inferred(&self.arguments[i])
+            }
+            (Backend::Steps(ctx), Handle::Theorem(i)) => {
+                ctx.apply(&self.arguments[i], op == ProofOp::Apply)
+            }
+            (Backend::Steps(ctx), Handle::Part(x)) => ctx.close_expr(x),
             (Backend::Steps(ctx), Handle::Refl(i)) => {
                 let Some(Handle::Part(x)) = self.handles.get(&i) else {
                     bail!("invalid reflexivity argument")
@@ -307,6 +356,104 @@ impl Writable {
         }
     }
 
+    // Keep by-block arguments deferred for apply. The expression API needs
+    // their actual terms, resolved against this invocation's telescope.
+    fn resolve(&mut self, arg: &Value) -> Checked<Result<usize, String>> {
+        let handle = self.handle(arg)?;
+        let Backend::Steps(ctx) = &mut self.backend else {
+            return Ok(Err("expression construction requires a proof step".into()));
+        };
+        match handle {
+            Handle::Part(x) => Ok(Ok(x)),
+            Handle::Refl(i) => {
+                let Some(Handle::Part(x)) = self.handles.get(&i) else {
+                    bail!("invalid reflexivity argument")
+                };
+                ctx.mk_refl_expr(*x)
+            }
+            Handle::Theorem(i) => ctx.resolve_expr(&self.arguments[i], i >= self.explicit),
+            _ => Ok(Err("expected a resolved proof expression".into())),
+        }
+    }
+
+    fn arithmetic_rules(
+        &mut self,
+        values: &Values,
+    ) -> Checked<Result<(&mut Refinement, Vec<&str>), String>> {
+        let mut rules = Vec::with_capacity(values.0.len());
+        for value in &values.0 {
+            let Handle::Theorem(i) = self.handle(value)? else {
+                return Ok(Err("expected a named lemma".into()));
+            };
+            let [p] = &self.arguments[i][..] else {
+                return Ok(Err("expected an unapplied lemma".into()));
+            };
+            rules.push(p.text.as_str());
+        }
+        let Backend::Steps(ctx) = &mut self.backend else {
+            return Ok(Err("arithmetic requires a proof step".into()));
+        };
+        Ok(Ok((ctx, rules)))
+    }
+
+    fn expression(
+        &mut self,
+        op: ProofOp,
+        out: &Ty,
+        args: &[&Value],
+    ) -> Checked<Result<Value, String>> {
+        use ProofOp::*;
+        let mut terms = [0; 2];
+        for (term, arg) in terms.iter_mut().zip(args) {
+            *term = match self.resolve(arg)? {
+                Ok(x) => x,
+                Err(why) => return Ok(Err(why)),
+            };
+        }
+        let Backend::Steps(ctx) = &mut self.backend else {
+            return Ok(Err("expression construction requires a proof step".into()));
+        };
+        let [x, y] = terms;
+        let result = match op {
+            DefEq => return Ok(Ok(Value::Bool(ctx.is_def_eq(x, y)?))),
+            DefEqReadonly => return Ok(Ok(Value::Bool(ctx.is_def_eq_readonly(x, y)?))),
+            CanUnify => return Ok(Ok(Value::Bool(ctx.can_unify(x, y)?))),
+            AsApp => {
+                let Ty::Struct(pair) = out else {
+                    bail!("expected an application pair")
+                };
+                return Ok(ctx
+                    .as_app(x)?
+                    .map(|(f, arg)| {
+                        Value::Struct(
+                            pair.clone(),
+                            Values(vec![
+                                self.register(Handle::Part(f)),
+                                self.register(Handle::Part(arg)),
+                            ]),
+                        )
+                    })
+                    .ok_or_else(|| "expected an application".into()));
+            }
+            ConstName => {
+                return Ok(ctx
+                    .const_name(x)?
+                    .map(|s| Value::String(s.into()))
+                    .ok_or_else(|| "expected a constant".into()));
+            }
+            InferType => ctx.infer_type(x)?,
+            MkApp => ctx.mk_app(x, y)?,
+            ForallDomain | ExistsDomain => ctx.binder_domain(x, op == ExistsDomain)?,
+            InstantiateForall | InstantiateExists => {
+                ctx.instantiate_binder(x, y, op == InstantiateExists)?
+            }
+            MkForall | MkLambda => ctx.abstract_local(x, y, op == MkLambda)?,
+            InstantiateMVars => Ok(ctx.instantiate_mvars(x)?),
+            _ => unreachable!(),
+        };
+        Ok(result.map(|id| self.register(Handle::Part(id))))
+    }
+
     // Ordinary tactic failures become Err. Invalid handles, kernel errors and
     // exhausted budgets bypass AirR recovery and abort the entire invocation.
     pub(super) fn run(
@@ -314,8 +461,15 @@ impl Writable {
         op: ProofOp,
         out: &Ty,
         args: &[&Value],
+        budget: &Budget,
+        pos: Position,
     ) -> Checked<Result<Value, String>> {
         use ProofOp::*;
+        let charge_bytes = |n| {
+            budget
+                .charge(n, pos)
+                .map_err(|e| anyhow::Error::msg(e.message))
+        };
         for arg in args {
             if let Value::Struct(s, _) = arg
                 && matches!(s.0.name.as_str(), "Expr" | "MVarId")
@@ -323,10 +477,22 @@ impl Writable {
                 self.handle(arg)?;
             }
         }
+        if let Backend::Steps(ctx) = &mut self.backend {
+            match op {
+                Target | MainGoal => ctx.prune_solved_goals(false),
+                UnsolvedGoals | Done => ctx.prune_solved_goals(true),
+                _ => (),
+            }
+        }
         let target = self.target();
         Ok(match op {
-            CandidateValue => {
-                let Some(Handle::Candidate { goal, code, .. }) = self.handles.get(&slot(args[0])?)
+            CandidateValue
+            | CandidateValues
+            | CandidateBytes
+            | CandidateEntry
+            | CandidateExpr
+            | CandidateScaledValues => {
+                let Some(Handle::Candidate { goal, reply, .. }) = self.handles.get(&slot(args[0])?)
                 else {
                     bail!("invalid or expired proof candidate")
                 };
@@ -334,22 +500,59 @@ impl Writable {
                     Some(*goal) == self.main_goal(),
                     "proof candidate belongs to a different goal"
                 );
-                Ok(Value::I64(*code))
+                match (op, reply) {
+                    (CandidateValue, Reply::Scalar(code)) => Ok(Value::I64(*code)),
+                    (CandidateExpr, Reply::Expr(id)) => Ok(self.register(Handle::Part(*id))),
+                    (CandidateValues, Reply::Vector(values)) => Ok(Value::Vector(
+                        Element::I64,
+                        Values(values.iter().copied().map(Value::I64).collect()),
+                    )),
+                    (CandidateBytes, Reply::Bytes(data)) => {
+                        charge_bytes(data.len())?;
+                        Ok(Value::Vector(
+                            Element::U8,
+                            Values(data.iter().copied().map(Value::U8).collect()),
+                        ))
+                    }
+                    (CandidateEntry | CandidateScaledValues, Reply::Matrix(matrix)) => {
+                        payload::project(matrix, op, args, out, budget, pos)?
+                    }
+                    _ => Err("proof candidate has a different response type".into()),
+                }
             }
-            Fail => {
+            HasWorker => {
+                let Value::String(name) = args[1] else {
+                    bail!("expected a proof worker name")
+                };
+                Ok(Value::Bool(budget.search.has_worker(name)?))
+            }
+            Fail | FailWithWorker => {
                 let Value::String(message) = args[1] else {
                     bail!("invalid failure message")
                 };
                 Err(message.to_string())
             }
-            Save => Ok(self.snapshot()?),
+            Focus | FocusAndDone | AllGoals | OrElse | LiftMetaTactic | WithoutModifyingState => {
+                Ok(Value::Bool(self.begin_scope(op)?))
+            }
+            CallbackResult => Ok(Value::Bool(self.accept_callback(args[1])?)),
+            EndScope => self.end_scope()?.map(|()| Value::Null),
+            NewGoal | MkMVar | MkFreshExprMVar | CheckedAssign | Finish => {
+                self.meta_operation(op, args)?
+            }
+            Save => Ok(indexed(saved(), self.snapshot()?)),
             Restore => {
-                self.restore(slot(args[1])?)?;
+                let id = slot(args[1])?;
+                ensure!(
+                    self.scopes.last().is_none_or(|s| id > s.mark),
+                    "proof snapshot outside its scope"
+                );
+                self.restore(id)?;
                 Ok(Value::Null)
             }
             Done if target.is_some() => Err("unsolved proof goal".into()),
             Done => Ok(Value::Null),
-            Goals => {
+            Goals | UnsolvedGoals => {
                 let ids = match &self.backend {
                     Backend::Single(_) => target.map(|_| 0).into_iter().collect::<Vec<_>>(),
                     Backend::Steps(ctx) => ctx.goals().collect(),
@@ -372,10 +575,7 @@ impl Writable {
                     bail!("invalid search request")
                 };
                 let goal = self.main_goal().context("missing main goal")?;
-                let code = self
-                    .search
-                    .request(name, device, *input)
-                    .map_err(anyhow::Error::msg)?;
+                let code = budget.search.request(name, device, *input)?;
                 // Requests are synchronous. Each reply gets a fresh handle
                 // even for identical integers. Restore cuts it with the branch.
                 match code {
@@ -383,33 +583,89 @@ impl Writable {
                     Some(code) => Ok(self.register(Handle::Candidate {
                         id: self.next,
                         goal,
-                        code,
+                        reply: Reply::Scalar(code),
                     })),
                 }
+            }
+            OffloadVector => {
+                let (Value::String(name), Value::Vector(Element::I64, values)) = (args[1], args[2])
+                else {
+                    bail!("invalid vector search request")
+                };
+                // Check the v1 frame bound before copying a tactic-owned vector.
+                if values.0.len() > 256 {
+                    return Ok(Err("proof search accepts at most 256 integers".into()));
+                }
+                let goal = self.main_goal().context("missing main goal")?;
+                let input = values
+                    .0
+                    .iter()
+                    .map(|value| match value {
+                        Value::I64(n) => Ok(*n),
+                        _ => bail!("expected an integer vector"),
+                    })
+                    .collect::<Checked<Vec<_>>>()?;
+                let reply = budget.search.request_vector(name, &input)?;
+                Ok(self.register(Handle::Candidate {
+                    id: self.next,
+                    goal,
+                    reply: Reply::Vector(reply),
+                }))
+            }
+            OffloadBytes | OffloadMatrix | OffloadSparse | OffloadExpr => {
+                self.exchange(op, args, budget, pos)?
             }
             NatValue => self
                 .numeral(self.handle(args[1])?)?
                 .map(Value::I64)
                 .ok_or_else(|| "expected a natural literal fitting i64".into()),
             Witness => {
-                let Value::I64(n) = args[1] else {
-                    bail!("invalid natural witness")
+                let Backend::Steps(ctx) = &mut self.backend else {
+                    return Ok(Err("expected an existential proof step".into()));
                 };
-                match (&mut self.backend, u64::try_from(*n)) {
-                    (_, Err(_)) => Err("expected a nonnegative witness".into()),
-                    (Backend::Steps(ctx), Ok(n)) => ctx.witness(n)?.map(|_| Value::Null),
-                    _ => Err("expected an existential proof step".into()),
+                match args[1] {
+                    Value::I64(n) if *n < 0 => Err("expected a nonnegative witness".into()),
+                    Value::I64(n) => ctx.witness(*n as u64)?.map(|_| Value::Null),
+                    Value::Nat(n) => {
+                        charge_bytes(n.len())?;
+                        ctx.witness_nat_literal(n)?.map(|_| Value::Null)
+                    }
+                    _ => bail!("invalid natural witness"),
                 }
             }
             Target => Ok(self.register(target.unwrap())),
-            Lemma => {
-                let Value::String(name) = args[1] else {
+            Lemma | MkConst => {
+                let (Value::String(owner), Value::String(name)) = (args[1], args[2]) else {
                     bail!("expected a lemma name")
                 };
-                let Some(&id) = self.lemmas.get(name.as_str()) else {
-                    return Ok(Err("declare a literal ctx.lemma in the tactic body".into()));
+                let Some(&id) = self
+                    .lemmas
+                    .get(owner.as_str())
+                    .and_then(|m| m.get(name.as_str()))
+                else {
+                    return Ok(Err(
+                        "declare a literal ctx.lemma or ctx.mk_const in the tactic body".into(),
+                    ));
                 };
-                Ok(self.register(Handle::Theorem(id)))
+                if op == MkConst {
+                    let mut types = vec![];
+                    if let Some(Value::Vector(_, values)) = args.get(3) {
+                        for value in &values.0 {
+                            let ty = match self.resolve(value)? {
+                                Ok(ty) => ty,
+                                Err(reason) => return Ok(Err(reason)),
+                            };
+                            types.push(ty);
+                        }
+                    }
+                    let Backend::Steps(ctx) = &mut self.backend else {
+                        bail!("missing proof step for constant")
+                    };
+                    ctx.mk_const(&self.arguments[id][0].text, &types)?
+                        .map(|x| self.register(Handle::Part(x)))
+                } else {
+                    Ok(self.register(Handle::Theorem(id)))
+                }
             }
             NatLinearRows => {
                 let Backend::Steps(ctx) = &mut self.backend else {
@@ -422,24 +678,30 @@ impl Writable {
                     )
                 })
             }
-            NormalizeNat | NatCombination => {
+            NormalizeNat | NatCombination | NatScaledCombination | NatLpCombination | NatSos => {
                 let Value::Vector(_, values) = args[1] else {
                     bail!("expected a list of rules")
                 };
-                let mut rules = vec![];
-                for value in &values.0 {
-                    let Handle::Theorem(i) = self.handle(value)? else {
-                        return Ok(Err("expected a named lemma".into()));
-                    };
-                    let [p] = &self.arguments[i][..] else {
-                        return Ok(Err("expected an unapplied lemma".into()));
-                    };
-                    rules.push(p.text.as_str());
-                }
-                let Backend::Steps(ctx) = &mut self.backend else {
-                    return Ok(Err("arithmetic requires a proof step".into()));
+                let (ctx, rules) = match self.arithmetic_rules(values)? {
+                    Ok(pair) => pair,
+                    Err(why) => return Ok(Err(why)),
                 };
-                if op == NatCombination {
+                if matches!(op, NatLpCombination | NatSos) {
+                    let Value::String(name) = args[2] else {
+                        bail!("expected a proof worker name")
+                    };
+                    let search = |rows: &[i64]| budget.search.request_vector(name, rows);
+                    if op == NatSos {
+                        ctx.nat_sos(&rules, search)?.map(|()| Value::Null)
+                    } else {
+                        let rows = match ctx.nat_linear_rows()? {
+                            Ok(rows) => rows,
+                            Err(e) => return Ok(Err(e)),
+                        };
+                        ctx.nat_scaled_combination(&rules, &search(&rows)?)?
+                            .map(|()| Value::Null)
+                    }
+                } else if matches!(op, NatCombination | NatScaledCombination) {
                     let Value::Vector(_, weights) = args[2] else {
                         bail!("expected a list of weights")
                     };
@@ -451,7 +713,12 @@ impl Writable {
                             _ => bail!("expected natural number weights"),
                         })
                         .collect::<Checked<Vec<_>>>()?;
-                    ctx.nat_combination(&rules, &weights)?.map(|()| Value::Null)
+                    if op == NatScaledCombination {
+                        ctx.nat_scaled_combination(&rules, &weights)?
+                    } else {
+                        ctx.nat_combination(&rules, &weights)?
+                    }
+                    .map(|()| Value::Null)
                 } else {
                     ctx.normalize_nat(&rules)?.map(|()| Value::Null)
                 }
@@ -466,6 +733,24 @@ impl Writable {
                 };
                 ty.map(|t| self.register(t))
                     .ok_or_else(|| "proof goal already solved".into())
+            }
+            LocalDecls | LocalInstances => {
+                let Backend::Steps(ctx) = &mut self.backend else {
+                    return Ok(Err("local declarations require a proof step".into()));
+                };
+                let mut entries = ctx.local_decls()?;
+                if op == LocalInstances {
+                    entries = self
+                        .instances
+                        .iter()
+                        .map(|&i| entries.get(i).copied().context("missing local instance"))
+                        .collect::<Checked<_>>()?;
+                }
+                let values = entries
+                    .into_iter()
+                    .map(|(ty, term)| self.local((Handle::Part(ty), Handle::Part(term))))
+                    .collect();
+                Ok(Value::Vector(Element::Struct(hypothesis()), Values(values)))
             }
             Locals => {
                 let values = self
@@ -516,9 +801,26 @@ impl Writable {
                     Err("expected an equality goal".into())
                 }
             }
-            DefEq => Ok(Value::Bool(
-                self.is_def_eq(&self.handle(args[1])?, &self.handle(args[2])?)?,
-            )),
+            DefEq | DefEqReadonly | CanUnify if matches!(self.backend, Backend::Single(_)) => Ok(
+                Value::Bool(self.is_def_eq(&self.handle(args[1])?, &self.handle(args[2])?)?),
+            ),
+            MkNat => {
+                let Backend::Steps(ctx) = &mut self.backend else {
+                    return Ok(Err("natural construction requires a proof step".into()));
+                };
+                let result = match args[1] {
+                    Value::I64(n) => ctx.mk_nat(*n)?,
+                    Value::Nat(n) => {
+                        charge_bytes(n.len())?;
+                        Ok(ctx.mk_nat_literal(n)?)
+                    }
+                    _ => bail!("expected a natural literal"),
+                };
+                result.map(|x| self.register(Handle::Part(x)))
+            }
+            AsApp | ConstName | InferType | MkApp | ForallDomain | ExistsDomain
+            | InstantiateForall | InstantiateExists | MkForall | MkLambda | InstantiateMVars
+            | DefEq | DefEqReadonly | CanUnify => self.expression(op, out, &args[1..])?,
             SameTarget => match (self.handle(args[1])?, &mut self.backend) {
                 (Handle::Part(old), Backend::Steps(ctx)) => Ok(Value::Bool(ctx.same_target(old)?)),
                 (Handle::Root(old), Backend::Single(g)) => {
@@ -556,9 +858,9 @@ impl Writable {
                 }
                 _ => Err("cannot infer Eq::refl argument".into()),
             },
-            Close | Apply => self
-                .close(self.handle(args[1])?, op == Apply)?
-                .map(|_| Value::Null),
+            Close | Apply | ApplyInferred => {
+                self.close(self.handle(args[1])?, op)?.map(|_| Value::Null)
+            }
         })
     }
 }

@@ -1,0 +1,137 @@
+pub proof fn add_zero(n: Nat) ensures n + 0 == n
+by { simp_only() }
+
+pub mod succ {
+    use crate::Init::Data::Nat::Basic::pow_zero
+
+    # Change m = n to pred(succ(m)) = pred(succ(n)) by reduction.
+    # The final rewrite then needs only the input equality.
+    const fn cancel(mut meta: ProofMeta, g: MVarId, pred: Expr, h: Expr)
+        -> Result<Vec<MVarId>, ProofError> {
+        let (x, y) = meta.infer_type(h)?.as_eq()?
+        let (lhs, _) = meta.as_app(meta.get_target(g)?)?
+        let (eq, _) = meta.as_app(lhs)?
+        new_lhs := meta.mk_app(eq, meta.mk_app(pred, x)?)?
+        goal := meta.new_goal(meta.mk_app(new_lhs, meta.mk_app(pred, y)?)?)?
+        meta.finish(meta.mk_mvar(goal)?)
+    }
+
+    const fn apply_pred(mut ctx: ProofContext, pred: Expr, h: Expr)
+        -> Result<Null, ProofError> {
+        # The prerequisite compiler loads pred with natural arithmetic.
+        ctx.lemma("pow_zero")?
+        ctx.lift_meta_tactic(cancel, pred, h)
+    }
+
+    pub proof fn inj(implicit m: Nat, implicit n: Nat)
+        ensures Nat::succ(m) == Nat::succ(n) -> m == n
+    by {
+        intro(h)
+        apply_pred(Nat::pred, h)
+        rw(h)
+    }
+}
+
+pub proof fn mt(P: Prop, Q: Prop)
+    requires pq: P -> Q
+    requires nq: !Q
+    ensures !P
+by {
+    intro(p)
+    exact(nq(pq(p)))
+}
+
+pub proof fn and_comm(P: Prop, Q: Prop)
+    ensures P && Q <-> Q && P
+by {
+    apply(Iff::intro)
+    intro(pq)
+    exact(And::intro(And::right(pq), And::left(pq)))
+    intro(qp)
+    exact(And::intro(And::right(qp), And::left(qp)))
+}
+
+pub proof fn or_comm(P: Prop, Q: Prop)
+    ensures P || Q <-> Q || P
+by {
+    apply(Iff::intro)
+    intro(pq)
+    apply(Or::elim, pq)
+    intro(p)
+    exact(Or::inr(p))
+    intro(q)
+    exact(Or::inl(q))
+    intro(qp)
+    apply(Or::elim, qp)
+    intro(right)
+    exact(Or::inr(right))
+    intro(left)
+    exact(Or::inl(left))
+}
+
+pub mod Iff {
+    const fn split(mut ctx: ProofContext, a: Expr, b: Expr, h: Expr) -> Result<Null, ProofError> {
+        rec := ctx.mk_const("Iff::rec", c(ctx.get_main_target()?))?
+        ctx.lift_meta_tactic(crate::Init::Prelude::fields, rec, a, b, h)
+    }
+
+    pub proof fn mp(implicit a: Prop, implicit b: Prop)
+        requires h: a <-> b
+        requires x: a
+        ensures b
+    by { split(a, b, h) intro(f, g) exact(f(x)) }
+
+    pub proof fn mpr(implicit a: Prop, implicit b: Prop)
+        requires h: a <-> b
+        requires y: b
+        ensures a
+    by { split(a, b, h) intro(f, g) exact(g(y)) }
+}
+
+pub mod Exists {
+    const fn split(mut ctx: ProofContext, carrier: Expr, p: Expr, h: Expr, step: Expr)
+        -> Result<Null, ProofError> {
+        rec := ctx.mk_const("Exists::rec", c(carrier))?
+        motive := ctx.mk_lambda(h, ctx.get_main_target()?)?
+        rule := ctx.mk_app(ctx.mk_app(ctx.mk_app(rec, carrier)?, p)?, motive)?
+        ctx.close_main_goal(ctx.mk_app(ctx.mk_app(rule, step)?, h)?)
+    }
+
+    pub proof fn elim<α: Sort(_)>(implicit p: fn(α) -> Prop, implicit b: Prop)
+        requires h: exists |x: α| p(x)
+        requires step: forall |x: α| p(x) -> b
+        ensures b
+    by { split(α, p, h, step) }
+}
+
+pub mod Subtype {
+    const fn generalize(mut meta: ProofMeta, g: MVarId, h: Expr) -> Result<Vec<MVarId>, ProofError> {
+        step := meta.new_goal(meta.mk_forall(h, meta.get_target(g)?)?)?
+        meta.finish(meta.mk_app(meta.mk_mvar(step)?, h)?)
+    }
+
+    pub const fn revert(mut ctx: ProofContext, h: Expr) -> Result<Null, ProofError> {
+        ctx.lift_meta_tactic(generalize, h)
+    }
+
+    const fn refl(mut ctx: ProofContext) -> Result<Null, ProofError> {
+        let (a, b) = ctx.get_main_target()?.as_eq()?
+        ctx.close_main_goal(ctx.mk_eq_refl(a)?)
+    }
+
+    use crate::Init::Prelude::Subtype::split
+
+    pub proof fn ext<α: Sort(_)>(implicit p: fn(α) -> Prop, implicit a: Subtype<p>, implicit b: Subtype<p>)
+        ensures a.val == b.val -> a == b
+    by {
+        split(α, p, a)
+        intro(x, hx)
+        split(α, p, b)
+        intro(y, hy, h)
+        # Rewriting x must also change the type of its proof.
+        revert(hx)
+        rw(h)
+        intro(prop)
+        refl()
+    }
+}

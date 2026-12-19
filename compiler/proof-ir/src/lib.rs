@@ -8,36 +8,42 @@ mod graph;
 mod import;
 mod inductive;
 mod kernel;
+#[cfg(feature = "files")]
 mod module;
+mod primitive;
 mod record;
 mod search;
 pub use search::{LemmaMatch, SearchGoal};
 mod state;
-pub use state::{LocalBinding, ProofState};
+pub use state::{LocalBinding, ProofState, WorkerHint};
 pub mod vc;
+#[cfg(feature = "files")]
 pub use module::{
     Bundle, BundleInput, BundleOrigins, BundleSession, BundleStats, Entry, LoadLimits, Module,
     RootManifest, bundle, bundle_with_origins, pack,
 };
 mod query;
 mod trust;
-pub use trust::{Authority, Grant, PackageSource, ProofConfig, package_source};
+#[cfg(feature = "files")]
+pub use trust::package_source;
+pub use trust::{Authority, Grant, PackageSource, ProofConfig};
 
 use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 
 pub use frontend::{
     Claim, ClaimEvidence, DependentEquation, Equation, EquationEvidence, IndexedProof, Local,
-    NatSplit, ParsedProof, Proof, ProofCall, ProofError, ProofItem, ProofPath, ProofSource,
-    ProofType, StepKind, emit_proof, parse_proof, parse_proof_decl,
+    ParameterSort, ParsedProof, Proof, ProofBranch, ProofCall, ProofError, ProofItem, ProofPath,
+    ProofSource, ProofSplit, ProofType, StepKind, emit_proof, parse_proof, parse_proof_decl,
 };
 pub use goal::{Goal, Solution, Term};
 pub use graph::{Component, DeclarationGraph, Digest, Node, QualifiedName};
 pub use inductive::{
-    Application, DataSort, GenericEquation, GenericSymbol, LeanAssist, LeanGoal, ListBody, ListConstructor,
-    ListEnvironment, NAT_CONSTRUCTORS, NatFold, NatPredicate, NatStep, PredicateConstructor, ProofStepLocation,
-    Refinement, StepEvent, Symbol, UnaryBody, UnaryConstructor, UnaryEquation, UnarySymbol,
-    UnaryTerm, emit_list, emit_unary, emit_unary_definition, emit_vector, emit_vector_head,
+    Application, DataSort, GenericEquation, GenericSymbol, LeanAssist, LeanGoal, ListBody,
+    ListConstructor, ListEnvironment, NAT_CONSTRUCTORS, NatDefinition, NatFold, NatPredicate,
+    NatStep, NatTail, NatTerm, PredicateConstructor, ProofStepLocation, Refinement, StepEvent,
+    Symbol, UnaryBody, UnaryConstructor, UnaryEquation, UnarySymbol, UnaryTerm, emit_list,
+    emit_unary, emit_unary_definition, emit_vector, emit_vector_head,
 };
 pub use kernel::{
     AxiomPolicy, AxiomReport, Checked, Checker, Cost, DeclarationCost, DiagnosticSurvey,
@@ -112,7 +118,7 @@ pub enum Level {
     Param(NameId),
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, serde::Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum BinderInfo {
     Default,
@@ -121,7 +127,7 @@ pub enum BinderInfo {
     InstImplicit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Binder {
     pub name: NameId,
     pub info: BinderInfo,
@@ -129,7 +135,7 @@ pub struct Binder {
     pub body: ExprId,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     BVar(u64),
     Sort(LevelId),

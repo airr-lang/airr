@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::sync::Arc;
 mod balance;
+pub mod contracts;
 mod core;
 pub mod counting;
 pub mod gpu;
@@ -416,6 +417,26 @@ impl Validated<'_> {
     }
 
     pub fn prove_cases(&self, id: usize) -> Result<Proof> {
+        self.cases_by(id, |rows| Ok(linear::find(rows)))
+    }
+
+    /// Ask for nonnegative weights on integer rows [constant, atoms...].
+    /// A miss falls back to native elimination. An invalid reply is an error.
+    pub fn prove_cases_with_lp(
+        &self,
+        id: usize,
+        mut solve: impl FnMut(usize, &[i64]) -> Result<Vec<i64>>,
+    ) -> Result<Proof> {
+        self.cases_by(id, |rows| {
+            Ok(linear::lp_hint(rows, &mut solve)?.or_else(|| linear::find(rows)))
+        })
+    }
+
+    fn cases_by(
+        &self,
+        id: usize,
+        mut find: impl FnMut(&[linear::Row]) -> Result<Option<linear::Combination>>,
+    ) -> Result<Proof> {
         let g = self.0.goals.get(id).context("unknown VC goal")?;
         let mut budget = Budget::new(self.0);
         let mut steps = vec![];
@@ -426,7 +447,7 @@ impl Validated<'_> {
                 "VC proof limit exceeded"
             );
             let decision = branch.reduce(&mut budget)?;
-            if let Some(combination) = linear::find(&branch.linear_rows()) {
+            if let Some(combination) = find(&branch.linear_rows())? {
                 steps.push(Step::Linear(combination));
             } else if let Some((a, b)) = branch.split(decision) {
                 steps.push(Step::Split);

@@ -1,15 +1,19 @@
 mod traits;
 pub(crate) use traits::RustTrait;
+#[cfg(feature = "compiler")]
 pub(super) use traits::{concrete_receiver, trait_method};
 mod callbacks;
 mod containers;
 pub(crate) use callbacks::{Callback, Permission};
 mod text;
 pub(crate) use containers::Container;
+#[cfg(feature = "compiler")]
 pub(super) use containers::method as container_method;
 
 use crate::value::{RecordType, Ty};
+#[cfg(feature = "compiler")]
 use serde_json::Value as Json;
+#[cfg(feature = "compiler")]
 use std::collections::BTreeMap;
 
 /// Guarantees for this Rust item. An unaudited item cannot establish a guarantee.
@@ -43,6 +47,7 @@ pub(crate) enum RustMap {
     Error,
 }
 
+#[cfg(feature = "compiler")]
 impl RustMap {
     pub fn from_origin(origin: &str) -> Option<Self> {
         match origin {
@@ -62,6 +67,7 @@ pub(crate) enum RustThread {
     Thread,
 }
 
+#[cfg(feature = "compiler")]
 impl RustThread {
     pub fn from_origin(origin: &str) -> Option<Self> {
         match origin {
@@ -240,6 +246,7 @@ impl RustType {
             || matches!(**t, Self::Opaque(_) | Self::Generic(..)) && !t.is_marker())
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn string_source(&self) -> bool {
         matches!(self, Self::Str) || matches!(self, Self::Shared(t) if matches!(**t, Self::String))
     }
@@ -444,6 +451,12 @@ impl RustType {
         })
     }
 
+}
+
+// Reading rustdoc data is a native loader concern. The checker only needs
+// the resolved types and signatures above.
+#[cfg(feature = "compiler")]
+impl RustType {
     pub(in crate::rust_crates) fn read(
         doc: &Json,
         ty: &Json,
@@ -921,6 +934,7 @@ impl Signature {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn constant(doc: &Json, ty: &Json) -> Result<Signature, String> {
     let r = &ty["borrowed_ref"];
     if r["is_mutable"] == false && r["type"]["primitive"] == "str" {
@@ -933,6 +947,7 @@ pub(super) fn constant(doc: &Json, ty: &Json) -> Result<Signature, String> {
     Ok(Signature::concrete(vec![], t))
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn target_features(item: &Json) -> Option<String> {
     if item["inner"]["function"]["header"]["is_unsafe"] == true {
         return None;
@@ -952,6 +967,7 @@ pub(super) fn target_features(item: &Json) -> Option<String> {
     })
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn signature(
     doc: &Json,
     function: &Json,
@@ -970,6 +986,7 @@ pub(super) fn signature(
     )
 }
 
+#[cfg(feature = "compiler")]
 fn record_use<'a, 'r>(
     ty: &'a Json,
     records: &'r BTreeMap<u64, RecordType>,
@@ -985,6 +1002,7 @@ fn record_use<'a, 'r>(
     Some((record, arg["lifetime"].as_str()?))
 }
 
+#[cfg(feature = "compiler")]
 fn read_signature(
     doc: &Json,
     function: &Json,
@@ -1224,6 +1242,7 @@ fn read_signature(
 
 // Import only records we can construct and pass by value without running user
 // code or losing any state. Use the public export path, including reexports.
+#[cfg(feature = "compiler")]
 fn str_record(doc: &Json, item: &Json, path: &str) -> Option<RecordType> {
     let data = item["inner"].get("struct")?;
     let plain = &data["kind"]["plain"];
@@ -1267,12 +1286,14 @@ fn str_record(doc: &Json, item: &Json, path: &str) -> Option<RecordType> {
     ))
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Exports {
     pub functions: Vec<RustFunction>,
     pub types: BTreeMap<String, RecordType>,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn exports(
     doc: &Json,
     prefix_path: &str,

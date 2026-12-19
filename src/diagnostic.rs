@@ -26,11 +26,14 @@ pub struct Details {
     pub spelling: Option<(String, Vec<String>)>,
     pub mismatch: Option<(String, String, String)>,
     pub related: Vec<Related>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "frontend")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof_state: Option<airr_proof_ir::ProofState>,
+    #[cfg(feature = "frontend")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_worker: Option<airr_proof_ir::WorkerHint>,
     /// An unfinished proof points just before its closing delimiter.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "frontend")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub insertion: bool,
 }
@@ -44,7 +47,17 @@ pub struct Related {
 }
 
 impl Diagnostic {
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "frontend")]
+    pub(crate) fn with_worker_hint(mut self, hint: Option<&airr_proof_ir::WorkerHint>) -> Self {
+        if let Some(hint) = hint {
+            self.details
+                .get_or_insert_with(Default::default)
+                .proof_worker = Some(hint.clone());
+        }
+        self
+    }
+
+    #[cfg(feature = "frontend")]
     pub(crate) fn with_proof_state(mut self, state: airr_proof_ir::ProofState) -> Self {
         self.details
             .get_or_insert_with(Default::default)
@@ -93,17 +106,23 @@ impl Diagnostic {
 
     pub fn at(&self, source: &str) -> String {
         let source = self.file.as_deref().unwrap_or(source);
-        #[cfg(feature = "compiler")]
-        if let Some(state) = self.details.as_ref().and_then(|d| d.proof_state.as_ref()) {
-            return format!(
-                "{}  {}:{}:{}  {}{state}",
-                self.kind, source, self.pos.line, self.pos.column, self.message
-            );
-        }
-        format!(
+        let text = format!(
             "{}  {}:{}:{}  {}",
             self.kind, source, self.pos.line, self.pos.column, self.message
-        )
+        );
+        #[cfg(feature = "frontend")]
+        let mut text = text;
+        #[cfg(feature = "frontend")]
+        if let Some(details) = &self.details {
+            use std::fmt::Write;
+            if let Some(state) = &details.proof_state {
+                let _ = write!(text, "{state}");
+            }
+            if let Some(hint) = &details.proof_worker {
+                let _ = write!(text, "\n  help: {hint}");
+            }
+        }
+        text
     }
 
     pub fn in_file(mut self, file: &str) -> Self {

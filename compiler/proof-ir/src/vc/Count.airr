@@ -1,0 +1,117 @@
+# The verifier supplies actual array reads and the weight of each element.
+proof fn same(x: Nat) ensures x == x
+by { exact(Eq::refl(x)) }
+
+proof fn join(x: Nat, y: Nat, z: Nat)
+    requires hx: x == z
+    requires hy: y == z
+    ensures x == y
+by { exact(Eq::trans(hx, Eq::symm(hy))) }
+
+proof fn parallel(w: fn(Nat) -> Nat, a: Nat, b: Nat, c: Nat, d: Nat)
+    requires ha: a == c
+    requires hb: b == d
+    ensures w(a) + w(b) == w(c) + w(d)
+by { rw(ha, hb) }
+
+proof fn crossed(w: fn(Nat) -> Nat, a: Nat, b: Nat, c: Nat, d: Nat)
+    requires ha: a == d
+    requires hb: b == c
+    ensures w(a) + w(b) == w(c) + w(d)
+by { rw(ha, hb, Nat::add_comm(w(d), w(c))) }
+
+proof fn no_self_lt(n: Nat) ensures n < n -> False
+by {
+    induction(n) {
+        zero => { exact(Nat::not_lt_zero(0)) },
+        succ(k, ih) => {
+            intro(h)
+            exact(ih(Nat::lt_of_succ_le(Nat::le_of_lt_succ(h))))
+        },
+    }
+}
+
+proof fn distinct_indices(i: Nat, j: Nat)
+    requires h: i < j
+    ensures !(i == j)
+by {
+    intro(e)
+    apply(no_self_lt, i)
+    apply(Nat::lt_of_lt_of_le, h)
+    rw(e)
+    exact(Nat::le_refl(j))
+}
+
+proof fn distinct_reverse(i: Nat, j: Nat)
+    requires h: j < i
+    ensures !(i == j)
+by { intro(e) exact(distinct_indices(j, i, h, Eq::symm(e))) }
+
+# Cancel the two occurrences contributed by the intermediate array.
+proof fn cancel(a: Nat, b: Nat, k: Nat)
+    ensures a + k == b + k -> a == b
+by {
+    induction(k) {
+        zero => { rw(Nat::add_zero(a), Nat::add_zero(b)) intro(h) exact(h) },
+        succ(j, ih) => {
+            intro(h)
+            apply(ih)
+            apply(Nat::succ::inj)
+            rw(Nat::add_succ(a, j).symm(), Nat::add_succ(b, j).symm())
+            exact(h)
+        },
+    }
+}
+
+# s and t are counts before and after the write. Their increments u and v
+# agree everywhere except at i. The kernel checks each recurrence by reduction.
+proof fn before_write(s: fn(Nat) -> Nat, t: fn(Nat) -> Nat, u: fn(Nat) -> Nat, v: fn(Nat) -> Nat, i: Nat)
+    requires base: t(0) == s(0)
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == s(k) + u(k)
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == t(k) + v(k)
+    requires left: forall |k: Nat| k < i -> v(k) == u(k)
+    ensures forall |n: Nat| n <= i -> t(n) == s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { intro(h) exact(base) },
+        succ(k, ih) => {
+            intro(h)
+            bound: k <= i := Nat::le_trans(Nat::le_succ_of_le(Nat::le_refl(k)), h)
+            rw(step_t(k), step_s(k), left(k, Nat::lt_of_succ_le(h)), ih(bound))
+        },
+    }
+}
+
+proof fn after_write(s: fn(Nat) -> Nat, t: fn(Nat) -> Nat, u: fn(Nat) -> Nat, v: fn(Nat) -> Nat, i: Nat, x: Nat)
+    requires start: t(i) == s(i)
+    requires write: v(i) == x
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == s(k) + u(k)
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == t(k) + v(k)
+    requires right: forall |k: Nat| i < k -> v(k) == u(k)
+    ensures forall |n: Nat| i < n -> t(n) + u(i) == s(n) + x
+by {
+    intro(n)
+    induction(n) {
+        zero => { intro(h) exact(False::elim(Nat::not_lt_zero(i, h))) },
+        succ(k, ih) => {
+            intro(h)
+            apply(Or::elim, Nat::lt_or_eq_of_le(Nat::le_of_lt_succ(h)))
+            intro(lt)
+            rw(step_t(k), step_s(k), right(k, lt), Nat::add_right_comm(t(k), u(k), u(i)),
+               ih(lt), Nat::add_right_comm(s(k), x, u(k)))
+            intro(e)
+            rw(e.symm(), step_t(i), step_s(i), start, write, Nat::add_right_comm(s(i), x, u(i)))
+        },
+    }
+}
+
+proof fn two_writes(s: Nat, t: Nat, r: Nat, a: Nat, b: Nat, c: Nat)
+    requires first: t + a == s + b
+    requires second: r + c == t + a
+    requires keep: c == b
+    ensures r == s
+by {
+    apply(cancel, r, s, b)
+    rw(keep.symm(), second, first, keep)
+}

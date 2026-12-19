@@ -4,19 +4,25 @@ use super::{
 };
 use crate::modules::Comptime;
 use crate::parser::{ConstLiteral, Function, TypeName};
+pub(super) use crate::with_stack;
 use indexmap::IndexMap;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
+#[cfg(feature = "compiler")]
 mod compiled;
 mod containers;
 mod nested;
 mod proof;
 pub(super) use proof::is_handle as is_proof_handle;
-pub(crate) use proof::{prove_target, validate_proofs};
+#[cfg(feature = "compiler")]
+pub(crate) use proof::prove_target;
+pub(crate) use proof::validate_proofs;
 mod recursion;
+mod script;
+pub(crate) use script::interpret;
 mod values;
 pub(super) use nested::{DEFERRED, Progress, Purpose};
 use values::{Destination, materializable};
@@ -36,25 +42,38 @@ enum Goal {
 struct Pending {
     owner: usize,
     goal: Goal,
-    job: compiled::Evaluation,
+    job: Evaluation,
+}
+
+struct Evaluation {
+    program: Checked,
+    blocks: Vec<Vec<usize>>,
+    pos: Position,
+    state: Interpreter,
+    #[cfg(feature = "compiler")]
+    native: Option<compiled::Native>,
 }
 
 #[derive(Default)]
 pub(crate) struct Constants {
     limits: Comptime,
+    #[cfg(all(feature = "compiler", target_os = "linux"))]
     workers: Rc<proof::Workers>,
     values: RefCell<HashMap<Key, Value>>,
     resolving: RefCell<Vec<Key>>,
     active: RefCell<Vec<(usize, Position)>>,
+    #[cfg(feature = "compiler")]
     compiled: RefCell<compiled::Cache>,
     pending: RefCell<Vec<Pending>>,
 }
 
 impl Constants {
-    pub(crate) fn new(limits: Comptime, cfg: &crate::cfg::Cfg) -> Self {
+    pub(crate) fn new(limits: Comptime, _cfg: &crate::cfg::Cfg) -> Self {
         Self {
             limits,
-            workers: Rc::new(proof::Workers::new(cfg)),
+            #[cfg(all(feature = "compiler", target_os = "linux"))]
+            workers: Rc::new(proof::Workers::new(_cfg)),
+            #[cfg(feature = "compiler")]
             compiled: RefCell::new(compiled::Cache::new(limits.timeout)),
             ..Self::default()
         }
@@ -62,6 +81,16 @@ impl Constants {
 
     pub(crate) fn get(&self, key: &Key) -> Option<Value> {
         self.values.borrow().get(key).cloned()
+    }
+
+    fn evaluate(&self, mut job: Evaluation) -> Result<Value, Diagnostic> {
+        #[cfg(feature = "compiler")]
+        if job.native.is_some() {
+            return self.compiled.borrow_mut().evaluate(job);
+        }
+        job.state
+            .finish(&job.program, &job.blocks, job.pos, None)?
+            .ok_or_else(|| Diagnostic::compiler("unexpected pause in const evaluation"))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -123,18 +152,19 @@ fn submit(
     project: &Project<'_>,
     owner: usize,
     goal: Goal,
-    job: compiled::Evaluation,
+    job: Evaluation,
 ) -> Result<(), Diagnostic> {
     let item = Pending { owner, goal, job };
-    let constants = &project.constants;
-    if !constants.compiled.borrow().needs_compile(&item.job) {
-        return item.run(project);
+    #[cfg(feature = "compiler")]
+    if project.constants.compiled.borrow().needs_compile(&item.job) {
+        let pending = &project.constants.pending;
+        pending.borrow_mut().push(item);
+        if pending.borrow().len() >= compiled::BATCH_SIZE {
+            flush(project)?;
+        }
+        return Ok(());
     }
-    constants.pending.borrow_mut().push(item);
-    if constants.pending.borrow().len() >= compiled::BATCH_SIZE {
-        flush(project)?;
-    }
-    Ok(())
+    item.run(project)
 }
 
 fn flush(project: &Project<'_>) -> Result<(), Diagnostic> {
@@ -142,6 +172,7 @@ fn flush(project: &Project<'_>) -> Result<(), Diagnostic> {
     if items.is_empty() {
         return Ok(());
     }
+    #[cfg(feature = "compiler")]
     project
         .constants
         .compiled
@@ -158,8 +189,6 @@ impl Pending {
         let source = &project.modules[self.owner].source;
         let value = project
             .constants
-            .compiled
-            .borrow_mut()
             .evaluate(self.job)
             .map_err(|e| e.in_file(source))?;
         match self.goal {
@@ -331,7 +360,7 @@ fn check_block<'a>(
     expected: Option<&Ty>,
     pos: Position,
     outer: Option<nested::Scope<'_, '_, 'a>>,
-) -> Result<Option<compiled::Evaluation>, Diagnostic> {
+) -> Result<Option<Evaluation>, Diagnostic> {
     let active = &project.constants.active;
     if active.borrow().contains(&(owner, pos)) {
         return Err(
@@ -392,7 +421,7 @@ fn check_block<'a>(
                 "const expression requires concrete arguments",
             ));
         }
-        prepare(program, pos, compiler.const_progress, project.cfg.editor || project.cfg.resident).map(Some)
+        prepare(program, pos, compiler.const_progress, project.cfg).map(Some)
     };
     let result = with_stack(evaluate);
     active.borrow_mut().pop();
@@ -460,14 +489,8 @@ fn validate_from(steps: &[Step], start: usize) -> Result<(), Diagnostic> {
                     Destination::Local.check(step)?;
                 }
             }
-            Instruction::Apply(
-                Nat(_) | Add | Sub | Mul | Div | Rem | WrappingAdd | WrappingSub | WrappingMul | Eq | Ne
-                | SaturatingInteger(_)
-                | BitAnd | BitOr | BitXor | BitNot | ShiftLeft | ShiftRight
-                | LeadingZeros | TrailingZeros | IntegerCast(_)
-                | Lt | Le | Gt | Ge | Not | Neg | Pos | Field(_) | Discriminant | Payload(..),
-                _,
-            ) => {}
+            Instruction::Apply(op, _) if scalar_operator(op) => {}
+            Instruction::Apply(Nat(_) | Field(_) | Discriminant | Payload(..), _) => {}
             Instruction::Apply(Construct(_) | Variant(..) | CheckedInteger(..) | ProofSide(..) | ProofApp(_) | ProofDefEq | ProofQuery(..) | ProofContext(..), _) => {
                 Destination::Local.check(step)?;
             }
@@ -477,20 +500,49 @@ fn validate_from(steps: &[Step], start: usize) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn scalar_operator(op: &Operator) -> bool {
+    use Operator::*;
+    matches!(op,
+        Add | Sub | Mul | Div | Rem | WrappingAdd | WrappingSub | WrappingMul
+        | SaturatingInteger(_) | BitAnd | BitOr | BitXor | BitNot | ShiftLeft | ShiftRight
+        | LeadingZeros | TrailingZeros | IntegerCast(_) | Eq | Ne | Lt | Le | Gt | Ge
+        | Not | Neg | Pos
+    )
+}
+
 fn prepare(
     program: Checked,
     pos: Position,
     progress: Progress,
-    interpreted: bool,
-) -> Result<compiled::Evaluation, Diagnostic> {
+    cfg: &crate::cfg::Cfg,
+) -> Result<Evaluation, Diagnostic> {
     validate_steps(&program.steps)?;
-    let destination = if progress.proof_hypotheses.is_some() {
+    let proof = progress.proof_hypotheses.is_some();
+    let destination = if proof {
         Destination::Local
     } else {
         Destination::Runtime
     };
     destination.check(&program.steps[program.outputs[0]])?;
-    compiled::Evaluation::new(program, pos, progress, interpreted)
+    let (blocks, state) = progress.into_parts(&program);
+    // A nested selector may return a scalar while using local proof handles.
+    // Never send its context or a single-file check to a native worker.
+    #[cfg(feature = "compiler")]
+    let native = if proof || cfg.single_file || cfg.editor || cfg.resident {
+        None
+    } else {
+        compiled::Native::prepare(&program, &blocks, pos)?
+    };
+    #[cfg(not(feature = "compiler"))]
+    let _ = cfg;
+    Ok(Evaluation {
+        program,
+        blocks,
+        pos,
+        state,
+        #[cfg(feature = "compiler")]
+        native,
+    })
 }
 
 fn index_steps(blocks: &mut Vec<Vec<usize>>, count: usize, steps: &[Step], start: usize) {
@@ -502,17 +554,13 @@ fn index_steps(blocks: &mut Vec<Vec<usize>>, count: usize, steps: &[Step], start
     }
 }
 
-// Nested scopes and type-dependent constants can re-enter the checker.
-// Grow only near a stack boundary, independently of the logical depth limit.
-pub(super) fn with_stack<T>(f: impl FnOnce() -> T) -> T {
-    stacker::maybe_grow(512 * 1024, 4 * 1024 * 1024, f)
-}
-
 fn exceeded(pos: Position, what: &str, key: &str, limit: usize) -> Diagnostic {
     Diagnostic::new(
         "CompileError",
         pos,
-        format!("{what} limit exceeded ({limit})\n  help: increase comptime.{key} in AirR.toml"),
+        format!(
+            "{what} limit exceeded ({limit})\n  help: native projects can increase comptime.{key} in AirR.toml"
+        ),
     )
 }
 
@@ -521,7 +569,10 @@ fn exceeded(pos: Position, what: &str, key: &str, limit: usize) -> Diagnostic {
 struct Budget {
     limit: usize,
     max_value_bytes: usize,
+    script: bool,
     remaining: Rc<Cell<usize>>,
+    // Keep cancellation and elapsed time outside speculative proof state.
+    search: proof::Search,
     // Nested const evaluations share the current tactic's expression arena.
     proof: Option<Rc<RefCell<proof::Context>>>,
     writable: Option<Rc<RefCell<proof::Writable>>>,
@@ -538,7 +589,9 @@ impl Budget {
         Self {
             limit: limits.max_steps,
             max_value_bytes: limits.max_value_bytes,
+            script: false,
             remaining: Rc::new(Cell::new(limits.max_steps)),
+            search: proof::Search::default(),
             proof: None,
             writable: None,
         }
@@ -549,6 +602,7 @@ impl Budget {
     }
 
     fn charge(&self, count: usize, pos: Position) -> Result<(), Diagnostic> {
+        self.search.check(pos)?;
         let left = self
             .remaining
             .get()
@@ -569,6 +623,17 @@ struct Interpreter {
     spent: usize,
     current: usize,
     offset: usize,
+}
+
+// Only a script can write output. Partial evaluation and native promotion
+// are reserved for constants, which can be resumed or replayed safely.
+enum Execution<'a> {
+    Constant {
+        pos: Position,
+        open_loop: Option<usize>,
+        promote_at: Option<Instant>,
+    },
+    Script { stdout: &'a mut String, setup_steps: usize },
 }
 
 impl Interpreter {
@@ -605,13 +670,7 @@ impl Interpreter {
         }
     }
 
-    fn finish(
-        &mut self,
-        program: &Checked,
-        blocks: &[Vec<usize>],
-        pos: Position,
-        promote_at: Option<Instant>,
-    ) -> Result<Option<Value>, Diagnostic> {
+    fn plan_moves(&mut self, program: &Checked) {
         // Only a completed CFG knows whether an old version is still needed.
         // Prefix evaluation during type checking must preserve every binding.
         if self.last.is_none()
@@ -626,13 +685,21 @@ impl Interpreter {
                 &Default::default(),
             )));
         }
+    }
+
+    fn finish(
+        &mut self,
+        program: &Checked,
+        blocks: &[Vec<usize>],
+        pos: Position,
+        promote_at: Option<Instant>,
+    ) -> Result<Option<Value>, Diagnostic> {
+        self.plan_moves(program);
         if !self.run(
             &program.steps,
             &program.blocks,
             blocks,
-            pos,
-            None,
-            promote_at,
+            Execution::Constant { pos, open_loop: None, promote_at },
         )? {
             return Ok(None);
         }
@@ -651,13 +718,19 @@ impl Interpreter {
         steps: &[Step],
         flow: &[super::Block],
         blocks: &[Vec<usize>],
-        pos: Position,
-        open_loop: Option<usize>,
-        promote_at: Option<Instant>,
+        mut execution: Execution<'_>,
     ) -> Result<bool, Diagnostic> {
         self.values.resize(steps.len(), Value::Null);
+        let (pos, open_loop, promote_at) = match execution {
+            Execution::Constant { pos, open_loop, promote_at } => (pos, open_loop, promote_at),
+            Execution::Script { .. } => (Position::START, None, None),
+        };
+        #[cfg(not(feature = "compiler"))]
+        let _ = promote_at;
+        #[cfg(feature = "compiler")]
         let mut next_poll = self.spent + 4096;
         loop {
+            #[cfg(feature = "compiler")]
             if self.spent >= next_poll
                 && let Some(deadline) = promote_at
             {
@@ -673,10 +746,21 @@ impl Interpreter {
             );
             let ids = &blocks[self.current];
             let cost = ids.len() - self.offset + usize::from(end.is_some());
-            self.budget.charge(cost, pos)?;
+            self.budget.charge(cost, pos).map_err(|error| match execution {
+                Execution::Constant { .. } => error,
+                Execution::Script { .. } => script::step_limit(ids.first().map(|&id| &steps[id])),
+            })?;
             self.spent += cost;
             for &id in &ids[self.offset..] {
-                self.values[id] = self.step(id, &steps[id])?;
+                self.values[id] = match &mut execution {
+                    Execution::Constant { .. } => self.step(id, &steps[id])?,
+                    Execution::Script { stdout, setup_steps } => {
+                        self.script_step(id, &steps[id], stdout).map_err(|mut error| {
+                            error.test_body_error = id >= *setup_steps;
+                            error
+                        })?
+                    }
+                };
             }
             self.offset = 0;
             match end {
@@ -848,11 +932,52 @@ fn apply(
         return Ok(value);
     }
     match op {
+        AsF64 | CheckedF64 => {
+            let n = match values[args[0]] {
+                Value::F64(bits) => return Ok(Value::F64(bits)),
+                Value::U8(n) => f64::from(n),
+                Value::Usize(n) => n as f64,
+                Value::I64(n) if *op == AsF64 => n as f64,
+                Value::I64(n) => crate::host_std::exact_f64(n).ok_or_else(|| {
+                    Diagnostic::new("PrecisionLossError", step.pos, "i64 cannot be represented exactly as f64")
+                })?,
+                _ => return Err(unsupported(step)),
+            };
+            return Ok(Value::F64(n.to_bits()));
+        }
         CheckedI64 => {
-            let Value::Usize(n) = values[args[0]] else {
+            let loss = |message| Diagnostic::new("PrecisionLossError", step.pos, message);
+            let n = match values[args[0]] {
+                Value::I64(n) => n,
+                Value::U8(n) => i64::from(n),
+                Value::Char(ch) => i64::from(ch.0 as u32),
+                Value::Usize(n) => i64::try_from(n).map_err(|_| loss("usize is outside the i64 range"))?,
+                Value::F64(bits) => {
+                    let x = f64::from_bits(bits);
+                    if !((i64::MIN as f64)..-(i64::MIN as f64)).contains(&x) {
+                        return Err(loss("f64 is outside the finite i64 range"));
+                    }
+                    if x.trunc() != x {
+                        return Err(loss("f64 has a fractional part"));
+                    }
+                    x as i64
+                }
+                _ => return Err(unsupported(step)),
+            };
+            return Ok(Value::I64(n));
+        }
+        ParseIntParts | ParseUsizeParts => {
+            let (Value::String(text), Ty::Struct(tuple)) = (&values[args[0]], &step.ty) else {
                 return Err(unsupported(step));
             };
-            return Ok(Value::I64(i64::try_from(n).map_err(|_| overflow())?));
+            let (number, kind) = if *op == ParseIntParts {
+                let (n, kind) = crate::host_std::parse_integer_parts(text);
+                (Value::I64(n), kind)
+            } else {
+                let (n, kind) = crate::host_std::parse_integer_parts(text);
+                (Value::Usize(n), kind)
+            };
+            return Ok(Value::Struct(tuple.clone(), Values(vec![number, Value::I64(kind)])));
         }
         Nat(crate::value::NatOp::FromIndex) => {
             let Value::I64(n) = values[args[0]] else {
@@ -905,6 +1030,7 @@ fn apply(
         ProofSide(..) | ProofApp(_) | ProofDefEq | ProofQuery(..) => return proof::query(step, op, args, values, budget),
         ProofContext(op, output) => return proof::operation(step, *op, output, args, values, budget),
         Construct(record) => return Ok(Value::Struct(record.clone(), fields()?)),
+        Closure(ty) => return Ok(Value::Closure(ty.clone(), fields()?)),
         Variant(ty, tag) => return Ok(Value::Variant(ty.clone(), *tag, fields()?)),
         _ => {}
     }
@@ -961,6 +1087,7 @@ fn apply(
             (Pos, x) => x.clone(),
             (Neg, Value::I64(n)) => Value::I64(n.checked_neg().ok_or_else(overflow)?),
             (Neg, Value::F64(n)) => Value::F64((-f64::from_bits(*n)).to_bits()),
+            (Capture(i), Value::Closure(_, fields)) => fields.0[*i].clone(),
             (Field(name), Value::Struct(ty, fields)) => {
                 let index =
                     ty.0.fields
@@ -1018,6 +1145,9 @@ fn apply(
                 Add => $a.checked_add($b),
                 Sub => $a.checked_sub($b),
                 Mul => $a.checked_mul($b),
+                AddOverflows => return Ok(Value::Bool($a.checked_add($b).is_none())),
+                SubOverflows => return Ok(Value::Bool($a.checked_sub($b).is_none())),
+                MulOverflows => return Ok(Value::Bool($a.checked_mul($b).is_none())),
                 CheckedInteger(method, option) => {
                     let value = match method {
                         IntOp::Add => $a.checked_add($b),
@@ -1047,7 +1177,7 @@ fn apply(
     }
     let float = |value: &Value| match value {
         Value::F64(bits) => Ok(f64::from_bits(*bits)),
-        Value::I64(n) if *n as i128 == (*n as f64) as i128 => Ok(*n as f64),
+        Value::I64(n) => crate::host_std::exact_f64(*n).ok_or_else(|| precision_loss(step.pos)),
         _ => Err(precision_loss(step.pos)),
     };
     Ok(match (lhs, rhs) {

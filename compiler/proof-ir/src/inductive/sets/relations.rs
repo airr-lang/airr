@@ -4,15 +4,10 @@ use super::*;
 
 impl Sets<'_> {
     // Recover the same bound from a projected subtype or from evidence i < n.
-    fn strict_bound(&self, ty: ExprId, slot: usize) -> Result<Option<(ExprId, Subset)>> {
+    fn strict_bound(&mut self, ty: ExprId, slot: usize) -> Result<Option<(ExprId, Subset)>> {
         let view = |id| state::raw(&self.b.names, &self.b.levels, &self.b.exprs, id, |_| None);
-        if let Some((_, i, n)) = state::nat_lt(ty, view)
-            && let Expr::BVar(index) = self.b.exprs[n.0]
-        {
-            let bound = slot
-                .checked_sub(usize::try_from(index)? + 1)
-                .context("unbound index limit")?;
-            return Ok(Some((i, Subset::Initial(bound))));
+        if let Some((_, i, n)) = state::nat_lt(ty, view) {
+            return Ok(Some((i, Subset::Initial(self.fin_limit(n, slot)?))));
         }
         Ok(None)
     }
@@ -68,10 +63,16 @@ impl Sets<'_> {
                     .context("expected a type parameter")?;
                 ensure!(
                     matches!(self.b.exprs[ty.0], Expr::Sort(l)
-                    if matches!(self.b.levels[l.0], Level::Succ(LevelId(0)))),
+                    if matches!(self.b.levels[l.0], Level::Succ(_) | Level::Param(_))),
                     "expected Type"
                 );
                 Base::Generic(index)
+            }
+            Expr::App(f, n)
+                if let Expr::Const(name, _) = self.b.exprs[f.0]
+                    && matches!(&self.b.names[name.0], Name::Str(NameId(0), s) if s.as_ref() == "Fin") =>
+            {
+                Base::Fin(self.fin_limit(n, slot)?)
             }
             Expr::App(f, x) if self.b.is_set_const(f) => {
                 return Ok(self.data_type(x, slot, depth + 1)?.set());

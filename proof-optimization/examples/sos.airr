@@ -1,0 +1,17 @@
+use airr_math::tactic::sos
+
+# The gap between the two sides is the square of the difference.
+pub proof fn pair(x: Nat, y: Nat)
+    ensures 2 * x * y <= x * x + y * y
+by { sos() }
+
+# Apply the same idea to each pair of variables.
+pub proof fn triangle(x: Nat, y: Nat, z: Nat)
+    ensures x * y + y * z + z * x <= x * x + y * y + z * z
+by { sos() }
+
+# Use a bound on the sum of squares as an extra premise.
+pub proof fn sum_on_disk(x: Nat, y: Nat, r: Nat)
+    requires inside: x * x + y * y <= r * r
+    ensures (x + y) * (x + y) <= 2 * (r * r)
+by { sos() }

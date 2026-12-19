@@ -1,19 +1,27 @@
+// AirR target syntax. Read alongside tour.rs. The line numbers match and each #[test] is an example.
+// Use future.await to wait and future.await? to propagate errors.
+
+// 01 Orders. Count quantities of two or more at 12 per unit. Expect 8 units, total 96.
+// A standalone script can be as short as print(8 * 12). With main, keep only definitions and imports at the top level.
+// Functions default to no_panic. Mark possible panics with #[panic]. Scripts without main can opt in with #![no_panic].
 #[panic]
-fn main() -> Result<(), SaleError> {
-    qty := vec![3, 1, 2]
+fn main() -> Result<Null, SaleError> {
+    qty: Vec<i64> := c(3, 1, 2)
     add_order(mut qty, 3)
-    kept := qty.into_iter().filter(|n| n >= 2).collect()
-    units := kept.iter().fold(0, |sum, n| sum + n)
-    amount := bill(price = 12, qty = units)?
+    units := qty.into_iter().filter(|n| n >= 2).sum::<i64>()
+    amount := bill(price = 12, qty = units)?  // Use = for named arguments.
     println!("{units} units, total {amount}")
-    Ok(())
+    Ok(NULL)
 }
 
+// Write mut at both ends for updates. Method calls can omit mut on the receiver.
 #[panic]
 fn add_order(mut qty: Vec<i64>, n: i64) {
     qty.push(n)
 }
 
+// 02 A function that raises E returns Result<T, E>. Use raise to return Err and ? to propagate it.
+#[derive(Debug, PartialEq)]
 pub enum SaleError {
     Negative(i64),
     Overflow,
@@ -27,4 +35,444 @@ fn bill(qty: i64, price: i64 = 12) raises SaleError -> i64 {
         Some(amount) => amount,
         None => raise SaleError::Overflow,
     }
+}
+
+#[test]
+fn errors() {
+    assert_eq(bill(2), Ok(24))  // Use the default price.
+    assert_eq(bill(-1, 12), Err(SaleError::Negative(-1)))
+    assert_eq(bill(i64::MAX, 2), Err(SaleError::Overflow))
+    fallback := try { bill(-1, 12) } catch e { 0 }
+    assert_eq(fallback, 0)
+}
+
+// 03 Declare with := and update with =. Local names must be declared and cannot shadow visible locals.
+#[test]
+fn bindings() {
+    let (price, qty) = (12, 3)
+    paid := 50
+    before := paid
+    paid = before - price * qty
+    label := if paid > 0 { "change" } else { "paid" }
+    assert_eq((label, before, paid), ("change", 50, 14))
+    // Both paid := 0 and piad = 0 fail. The first repeats a name and the second uses an undeclared name.
+    ref change := paid
+    change = 10
+    assert_eq(paid, 10)
+    paid = 5
+    assert_eq(change, 5)  // Both names access the same location in turn.
+}
+
+// 04 Numbers, booleans, characters, strings and the unit value.
+#[test]
+fn scalars() {
+    open := true
+    closed := false
+    ratio: f64 := 5.0 / 2.0
+    assert(open && !closed && ratio == 2.5)
+    assert_eq((-5 / 2, -5 % 2), (-2, -1))
+    assert_eq((1 << 3) | 2, 10)
+    assert(Inf > 0.0 && -Inf < 0.0)
+    assert(is_nan(NaN))
+    city := "☀☁"
+    text: String := f"{city}★"
+    assert_eq(text.chars().next(), Some('☀'))
+    assert_eq((city.len(), city.chars().count()), (6, 2))  // UTF-8 bytes and Unicode scalar values.
+    done: Option<Null> := Some(NULL)
+    assert_ne(done, None)  // NULL is the unit value (), distinct from missing data.
+}
+
+// 05 Vectors, arrays and ranges. Indices start at zero. The upper bound is exclusive.
+#[test]
+fn vectors() {
+    v := c(30, 20, 10)
+    fixed := [1, 2, 3]
+    empty: Vec<i32> := c()
+    assert_eq(empty, vec![])
+    v[0] = fixed[0]
+    saved := v[0..2].to_vec()  // Copy these elements.
+    ref tail := v[1..3]       // Borrow the original range.
+    tail.sort()
+    assert_eq(v, vec![1, 10, 20])
+    assert_eq(saved, c(1, 20))
+    assert_eq(v.get(3), None)
+    // s := v[0..2] fails. Use ref to borrow or .to_vec() to copy.
+}
+
+// 06 Moves, clones and local references.
+#[test]
+fn ownership() {
+    source := vec![0; 3]
+    owned := source              // This moves source.
+    backup := owned.clone()
+    ref cell := owned[0]
+    cell = 7                     // Update the original element.
+    assert_eq((owned[0], backup[0]), (7, 0))
+}
+
+// 07 Return a reference. Use static for static data. A single borrowed input lets you omit the origin.
+pub fn unit_label() -> ref[static] String {
+    "rpm"
+}
+
+pub fn larger(ref a: i64, ref b: i64) -> ref[a, b] i64 {
+    if a >= b { a } else { b }
+}
+
+pub fn slot(mut x: i64) -> ref i64 {
+    x
+}
+
+#[test]
+fn origins() {
+    ref unit := unit_label()  // The static reference is read-only. The literal s"rpm" gives an owned value.
+    assert_eq(unit, "rpm")
+    a := 1
+    b := 2
+    ref best := larger(a, b)   // Both possible origins must stay valid.
+    saved := best              // A plain binding reads the value.
+    ref writable := slot(mut a)
+    writable = 3
+    assert_eq((saved, a), (2, 3))
+}
+
+// 08 Write to disjoint slices together. The iterator lends a different element each time.
+#[test]
+fn separate_places() {
+    v := c(1, 2, 3, 4)
+    ref left := v[0..2]
+    ref right := v[2..4]
+    std::rust::mem::swap(mut left[0], mut right[0])
+    it := v.iter_mut()
+    if let (Some(ref a), Some(ref b)) = (it.next(), it.next()) {
+        a = 9
+        b = 8
+    }
+    assert_eq(v, c(9, 8, 1, 4))
+    // Growing the vector may move its storage. Finish using old references first.
+}
+
+#[test]
+fn cursors() {
+    v := c(1, 2, 3)
+    it := v.iter_mut()
+    twin := it                 // Copy the cursor position and share the vector.
+    if let Some(ref a) = it.next() {
+        a = 4
+    }
+    if let Some(ref b) = twin.next() {
+        assert_eq(b, 4)        // Both cursors visit v[0]. Write through them in turn.
+        b = 5
+    }
+    windows := v.windows_mut(2)
+    while let Some(ref w) = windows.next() {
+        w[1] = w[0]            // Finish using this window before calling next() again.
+    }
+    assert_eq(v, c(5, 5, 5))
+}
+
+// 09 Structs, methods and partial moves.
+#[derive(Clone)]
+pub struct Order {
+    pub shop: String,
+    qty: i64,
+}
+
+impl Order {
+    pub fn set_qty(mut self, n: i64) {
+        self.qty = n
+    }
+}
+
+#[test]
+fn fields() {
+    order := Order {
+        shop: s"☀★",
+        qty: 2,
+    }
+    order.set_qty(3)
+    shop := order.shop          // Moving the String leaves qty available.
+    assert_eq(order.qty, 3)
+    order.shop = shop           // Restore the field to use the whole order again.
+    assert_eq(order.units(), 3)
+    assert_eq(count(order), dynamic(order))
+    assert_eq(Count::units(order), 3)
+}
+
+#[test]
+fn callable_field() {
+    struct Rule {
+        apply: fn(i64) -> i64,
+    }
+    rule := Rule { apply: clamp_qty }
+    assert_eq((rule.apply)(-3), 0)  // Parenthesize a callable field. Call methods with a dot.
+}
+
+// 10 Traits, associated types, static dispatch and dynamic dispatch.
+pub trait Count {
+    type Output;
+    fn units(ref self) -> Self::Output
+}
+
+impl Count for Order {
+    type Output = i64;
+    fn units(ref self) -> i64 {
+        self.qty
+    }
+}
+
+pub fn count<T>(ref item: T) -> T::Output
+where
+    T: Count,
+{
+    item.units()
+}
+
+pub fn dynamic(ref item: dyn Count<Output = i64>) -> i64 {
+    item.units()
+}
+
+// The Box owns the excerpt. The ref[text] bound ties its borrowed contents to the caller's text.
+pub fn boxed_text(ref text: String) -> Box<dyn Count<Output = usize> + ref[text]> {
+    struct Excerpt {
+        text: Ref<String>,
+    }
+    impl Count for Excerpt {
+        type Output = usize;
+        fn units(ref self) -> usize {
+            self.text.len()
+        }
+    }
+    Box::new(Excerpt { text: text.as_str() })
+}
+
+#[test]
+fn boxed_borrow() {
+    title := s"☀★"
+    view := boxed_text(title)
+    assert_eq(view.as_ref().units(), 6)
+    // Removing + ref[text] from the return type causes an error.
+}
+
+// 11 Generics, fixed-size arrays, patterns and control flow.
+pub fn head<T: std::marker::Copy, const N: usize>(ref xs: Array<T, N>) -> Option<T> {
+    const if N == 0 { None } else { Some(xs[0]) }
+}
+
+#[test]
+fn patterns() {
+    values := [Some(3), None, Some(0), Some(5)]
+    assert_eq(head(values), Some(Some(3)))
+    kept := vec![]
+    for value in values {
+        let Some(n) = value else { continue }
+        match n {
+            0 => break,
+            _ => kept.push(n),
+        }
+    }
+    assert_eq(kept, c(3))
+}
+
+// 12 Lazy iteration, closures and explicit collection.
+pub fn multiplier(rate: i64) -> impl Fn(i64) -> i64 {
+    move |n: i64| n.saturating_mul(rate)
+}
+
+#[test]
+fn pipeline() {
+    scale := multiplier(2)
+    input := c(3_i64, 1, 2)
+    rows: Vec<i64> := input.into_iter().map(scale).collect()
+    total := 0_i64
+    while let Some(n) = rows.pop() {
+        total = total.saturating_add(n)
+    }
+    assert_eq(total, 12)
+}
+
+#[test]
+fn captures() {
+    total := 0_i64
+    add := [mut total] |n: i64| { total = total.saturating_add(n) }
+    c(1, 2, 3).into_iter().for_each(add)
+    assert_eq(total, 6)
+    sum := (1..=3).fold(0_i64, i64::saturating_add)
+    assert_eq(sum, 6)
+}
+
+// 13 Modules, visibility, imports and Rust interop.
+pub mod pricing {
+    pub const FLOOR: i64 = 10
+}
+
+use std::string
+pub use pricing::FLOOR
+
+#[test]
+fn imports() {
+    use std::rust::cmp::max as higher
+    use std::rust::collections::HashMap
+    prices := HashMap::new()
+    prices.insert("☀★", higher(8, FLOOR))
+    assert_eq(prices.get("☀★").copied(), Some(10))
+    assert_eq(string.len("☀"), 3)
+}
+
+// 14 Move ownership across threads. The scope waits for its child threads.
+#[test]
+fn threads() {
+    use std::rust::thread
+    stock := 0
+    thread::scope(|s| {
+        s.spawn([mut stock] || { stock = 4 })
+    })
+    assert_eq(stock, 4)
+    name := s"☀★"
+    handle := thread::spawn(move || name.len())
+    assert_eq(handle.join().ok(), Some(6))
+}
+
+// 15 Parallel collection preserves order. Reduction may regroup terms. Moving across threads requires Send, sharing requires Sync.
+#[test]
+fn parallel() {
+    use std::rayon::*
+    qty := c(3_i64, 1, 2)
+    prices: Vec<i64> := qty.par_iter().map(|n| n.saturating_mul(12)).collect()
+    assert_eq(prices, c(36, 12, 24))
+    max := prices.par_iter().copied().reduce(|| 0, i64::max)
+    assert_eq(max, 36)
+}
+
+// 16 The await keyword is reserved. Name the future pending and wait with future.await.
+async fn unit_price() -> Result<i64, SaleError> {
+    Ok(12)
+}
+
+pub async fn checkout(qty: i64)! -> i64 {  // The ! infers recoverable errors.
+    pending := unit_price()
+    price := pending.await?
+    bill(qty, price)?
+}
+
+#[test]
+async fn checkout_total() {
+    // The test runner drives this async test.
+    pending := checkout(8)
+    // Arguments are evaluated when the future is created. Its body runs when awaited.
+    assert_eq(pending.await, Ok(96))
+}
+
+// 17 Rust interop. Borrowed fields keep their origins and types retain their variance.
+use std::rust::cell::Cell
+use std::rust::marker::PhantomData
+
+pub type Covariant<T> = PhantomData<T>                 // Covariant
+pub type Contravariant<T> = PhantomData<fn(T)>         // Contravariant
+pub type Invariant<T> = PhantomData<Cell<T>>           // Invariant
+
+pub struct Pair<T> {    // Each field tracks its own origin and access permissions.
+    pub left: Ref<T>,
+    pub right: Ref<T>,
+}
+
+pub fn swap_pair<T>(p: Pair<T>) -> Pair<T> {
+    Pair {
+        left: p.right,
+        right: p.left,
+    }
+}
+
+#[test]
+fn bits() {
+    n := 7_u8
+    // SAFETY: count_ones only reads the input byte.
+    ones: i64 := unsafe rust(n) { i64::from(n.count_ones()) }
+    assert_eq(ones, 3)
+}
+
+// 18 Conditional compilation, tests and floating-point tolerances. Mark an expected error with #[should_error(OverflowError)].
+#[cfg(test)]
+#[test]
+fn rounding() {
+    x := 0.1_f64 + 0.2
+    assert_abs_diff_eq(x, 0.3, 1e-12)
+    assert_relative_eq(x, 0.3, 1e-12)
+    assert_ulps_eq(x, 0.3, 1)
+}
+
+// 19 Heap allocation, shared ownership and cleanup at scope exit.
+#[test]
+fn handles() {
+    use std::rust::sync::{Arc, Mutex}
+    price := Box::new(12)
+    stock := Arc::new(Mutex::new(2))
+    shared := Arc::clone(stock)
+    if let Ok(guard) = shared.lock() {
+        ref value := guard.as_mut()
+        value = 3  // Leaving the scope releases the lock.
+    }
+    assert(stock.lock().is_ok_and(|g| g.as_ref() == 3))
+    unit := price.as_ref()
+    assert_eq(unit, 12)
+}
+
+// 20 Table queries (draft). Use := to add a column and = to update it. Here .qty names a column and limit names a variable.
+// use data_table
+// #[test]
+// fn sales() {
+//     shops := c("A", "B", "A")
+//     qty := c(2, 1, 3)
+//     DT := data_frame(shop = shops, qty = qty, price = c(10, 10, 10))
+//     DT[, price = 12]
+//     DT[, revenue := .qty * .price]
+//     limit := 2
+//     // Filter first, then aggregate by shop.
+//     report := DT[
+//         .qty >= limit,
+//         .(total = sum(.revenue)),
+//         by = .shop
+//     ]
+//     assert_eq(report.total[0], 60)
+//     DT[, .by := 1]           // Here .by names a column and by = specifies grouping.
+//     DT[, .by = 0]
+//     set_names(mut report, c("shop", "amount"))
+//     assert_eq(report.amount[0], 60)
+// }
+
+// 21 Missing values (draft). NA marks missing data and NaN is a floating-point value.
+// #[test]
+// fn missing_values() {
+//     values := c(2.0, NA, NaN)
+//     // na_rm skips only NA.
+//     total := sum(values, na_rm = true)
+//     assert(is_nan(total))
+// }
+
+// 22 Tensors, automatic differentiation and tiles (draft). Keep buffers alive until device work finishes.
+// use std::gpu::tile::*
+// #[tile]
+// fn square_tile(x, out) {
+//     v := load(x, like = out)
+//     store(out, v * v)
+// }
+//
+// #[test]
+// fn tensors() {
+//     x := tensor([2.0, 3.0])
+//     square := launch(square_tile, x, tile_shape = [4], device = "cuda:0")
+//     assert_eq(as_vector(to_cpu(square)), c(4.0, 9.0))
+//     gradient := grad(|v| sum(v * v))(x)
+//     assert_eq(as_vector(gradient), c(4.0, 6.0))
+// }
+
+// 23 Compile-time assertions and exports (draft). pub controls visibility and the ABI attribute controls external linkage.
+const WIDTH: usize = 4
+const assert WIDTH == 4
+
+// #[export(abi = "Rust")]
+// #[no_alloc]
+// #[pure]
+pub fn clamp_qty(n: i64) -> i64 {
+    n.max(0)
 }

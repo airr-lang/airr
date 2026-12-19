@@ -985,26 +985,15 @@ impl Kernel {
                     .map_err(|e| format!("invalid i64 {text:?}: {e}"))? as u64
             }
             Self::ParseIntParts | Self::ParseUsizeParts => {
-                use std::num::IntErrorKind;
                 let text = &heap.strings[args[0] as usize];
-                let parsed = if matches!(self, Self::ParseUsizeParts) {
-                    text.parse::<usize>().map(|n| n as u64)
+                let (value, kind) = if matches!(self, Self::ParseUsizeParts) {
+                    let (n, kind) = crate::host_std::parse_integer_parts::<usize>(text);
+                    (n as u64, kind)
                 } else {
-                    text.parse::<i64>().map(|n| n as u64)
+                    let (n, kind) = crate::host_std::parse_integer_parts::<i64>(text);
+                    (n as u64, kind)
                 };
-                let (value, kind) = match parsed {
-                    Ok(value) => (value, 0),
-                    Err(error) => (
-                        0,
-                        match error.kind() {
-                            IntErrorKind::Empty => 1,
-                            IntErrorKind::PosOverflow => 3,
-                            IntErrorKind::NegOverflow => 4,
-                            _ => 2,
-                        },
-                    ),
-                };
-                heap.words(vec![value, kind])
+                heap.words(vec![value, kind as u64])
             }
             Self::ParseFloat => {
                 let text = &heap.strings[args[0] as usize];
@@ -1063,18 +1052,7 @@ impl Kernel {
             Self::CheckResult { error, diagnostic } => {
                 if args[0] != 0 {
                     let value = heap.decode(error, args[1]).ok_or("invalid Result error")?;
-                    return Err(match &value {
-                        Value::String(message) => message.to_string(),
-                        Value::Struct(_, fields)
-                            if *diagnostic != crate::value::ResultDiagnostic::Generic =>
-                        {
-                            let Value::String(message) = &fields.0[0] else {
-                                unreachable!()
-                            };
-                            airr_host_std::propagated_error(diagnostic.kind(), message)
-                        }
-                        _ => value.to_string(),
-                    });
+                    return Err(diagnostic.message(&value));
                 }
                 0
             }

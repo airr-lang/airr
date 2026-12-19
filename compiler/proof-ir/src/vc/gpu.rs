@@ -262,7 +262,7 @@ impl Target {
                 (And | Or, &[a, b]) => ty(a) == Mask && ty(b) == Mask && out == Mask,
                 (Not, &[a]) => ty(a) == Mask && out == Mask,
                 (Valid, &[_]) => out == Mask,
-                (PhiloxKeep(n), &[a]) => n <= 1 << 32 && ty(a) == F32 && out == Mask,
+                (PhiloxKeep(n), &[a]) => n as u64 <= 1u64 << 32 && ty(a) == F32 && out == Mask,
                 (
                     Coordinate {
                         axis,

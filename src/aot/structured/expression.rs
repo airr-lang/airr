@@ -478,9 +478,10 @@ impl<'p, 'a> Emitter<'p, 'a> {
 
     // Both operations must already be total on this path. A checked_add
     // that can return Err is observable even if its value is discarded.
+    #[cfg(feature = "compiler")]
     pub(super) fn cancels_increment(&self, add: Position, sub: Position) -> bool {
         if !self.project.cfg.release()
-            || self.project.cfg.vc == crate::cfg::VcMode::Z3
+            || self.project.cfg.vc == crate::cfg::VcMode::Z3Only
             || self.project.contracts.borrow().uses_trusted_solver()
         {
             return false;
@@ -1327,6 +1328,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     }
                     let a = lhs.value()?;
                     let b = rhs.value()?;
+                    #[cfg(feature = "compiler")]
                     if a.ty == Ty::I64 && b.ty == Ty::I64
                         && let Some(end) = self.integer_identity(nodes, i)
                     {
@@ -1335,6 +1337,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         consumed = end;
                         continue;
                     }
+                    #[cfg(feature = "compiler")]
                     if a.ty == Ty::I64 && b.ty == Ty::I64
                         && let Some((end, replacement)) = self.affine_chain(nodes, i, &a)
                     {
@@ -1884,12 +1887,12 @@ impl<'p, 'a> Emitter<'p, 'a> {
             len.ty = Ty::Usize;
         }
         if actual == op && matches!(op, ShiftLeft | ShiftRight) {
-            use crate::aot::numeric::{checked_shift, shift_message};
+            use crate::aot::numeric::checked_shift;
             let code = if step.proven_safe {
                 let symbol = if *op == ShiftLeft { "<<" } else { ">>" };
                 format!("({} {symbol} {})", a.code, b.code)
             } else {
-                let error = self.diagnostic(step, "OverflowError", shift_message(&a.ty));
+                let error = self.diagnostic(step, "OverflowError", a.ty.shift_message());
                 checked_shift(op, &a.code, &b.code, &error)
             };
             return Some(Value {

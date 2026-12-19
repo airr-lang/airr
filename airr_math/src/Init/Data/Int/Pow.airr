@@ -1,0 +1,27 @@
+use crate::Init::Data::Nat::Basic::pow_one as nat_pow_one
+use crate::tactic::trivial
+use super::Lemmas::convert
+
+pub proof fn natCast_pow(m: Nat, n: Nat)
+    ensures Int::ofNat(Nat::pow(m, n)) == Int::pow(Int::ofNat(m), n)
+by { trivial() }
+
+pub proof fn pow_zero(a: Int) ensures Int::pow(a, 0) == 1
+by {
+    cases(a) {
+        ofNat(m) => { exact(Eq::refl(1)) },
+        negSucc(m) => { exact(Eq::refl(1)) },
+    }
+}
+
+# At exponent one the sign is unchanged. Reduce both branches to Nat.pow_one.
+proof fn map_pow_one(f: fn(Nat) -> Int, m: Nat) ensures f(Nat::pow(m, 1)) == f(m)
+by { rw(nat_pow_one(m)) }
+
+pub proof fn pow_one(a: Int) ensures Int::pow(a, 1) == a
+by {
+    cases(a) {
+        ofNat(m) => { convert(map_pow_one(|i| Int::ofNat(i), m)) },
+        negSucc(m) => { convert(map_pow_one(|i| Int::negOfNat(i), Nat::succ(m))) },
+    }
+}

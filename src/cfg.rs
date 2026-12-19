@@ -1,26 +1,32 @@
-use std::{collections::BTreeSet, ffi::OsString};
+use std::collections::BTreeSet;
+#[cfg(feature = "compiler")]
+use std::ffi::OsString;
 
+#[cfg(feature = "compiler")]
 mod proof;
 mod target;
+#[cfg(feature = "compiler")]
 pub(crate) use target::triple;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum VcMode {
     #[default]
-    Auto,
+    Z3WithoutNative,
     Native,
     Smt,
-    Z3,
+    Z3Only,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum RewriteMode {
+    #[cfg(feature = "compiler")]
     Direct,
     #[default]
     Known,
     Search,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadAction {
     Export,
@@ -30,12 +36,15 @@ pub(crate) enum ReadAction {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReadRequest {
+    #[cfg(feature = "compiler")]
     pub action: ReadAction,
     pub function: String,
     pub operation: usize,
+    #[cfg(feature = "compiler")]
     pub file: std::path::PathBuf,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProofRequest {
     pub action: ReadAction,
@@ -43,10 +52,28 @@ pub(crate) struct ProofRequest {
     pub file: std::path::PathBuf,
 }
 
+// A clone of a command observes the same cancellation source. The current
+// flag value must never affect configuration equality or cache selection.
+#[cfg(feature = "compiler")]
+#[derive(Clone)]
+pub(crate) struct ProofCancellation(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(feature = "compiler")]
+impl PartialEq for ProofCancellation {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl Eq for ProofCancellation {}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Cfg {
     build_debug: Option<bool>,
+    #[cfg(feature = "compiler")]
     pub(crate) server: crate::server::Mode,
+    pub(crate) single_file: bool,
     pub(crate) resident: bool,
     pub(crate) offline: bool,
     pub(crate) editor: bool,
@@ -62,6 +89,7 @@ pub struct Cfg {
     pub(crate) editable: Option<String>,
     pub(crate) validator: Option<std::path::PathBuf>,
     pub(crate) read_request: Option<ReadRequest>,
+    #[cfg(feature = "compiler")]
     pub(crate) proof_request: Option<ProofRequest>,
     pub(crate) vc_report: bool,
     pub(crate) resource_report: bool,
@@ -73,6 +101,8 @@ pub struct Cfg {
     pub(crate) offload: Option<String>,
     pub(crate) proof_report: bool,
     pub(crate) proof_workers: std::collections::BTreeMap<(String, String), std::path::PathBuf>,
+    #[cfg(feature = "compiler")]
+    pub(crate) proof_cancel: Option<ProofCancellation>,
     pub(crate) proof_policy: Option<airr_proof_ir::AxiomPolicy>,
     proof_depth: Option<usize>,
     proof_memory: Option<usize>,
@@ -83,10 +113,45 @@ pub struct Cfg {
 }
 
 impl Cfg {
+    pub(crate) fn single_file() -> Self {
+        Self {
+            single_file: true,
+            offline: true,
+            jsonl: true,
+            vc: VcMode::Native,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn collect_hints(&self) -> bool {
         cfg!(feature = "analysis") && self.editor && !self.is_build()
     }
 
+    pub(crate) fn release(&self) -> bool {
+        self.build_debug == Some(false)
+    }
+
+    pub(crate) fn is_build(&self) -> bool {
+        self.build_debug.is_some()
+    }
+
+    pub fn enabled(&self, key: &str, value: Option<&str>, testing: bool) -> bool {
+        match (key, value) {
+            ("test", None) => testing,
+            ("debug_assertions", None) => self.build_debug.unwrap_or(cfg!(debug_assertions)),
+            _ => {
+                target::enabled(key, value)
+                    || self
+                        .custom
+                        .iter()
+                        .any(|(k, v)| k == key && v.as_deref() == value)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl Cfg {
     #[cfg(feature = "analysis")]
     pub(crate) fn editor() -> Self {
         Self { offline: true, editor: true, ..Self::default() }
@@ -196,7 +261,7 @@ impl Cfg {
             }
         }
         if self.validator.is_some() || self.contract_file.is_some() {
-            if !matches!(self.vc, VcMode::Auto | VcMode::Native) || self.skip_panic_check {
+            if !matches!(self.vc, VcMode::Z3WithoutNative | VcMode::Native) || self.skip_panic_check {
                 return Err("protected checks require native verification and panic checks".into());
             }
             self.vc = VcMode::Native;
@@ -225,7 +290,7 @@ impl Cfg {
         let Some(request) = &self.read_request else {
             return Ok(());
         };
-        if self.vc_input.is_some() || !matches!(self.vc, VcMode::Auto | VcMode::Native) {
+        if self.vc_input.is_some() || !matches!(self.vc, VcMode::Z3WithoutNative | VcMode::Native) {
             return Err(
                 "a selected read requires native verification without --replay-vc or --reuse-vc"
                     .into(),
@@ -286,14 +351,6 @@ impl Cfg {
                 .map(|name| ("feature".into(), Some(name.clone()))),
         );
         std::borrow::Cow::Owned(cfg)
-    }
-
-    pub(crate) fn is_build(&self) -> bool {
-        self.build_debug.is_some()
-    }
-
-    pub(crate) fn release(&self) -> bool {
-        self.build_debug == Some(false)
     }
 
     pub fn for_build(&self, release: bool) -> Self {
@@ -384,22 +441,9 @@ impl Cfg {
         }
         Ok((cfg, rest))
     }
-
-    pub fn enabled(&self, key: &str, value: Option<&str>, testing: bool) -> bool {
-        match (key, value) {
-            ("test", None) => testing,
-            ("debug_assertions", None) => self.build_debug.unwrap_or(cfg!(debug_assertions)),
-            _ => {
-                target::enabled(key, value)
-                    || self
-                        .custom
-                        .iter()
-                        .any(|(k, v)| k == key && v.as_deref() == value)
-            }
-        }
-    }
 }
 
+#[cfg(feature = "compiler")]
 pub fn script_operand(arg: &std::ffi::OsStr) -> bool {
     arg == "-"
         || (!arg.as_encoded_bytes().starts_with(b"-")

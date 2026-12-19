@@ -1,0 +1,54 @@
+use crate::Init::Core::add_zero
+use crate::Init::Data::Nat::Basic::{add_assoc, add_mul, mul_add, mul_assoc, mul_comm, pow_zero}
+use crate::Init::Data::Nat::Lemmas::add_add_add_comm
+
+# The normal form is a constant or x * a + b. Combine equal leading
+# variables before proceeding to the next variable.
+pub proof fn horner_add(x: Nat, a: Nat, b: Nat, c: Nat, s: Nat)
+    requires tail: b + c == s
+    ensures (x * a + b) + c == x * a + s
+by { rw(add_assoc(x * a, b, c), tail) }
+
+pub proof fn horner_pair(x: Nat, a: Nat, b: Nat, c: Nat, d: Nat, p: Nat, q: Nat)
+    requires heads: a + c == p
+    requires tails: b + d == q
+    ensures (x * a + b) + (x * c + d) == x * p + q
+by {
+    rw(add_add_add_comm(x * a, b, x * c, d), mul_add(x, a, c).symm(), heads, tails)
+}
+
+pub proof fn horner_mul(x: Nat, a: Nat, b: Nat, c: Nat, p: Nat, q: Nat, r: Nat)
+    requires head: a * c == p
+    requires tail: b * c == q
+    requires merge: (x * p + 0) + q == r
+    ensures (x * a + b) * c == r
+by {
+    rw(add_mul(x * a, b, c), mul_assoc(x, a, c), head, tail, add_zero(x * p).symm())
+    exact(merge)
+}
+
+pub proof fn eval_add(x: Nat, y: Nat, a: Nat, b: Nat, r: Nat)
+    requires left: x == a
+    requires right: y == b
+    requires result: a + b == r
+    ensures x + y == r
+by { rw(left, right) exact(result) }
+
+pub proof fn eval_mul(x: Nat, y: Nat, a: Nat, b: Nat, r: Nat)
+    requires left: x == a
+    requires right: y == b
+    requires result: a * b == r
+    ensures x * y == r
+by { rw(left, right) exact(result) }
+
+pub const fn ring(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    # The prerequisite compiler loads normalization's implicit rules with powers.
+    ctx.lemma("pow_zero")?
+    add := ctx.lemma("horner_add")?
+    pair := ctx.lemma("horner_pair")?
+    mul := ctx.lemma("horner_mul")?
+    plus := ctx.lemma("eval_add")?
+    times := ctx.lemma("eval_mul")?
+    comm := ctx.lemma("mul_comm")?
+    ctx.normalize_nat(c(add, pair, mul, plus, times, comm))
+}

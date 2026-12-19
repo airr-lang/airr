@@ -1,0 +1,37 @@
+# Induct on consecutive pairs to advance either parity by two.
+proof fn consecutive(p: fn(Nat) -> Prop)
+    requires first: p(0)
+    requires second: p(Nat::succ(0))
+    requires step: forall |k: Nat| p(k) -> p(Nat::succ(k)) -> p(Nat::succ(Nat::succ(k)))
+    ensures forall |n: Nat| p(n) && p(Nat::succ(n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { exact(And::intro(first, second)) },
+        succ(k, ih) => { exact(And::intro(And::right(ih), step(k, And::left(ih), And::right(ih)))) },
+    }
+}
+
+pub proof fn twoStepInduction(p: fn(Nat) -> Prop)
+    requires first: p(0)
+    requires second: p(Nat::succ(0))
+    requires step: forall |k: Nat| p(k) -> p(Nat::succ(k)) -> p(Nat::succ(Nat::succ(k)))
+    ensures forall |n: Nat| p(n)
+by {
+    intro(n)
+    exact(And::left(consecutive(p, first, second, step, n)))
+}
+
+# Use only the case two positions back when advancing each parity separately.
+pub proof fn two_step_induction(p: fn(Nat) -> Prop)
+    requires first: p(0)
+    requires second: p(Nat::succ(0))
+    requires step: forall |k: Nat| p(k) -> p(Nat::succ(Nat::succ(k)))
+    ensures forall |n: Nat| p(n)
+by {
+    apply(twoStepInduction, p, first, second)
+    intro(k)
+    intro(prev)
+    intro(next_case)
+    exact(step(k, prev))
+}

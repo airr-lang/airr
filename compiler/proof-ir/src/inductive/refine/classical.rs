@@ -88,14 +88,20 @@ impl Attempt<'_> {
             let ty = self.push(Part::Hole(None))?;
             self.fill(proof, ty, terms, 0, false, depth + 1, locals)?;
             let ty = self.root(ty)?;
-            let Part::Quantified(Quantifier::Exists, _, domain, body) = self.parts[ty] else {
+            let Part::Quantified(
+                kind @ (Quantifier::Exists | Quantifier::ExistsAt(_)),
+                _,
+                domain,
+                body,
+            ) = self.parts[ty]
+            else {
                 bail!(Mismatch(format!(
                     "{rule} requires an existential proposition"
                 )))
             };
             let predicate = self.push(Part::Lambda(domain, body))?;
             let args = [domain, predicate, proof];
-            let choose = self.b.exists_const("Classical.choose")?;
+            let choose = self.b.witness_const("Classical.choose", kind)?;
             let op = self.push(Part::Leaf(choose))?;
             let witness = self.applications(op, &args)?;
             if rule == "Classical::choose" {
@@ -104,7 +110,7 @@ impl Attempt<'_> {
             }
             let actual = self.instantiate(body, witness, 0, 0)?;
             self.unify(want, actual)?;
-            let spec = self.b.exists_const("Classical.choose_spec")?;
+            let spec = self.b.witness_const("Classical.choose_spec", kind)?;
             let op = self.push(Part::Leaf(spec))?;
             let result = self.applications(op, &args)?;
             return self.assign(slot, result);

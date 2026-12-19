@@ -1,0 +1,96 @@
+pub mod Subset {
+    # Work with inclusions so no set extensionality axiom is needed.
+    pub proof fn rfl<U: Type>(A: Set<U>)
+        ensures subset(A, A)
+    by {
+        intro(x)
+        intro(hx)
+        exact(hx)
+    }
+
+    pub proof fn trans<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
+        requires ab: subset(A, B)
+        requires bc: subset(B, C)
+        ensures subset(A, C)
+    by {
+        intro(x)
+        intro(hx)
+        exact(bc(x, ab(x, hx)))
+    }
+}
+
+pub proof fn inter_subset_left<U: Type>(A: Set<U>, B: Set<U>)
+    ensures subset(inter(A, B), A)
+by {
+    intro(x)
+    intro(both)
+    exact(And::left(both))
+}
+
+pub proof fn inter_subset_right<U: Type>(A: Set<U>, B: Set<U>)
+    ensures subset(inter(A, B), B)
+by {
+    intro(x)
+    intro(both)
+    exact(And::right(both))
+}
+
+pub proof fn subset_inter<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
+    requires ab: subset(A, B)
+    requires ac: subset(A, C)
+    ensures subset(A, inter(B, C))
+by {
+    intro(x)
+    intro(hx)
+    exact(And::intro(ab(x, hx), ac(x, hx)))
+}
+
+pub proof fn subset_union_left<U: Type>(A: Set<U>, B: Set<U>)
+    ensures subset(A, union(A, B))
+by {
+    intro(x)
+    intro(hx)
+    exact(Or::inl(hx))
+}
+
+pub proof fn subset_union_right<U: Type>(A: Set<U>, B: Set<U>)
+    ensures subset(B, union(A, B))
+by {
+    intro(x)
+    intro(hx)
+    exact(Or::inr(hx))
+}
+
+pub proof fn union_subset<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
+    requires ac: subset(A, C)
+    requires bc: subset(B, C)
+    ensures subset(union(A, B), C)
+by {
+    intro(x)
+    intro(either)
+    exact(Or::elim(either, ac(x), bc(x)))
+}
+
+pub proof fn inter_subset_inter<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>, D: Set<U>)
+    requires ac: subset(A, C)
+    requires bd: subset(B, D)
+    ensures subset(inter(A, B), inter(C, D))
+by {
+    intro(x)
+    intro(both)
+    exact(And::intro(ac(x, And::left(both)), bd(x, And::right(both))))
+}
+
+pub proof fn union_subset_union<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>, D: Set<U>)
+    requires ac: subset(A, C)
+    requires bd: subset(B, D)
+    ensures subset(union(A, B), union(C, D))
+by {
+    intro(x)
+    intro(either)
+    apply(Or::elim, either)
+    intro(left)
+    exact(Or::inl(ac(x, left)))
+    intro(right)
+    exact(Or::inr(bd(x, right)))
+}

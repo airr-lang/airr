@@ -204,7 +204,7 @@ impl Expression {
         self.graph.nodes.push(TileNode {
             op,
             inputs: args.iter().map(|a| a.device).collect(),
-            location: format!("{}:{}:{}", step.source, step.pos.line, step.pos.column),
+            location: step.artifact_location(),
         });
         ValueId { device, source }
     }

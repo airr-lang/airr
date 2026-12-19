@@ -1,8 +1,13 @@
 //! Generate from the open buffer, without creating an output directory or a Cargo project.
-use super::{Cfg, Kind, Lowering, Project, check, directory, generate, source_map};
-use crate::{cfg::RewriteMode, modules::RustInputs};
-use std::path::Path;
+use super::{Kind, Lowering, Project, check, generate, source_map};
+#[cfg(feature = "lsp")]
+use {
+    super::{Cfg, directory},
+    crate::{cfg::RewriteMode, modules::RustInputs},
+    std::path::Path,
+};
 
+#[cfg(feature = "lsp")]
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Options {
@@ -14,13 +19,14 @@ pub(crate) struct Options {
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct Preview {
-    rust: String,
-    actual: &'static str,
+pub struct Preview {
+    pub rust: String,
+    pub actual: &'static str,
     // Source and generated lines are one-based, like CLI location comments.
-    mappings: Vec<(usize, usize, usize)>,
+    pub mappings: Vec<(usize, usize, usize)>,
 }
 
+#[cfg(feature = "lsp")]
 pub(crate) fn render(
     path: &Path,
     text: &str,
@@ -58,40 +64,51 @@ pub(crate) fn render(
         inputs,
     )
     .map_err(|e| e.at(&name))?;
-    let (rust, actual) = if options.module {
-        (directory::standalone(&project, &name)?, "module")
-    } else {
-        project.record_native_calls = true;
-        let checked = check::check_file(&project, 0, None).map_err(|e| e.at(&name))?;
-        let host = generate(
+    if options.module {
+        return Ok(mapped(
             &project,
-            checked.as_ref(),
-            "airr_run",
-            &[],
-            None,
-            Kind::Exe,
-            options.lowering,
-            false,
-        )
-        .map_err(|e| e.at(&name))?;
-        let actual = if checked.is_none() {
-            "empty"
-        } else if host.lowering == Lowering::Structured {
-            "structured"
-        } else {
-            "checked"
-        };
-        (host.rust, actual)
+            directory::standalone(&project, &name)?,
+            "module",
+        ));
+    }
+    project.record_native_calls = true;
+    let checked = check::check_file(&project, 0, None).map_err(|e| e.at(&name))?;
+    program(&project, checked.as_ref(), options.lowering).map_err(|e| e.at(&name))
+}
+
+pub(crate) fn program(
+    project: &Project<'_>,
+    program: Option<&check::Checked>,
+    lowering: Lowering,
+) -> Result<Preview, crate::diagnostic::Diagnostic> {
+    let source = generate(
+        project,
+        program,
+        "airr_run",
+        &[],
+        None,
+        Kind::Exe,
+        lowering,
+        false,
+    )?;
+    let actual = match (program, source.lowering) {
+        (None, _) => "empty",
+        (_, Lowering::Structured) => "structured",
+        _ => "checked",
     };
+    Ok(mapped(project, source.rust, actual))
+}
+
+fn mapped(project: &Project<'_>, rust: String, actual: &'static str) -> Preview {
     let mut mappings = Vec::new();
-    let rendered = source_map::render(&project, &rust, |generated, file, line, column| {
-        if file == project.modules[0].source.as_ref() {
+    let rendered = source_map::render(project, &rust, |generated, file, line, column| {
+        if file == project.modules[0].artifact_source.as_ref() {
             mappings.push((generated, line, column));
         }
     });
-    Ok(Preview {
+    Preview {
         rust: rendered.into_owned(),
         actual,
         mappings,
-    })
+    }
 }

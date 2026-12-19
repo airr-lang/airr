@@ -1,0 +1,50 @@
+use crate::Init::Prelude::Eq::subst
+use crate::Init::Prelude::lt_of_lt_of_le
+
+pub proof fn val_lt_of_le(implicit n: Nat, implicit b: Nat, i: Fin(b))
+    requires h: b <= n
+    ensures i.val < n
+by { exact(lt_of_lt_of_le(i.is_lt, h)) }
+
+pub proof fn eta(implicit n: Nat, i: Fin(n)) ensures Fin::mk(i.val, i.is_lt) == i
+by { exact(Eq::refl(i)) }
+
+pub proof fn val_mk(implicit n: Nat, implicit k: Nat)
+    requires h: k < n
+    ensures Fin::mk(k, h).val == k
+by { exact(Eq::refl(k)) }
+
+# Transport the value first. Proof irrelevance identifies the two bounds.
+pub proof fn eq_mk_of_val_eq(implicit n: Nat, implicit a: Fin(n), implicit k: Nat)
+    requires h: a.val == k
+    ensures forall |hk: k < n| a == Fin::mk(k, hk)
+by {
+    apply(subst(a = a.val), |t| forall |ht: t < n| a == Fin::mk(t, ht), h)
+    intro(bound)
+    exact(Eq::refl(a))
+}
+
+pub proof fn ext(implicit n: Nat, implicit a: Fin(n), implicit b: Fin(n))
+    requires h: a.val == b.val
+    ensures a == b
+by { exact(eq_mk_of_val_eq(h, b.is_lt)) }
+
+pub proof fn val_eq_of_eq(implicit n: Nat, implicit a: Fin(n), implicit b: Fin(n))
+    requires h: a == b
+    ensures a.val == b.val
+by { rw(h) }
+
+pub proof fn val_inj(implicit n: Nat, implicit a: Fin(n), implicit b: Fin(n))
+    ensures a.val == b.val <-> a == b
+by {
+    apply(Iff::intro)
+    intro(same)
+    exact(ext(same))
+    intro(eq)
+    exact(val_eq_of_eq(eq))
+}
+
+pub proof fn val_ne_of_ne(implicit n: Nat, implicit a: Fin(n), implicit b: Fin(n))
+    requires ne: !(a == b)
+    ensures !(a.val == b.val)
+by { intro(h) exact(ne(ext(h))) }

@@ -1,0 +1,32 @@
+use airr_math::tactic::{linarith, sos}
+use std::proof::rfl
+
+# Request a bound and a point for the objective 3x + 4y on the unit disk.
+# The worker returns [bound, x numerator, y numerator, denominator].
+const fn find_maximum(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    candidate := ctx.offload_vector("sos", c(-5, 3, 4))?
+    values := candidate.values()?
+    if length(values) != 4 { return ctx.fail("expected a bound and a point") }
+    for (i in 0..4) {
+        if values[i] < 0 || values[i] > 128 { return ctx.fail("witness out of range") }
+    }
+    for (i in 0..4) { ctx.witness(values[i])? }
+    Ok(NULL)
+}
+
+# Check both claims for the same m. A point attains m and no point exceeds m.
+pub proof fn disk_max()
+    ensures exists |m: Nat, a: Nat, b: Nat, s: Nat|
+        (0 < s && (a*a + b*b <= s*s && 3*a + 4*b == m*s)) &&
+        (forall |x: Nat, y: Nat, r: Nat| 0 < r -> x*x + y*y <= r*r -> 3*x + 4*y <= m*r)
+by {
+    find_maximum()
+    apply(And::intro)
+    apply(And::intro)
+    linarith()
+    apply(And::intro)
+    linarith()
+    rfl()
+    intro(x, y, r, pos, inside)
+    sos(r, pos)
+}

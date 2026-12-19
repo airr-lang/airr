@@ -1,5 +1,6 @@
-use super::Ty;
-use std::fmt::{self, Write};
+use super::{Ty, Value};
+use std::borrow::Borrow;
+use std::fmt::{self, Formatter, Write};
 
 #[cfg_attr(feature = "compiler", pliron::derive::format)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -89,7 +90,7 @@ impl FormatSpec {
         }
     }
 
-    pub(crate) fn options(&self) -> fmt::FormattingOptions {
+    fn options(&self) -> fmt::FormattingOptions {
         let mut options = fmt::FormattingOptions::new();
         options
             .fill(self.fill.unwrap_or(' '))
@@ -117,7 +118,88 @@ impl FormatSpec {
     }
 }
 
+fn display<T: fmt::Display + fmt::Debug + ?Sized>(
+    v: &T,
+    kind: &str,
+    f: &mut Formatter<'_>,
+) -> fmt::Result {
+    match kind {
+        "" => fmt::Display::fmt(v, f),
+        "?" | "X?" | "x?" => fmt::Debug::fmt(v, f),
+        _ => unreachable!("checked format specifier"),
+    }
+}
+fn number<T: fmt::Display + fmt::Debug + fmt::LowerExp + fmt::UpperExp>(
+    v: &T,
+    kind: &str,
+    f: &mut Formatter<'_>,
+) -> fmt::Result {
+    match kind {
+        "e" => fmt::LowerExp::fmt(v, f),
+        "E" => fmt::UpperExp::fmt(v, f),
+        _ => display(v, kind, f),
+    }
+}
+fn integer<
+    T: fmt::Display
+        + fmt::Debug
+        + fmt::LowerExp
+        + fmt::UpperExp
+        + fmt::Binary
+        + fmt::Octal
+        + fmt::LowerHex
+        + fmt::UpperHex,
+>(
+    v: &T,
+    kind: &str,
+    f: &mut Formatter<'_>,
+) -> fmt::Result {
+    match kind {
+        "b" => fmt::Binary::fmt(v, f),
+        "o" => fmt::Octal::fmt(v, f),
+        "x" => fmt::LowerHex::fmt(v, f),
+        "X" => fmt::UpperHex::fmt(v, f),
+        _ => number(v, kind, f),
+    }
+}
+
 impl FormatPlan {
+    /// Both interpreters use Rust's formatter. The script writer can stop
+    /// mid-field before width, precision or repeated arguments exhaust memory.
+    pub(crate) fn write<T: Borrow<Value>>(
+        &self,
+        output: &mut dyn Write,
+        mut args: impl Iterator<Item = T>,
+    ) -> fmt::Result {
+        for piece in &self.0 {
+            let spec = match piece {
+                FormatPiece::Text(text) => {
+                    output.write_str(text)?;
+                    continue;
+                }
+                FormatPiece::Hole(spec) => spec,
+            };
+            let arg = args.next().expect("checked format argument");
+            let f = &mut Formatter::new(output, spec.options());
+            let kind = spec.kind.as_str();
+            match arg.borrow() {
+                Value::Null => fmt::Debug::fmt(&(), f),
+                Value::String(s) => display(s.as_str(), kind, f),
+                Value::Bool(v) => display(v, kind, f),
+                Value::Char(v) => display(&v.0, kind, f),
+                Value::U8(v) => integer(v, kind, f),
+                Value::Usize(v) => integer(v, kind, f),
+                Value::I64(v) => integer(v, kind, f),
+                Value::I32(v) => integer(v, kind, f),
+                Value::U32(v) => integer(v, kind, f),
+                Value::U64(v) => integer(v, kind, f),
+                Value::F64(bits) => number(&f64::from_bits(*bits), kind, f),
+                _ => unreachable!("checked format operand"),
+            }?;
+        }
+        Ok(())
+    }
+
     pub fn specs(&self) -> impl Iterator<Item = &FormatSpec> {
         self.0.iter().filter_map(|piece| match piece {
             FormatPiece::Text(_) => None,

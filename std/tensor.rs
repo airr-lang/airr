@@ -1,5 +1,17 @@
 //! Dense tensors. A spec contains no allocation or device handle. The same
 //! operator checks specs before CPU evaluation or lowering to a device graph.
+
+/// Resolve tools on the machine running the kernel, including for exported hosts.
+#[doc(hidden)]
+pub fn llvm_bin() -> &'static str {
+    static BIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let prefix =
+            std::env::var("MLIR_SYS_230_PREFIX").unwrap_or_else(|_| "/usr/lib/llvm-23".into());
+        format!("{prefix}/bin")
+    });
+    &BIN
+}
+
 #[cfg(any(feature = "tensor-ir", feature = "cutile", feature = "simt"))]
 #[path = "tensor_cache.rs"]
 mod cache;

@@ -184,7 +184,7 @@ fn targets(vc: &Conditions, g: &Goal, generate: bool) -> Option<Vec<Pending>> {
             if let Eq(a, b) = p.node()
                 && a.ty() == Sort::Array
             {
-                return balance::target(vc, a, b, generate);
+                return balance::target(vc, g.scope, a, b, generate);
             }
             Builder::default().theorem(&facts, p, generate)
         })

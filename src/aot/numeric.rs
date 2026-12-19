@@ -1,18 +1,8 @@
 //! Scalar Rust expressions shared by ordinary Rust locals and values read from a host frame.
 use crate::{
     check::Step,
-    value::{Operator, RustNumber, Ty},
+    value::{Operator, Ty},
 };
-
-pub(super) fn shift_message(ty: &Ty) -> &'static str {
-    match ty {
-        Ty::U8 => "u8 shift count must be between 0 and 7",
-        Ty::RustNumber(RustNumber::U32) => "u32 shift count must be between 0 and 31",
-        Ty::RustNumber(RustNumber::U64) => "u64 shift count must be between 0 and 63",
-        Ty::Usize => "usize shift count must be between 0 and 63",
-        _ => "i64 shift count must be between 0 and 63",
-    }
-}
 
 pub(super) fn checked_shift(op: &Operator, a: &str, b: &str, error: &str) -> String {
     let method = if *op == Operator::ShiftLeft {
@@ -111,7 +101,7 @@ pub(super) fn expression<'a>(
             op,
             &value(0),
             &value(1),
-            &error("OverflowError", shift_message(ty(0))),
+            &error("OverflowError", ty(0).shift_message()),
         ),
         Add | Sub | Mul if step.ty.integer_bits().is_some() => {
             let method = match op {

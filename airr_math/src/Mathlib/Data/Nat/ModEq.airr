@@ -1,0 +1,40 @@
+use crate::Init::Data::Nat::Basic::{add_assoc, add_comm, add_mul, mul_add, mul_assoc, mul_comm}
+use crate::Init::Data::Nat::Lemmas::add_add_add_comm
+
+# a + d*p == b + d*q witnesses equal residues without subtraction.
+proof fn group_offsets(d: Nat, a: Nat, b: Nat, p: Nat, q: Nat)
+    ensures a + b + d * (p + q) == (a + d * p) + (b + d * q)
+by {
+    rw(mul_add(d, p, q), add_add_add_comm(a, b, d * p, d * q))
+}
+
+pub proof fn add(d: Nat, a: Nat, b: Nat, x: Nat, y: Nat,
+        p: Nat, q: Nat, r: Nat, s: Nat)
+    requires left: a + d * p == b + d * q
+    requires right: x + d * r == y + d * s
+    ensures a + x + d * (p + r) == b + y + d * (q + s)
+by {
+    rw(group_offsets(d, a, x, p, r), group_offsets(d, b, y, q, s), left, right)
+}
+
+proof fn scale_offset(d: Nat, a: Nat, x: Nat, p: Nat)
+    ensures a * x + d * (p * x) == (a + d * p) * x
+by {
+    rw(mul_assoc(d, p, x).symm(), add_mul(a, d * p, x))
+}
+
+pub proof fn mul(d: Nat, a: Nat, b: Nat, x: Nat, y: Nat,
+        p: Nat, q: Nat, r: Nat, s: Nat)
+    requires left: a + d * p == b + d * q
+    requires right: x + d * r == y + d * s
+    ensures a * x + d * (p * x + r * b) == b * y + d * (s * b + q * x)
+by {
+    rw(mul_add(d, p * x, r * b), mul_add(d, s * b, q * x),
+        add_assoc(a * x, d * (p * x), d * (r * b)).symm(),
+        add_assoc(b * y, d * (s * b), d * (q * x)).symm())
+    rw(scale_offset(d, a, x, p), left, scale_offset(d, b, x, q).symm())
+    rw(mul_comm(b, y), scale_offset(d, y, b, s), right.symm(),
+        scale_offset(d, x, b, r).symm(), mul_comm(x, b))
+    rw(add_assoc(b * x, d * (q * x), d * (r * b)),
+        add_assoc(b * x, d * (r * b), d * (q * x)), add_comm(d * (q * x), d * (r * b)))
+}

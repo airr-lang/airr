@@ -52,6 +52,15 @@ impl Attempt<'_> {
                 .leaf(Expr::Const(self.global("Int.ofNat")?, Box::new([])))
                 .map(Some);
         }
+        if let Expr::App(_, int) = self.b.exprs[f.0]
+            && self.b.is_int(int)
+            && self.lookup_application(f, "Neg.neg", &[int])
+            && self.lookup_application(instance, "Int.instNegInt", &[])
+        {
+            return self
+                .leaf(Expr::Const(self.global("Int.neg")?, Box::new([])))
+                .map(Some);
+        }
         let Expr::App(op, arg) = self.b.exprs[instance.0] else {
             return Ok(None);
         };

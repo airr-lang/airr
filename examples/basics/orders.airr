@@ -1,0 +1,30 @@
+#[panic]
+fn main() -> Result<(), SaleError> {
+    qty := vec![3, 1, 2]
+    add_order(mut qty, 3)
+    kept := qty.into_iter().filter(|n| n >= 2).collect()
+    units := kept.iter().fold(0, |sum, n| sum + n)
+    amount := bill(price = 12, qty = units)?
+    println!("{units} units, total {amount}")
+    Ok(())
+}
+
+#[panic]
+fn add_order(mut qty: Vec<i64>, n: i64) {
+    qty.push(n)
+}
+
+pub enum SaleError {
+    Negative(i64),
+    Overflow,
+}
+
+fn bill(qty: i64, price: i64 = 12) raises SaleError -> i64 {
+    if qty < 0 {
+        raise SaleError::Negative(qty)
+    }
+    match qty.checked_mul(price) {
+        Some(amount) => amount,
+        None => raise SaleError::Overflow,
+    }
+}

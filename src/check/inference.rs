@@ -36,7 +36,7 @@ impl Compiler<'_, '_> {
         pos: Position,
     ) -> Result<(Ty, Option<usize>), Diagnostic> {
         use Operator::*;
-        if self.simt.device()
+        if self.on_device()
             && matches!(op, Add | Sub | Mul)
             && let &[a, b] = args
             && self.steps[a].ty == Ty::RustNumber(crate::value::RustNumber::F32)

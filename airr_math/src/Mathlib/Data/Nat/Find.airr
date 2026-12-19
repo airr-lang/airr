@@ -1,0 +1,24 @@
+use crate::Init::Data::Nat::Basic::{le_total, lt_or_eq_of_le}
+
+# Two witnesses satisfying the minimality condition of Nat.find_eq_iff coincide.
+pub proof fn first_match_unique(P: fn(Nat) -> Prop, i: Nat, j: Nat)
+    requires left: P(i)
+    requires right: P(j)
+    requires first: forall |k: Nat| k < i -> !P(k)
+    requires other: forall |k: Nat| k < j -> !P(k)
+    ensures i == j
+by {
+    apply(Or::elim, le_total(i,j))
+    intro(ij)
+    apply(Or::elim, lt_or_eq_of_le(ij))
+    intro(earlier)
+    exact(False::elim(other(i,earlier,left)))
+    intro(same)
+    exact(same)
+    intro(ji)
+    apply(Or::elim, lt_or_eq_of_le(ji))
+    intro(later)
+    exact(False::elim(first(j,later,right)))
+    intro(equal)
+    rw(equal)
+}

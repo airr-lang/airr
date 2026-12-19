@@ -122,15 +122,25 @@ impl<'a> Grammar<'_, 'a> {
             if attrs.tile || attrs.panic.is_some() {
                 return Err(self.error("proof fn cannot have tile or panic attributes"));
             }
-            // Borrowed program parameters use the contract grammar. Keep
-            // ordinary Proof IR declarations (including axioms) separate.
+            // Program contracts borrow parameters or infer a length from
+            // an indexed container such as Slice<T>(n). Proof IR also has
+            // implicit parameters, without a program length index.
+            let mut parameters = self
+                .rest
+                .iter()
+                .skip(4)
+                .take_while(|t| !matches!(t.text, ")" | "{" | "requires" | "ensures" | "by"));
+            let mut implicit = false;
+            let mut index = false;
             if self.current().text == "proof"
-                && self
-                    .rest
-                    .iter()
-                    .skip(4)
-                    .take_while(|t| !matches!(t.text, ")" | "{" | "requires" | "ensures" | "by"))
-                    .any(|t| matches!(t.text, "ref" | "mut" | "implicit"))
+                && parameters.any(|t| {
+                    if matches!(t.text, "ref" | "mut") || (index && t.text == "(") {
+                        return true;
+                    }
+                    implicit |= t.text == "implicit";
+                    index = implicit && t.text == ">";
+                    false
+                })
             {
                 self.advance();
                 self.advance();
@@ -151,7 +161,11 @@ impl<'a> Grammar<'_, 'a> {
                 })?;
             file.proofs.push(super::ProofDecl {
                 positions: match &item.proof {
-                    airr_proof_ir::ProofSource::Local(_) if !cfg!(feature = "query") => Vec::new(),
+                    // A standalone tactic may reopen this proof for refinement.
+                    // Its generated terms all point at the same source location.
+                    airr_proof_ir::ProofSource::Local(_) if !cfg!(feature = "query") => {
+                        vec![self.rest[item.evidence_token].pos]
+                    }
                     _ => self.rest[..item.consumed].iter().map(|t| t.pos).collect(),
                 },
                 proof: item.proof,
@@ -956,7 +970,7 @@ impl<'a> Grammar<'_, 'a> {
         &mut self,
         names: &mut HashSet<&'a str>,
         pos: super::Position,
-        attrs: super::attributes::Attributes<'a>,
+        _attrs: super::attributes::Attributes<'a>,
     ) -> Result<TestCase<'a>, ParseError> {
         self.eat("pub");
         let is_async = self.eat("async");
@@ -984,16 +998,16 @@ impl<'a> Grammar<'_, 'a> {
             returns,
             name: name.text,
             pos,
-            ignored: attrs.ignore,
+            ignored: _attrs.ignore,
             doc: false,
-            expected_error: attrs.expected_error,
+            expected_error: _attrs.expected_error,
             imports: vec![],
             body: Ok(body),
         })
     }
 
     pub(super) fn body(&mut self) -> Result<Vec<Statement<'a>>, ParseError> {
-        stacker::maybe_grow(512 * 1024, 4 * 1024 * 1024, || self.parse_body())
+        crate::with_stack(|| self.parse_body())
     }
 
     fn parse_body(&mut self) -> Result<Vec<Statement<'a>>, ParseError> {

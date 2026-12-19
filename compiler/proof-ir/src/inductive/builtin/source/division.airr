@@ -1,0 +1,194 @@
+# A subtraction in the two recursive workers removes exactly one block.
+proof fn sub_step(n: Nat, k: Nat)
+    ensures Nat::sub(Nat::succ(n), Nat::succ(k)) == Nat::sub(n, k)
+by { specialize(succ_sub_succ_eq_sub, n, k) }
+
+proof fn sub_cancel(n: Nat, k: Nat)
+    ensures Nat::sub(n + k, k) == n
+by {
+    induction(k) {
+        zero => { exact(Eq::refl(n)) },
+        succ(i, ih) => {
+            rw(add_succ(n, i), sub_step(n + i, i))
+            exact(ih)
+        },
+    }
+}
+
+proof fn split_step(x: Nat, y: Nat, q: Nat, r: Nat)
+    requires fits: y <= x
+    requires split: y * q + r == Nat::sub(x, y)
+    ensures y * Nat::succ(q) + r == x
+by {
+    apply(Exists::elim, le_dest(fits))
+    intro(k, same)
+    rw(mul_succ(y, q), add_right_comm(y * q, y, r), split,
+        same.symm(), add_comm(y, k), sub_cancel(k, y))
+}
+
+proof fn division_identity(m: Nat, n: Nat)
+    ensures n * (m / n) + m % n == m
+by {
+    cases(n) {
+        zero => { rw(zero_mul(m / 0), mod_zero(m), zero_add(m)) },
+        succ(y) => {
+            cases(m) {
+                zero => { exact(Eq::refl(0)) },
+                succ(x) => {
+                    rw(mod_succ(x, y))
+                    exact(split_succ(x, y))
+                },
+            }
+        },
+    }
+}
+
+
+# A valid split bounds the quotient between two adjacent multiples.
+proof fn le_div_iff_mul_le(implicit k: Nat, implicit x: Nat, implicit y: Nat)
+    requires k0: 0 < k
+    ensures (x <= y / k) <-> (x * k <= y)
+by {
+    apply(Iff::intro)
+    intro(le)
+    apply(le_trans, mul_le_mul_right(k, le))
+    rw(mul_comm(y / k, k))
+    exact(le_trans(le_add_right(k * (y / k), y % k), le_of_eq(division_identity(y, k))))
+    intro(fits)
+    apply(Or::elim, lt_or_ge(y / k, x))
+    intro(less)
+    apply(False::elim)
+    apply(lt_irrefl, y)
+    upper: y < k * (y / k) + k := lt_of_le_of_lt(le_of_eq(Eq::symm(division_identity(y, k))),
+        add_lt_add_left(mod_lt(y, k0), k * (y / k)))
+    apply(lt_of_lt_of_le, upper)
+    rw(mul_succ(k, y / k).symm(), mul_comm(k, Nat::succ(y / k)))
+    exact(le_trans(mul_le_mul_right(k, succ_le_of_lt(less)), fits))
+    intro(ok)
+    exact(ok)
+}
+
+proof fn div_lt_iff_lt_mul(implicit k: Nat, implicit x: Nat, implicit y: Nat)
+    requires Hk: 0 < k
+    ensures (x / k < y) <-> (x < y * k)
+by {
+    apply(Iff::intro)
+    intro(small)
+    apply(lt_of_not_le)
+    intro(fits)
+    exact(not_lt_of_ge(Iff::mpr(le_div_iff_mul_le(Hk), fits), small))
+    intro(bound)
+    apply(lt_of_not_le)
+    intro(large)
+    exact(not_lt_of_ge(Iff::mp(le_div_iff_mul_le(Hk), large), bound))
+}
+
+proof fn mod_eq_of_lt(implicit a: Nat, implicit b: Nat)
+    requires h: a < b
+    ensures a % b == a
+by {
+    apply(And::right)
+    apply(div_mod_unique, b, a / b, a % b, 0, a,
+        mod_lt(a, lt_of_le_of_lt(zero_le(a), h)), h)
+    rw(division_identity(a, b), mul_zero(b), zero_add(a))
+}
+
+proof fn mul_add_mod(m: Nat, x: Nat, y: Nat)
+    ensures (m * x + y) % m == y % m
+by {
+    rw(add_comm(m * x, y))
+    exact(add_mul_mod_self_left(y, m, x))
+}
+
+# Adding one either stays in the same block or fills it.
+proof fn at_end(a: Nat, b: Nat)
+    requires last: a % (b + 1) == b
+    ensures (a + 1) % (b + 1) == 0
+by {
+    pos: 0 < b + 1 := zero_lt_succ(b)
+    apply(And::right)
+    apply(div_mod_unique, b + 1, (a + 1) / (b + 1), (a + 1) % (b + 1),
+        Nat::succ(a / (b + 1)), 0, mod_lt(a + 1, pos), pos)
+    rw(division_identity(a + 1, b + 1), add_zero((b + 1) * Nat::succ(a / (b + 1))),
+        mul_succ(b + 1, a / (b + 1)), add_assoc((b + 1) * (a / (b + 1)), b, 1).symm())
+    split: (b + 1) * (a / (b + 1)) + a % (b + 1) == a := division_identity(a, b + 1)
+    revert(split)
+    rw(last)
+    intro(same)
+    rw(same)
+}
+
+proof fn inside_block(a: Nat, b: Nat)
+    requires inside: a % (b + 1) < b
+    ensures (a + 1) % (b + 1) == Nat::succ(a % (b + 1))
+by {
+    pos: 0 < b + 1 := zero_lt_succ(b)
+    next: Nat::succ(a % (b + 1)) < b + 1 := succ_lt_succ(inside)
+    apply(And::right)
+    apply(div_mod_unique, b + 1, (a + 1) / (b + 1), (a + 1) % (b + 1),
+        a / (b + 1), Nat::succ(a % (b + 1)), mod_lt(a + 1, pos), next)
+    rw(division_identity(a + 1, b + 1), add_succ((b + 1) * (a / (b + 1)), a % (b + 1)),
+        division_identity(a, b + 1), add_one(a))
+}
+
+proof fn succ_mod_succ_eq_zero_iff(implicit a: Nat, implicit b: Nat)
+    ensures ((a + 1) % (b + 1) == 0) <-> (a % (b + 1) == b)
+by {
+    apply(Iff::intro)
+    intro(empty)
+    pos: 0 < b + 1 := zero_lt_succ(b)
+    fits: a % (b + 1) <= b := le_of_lt_succ(mod_lt(a, pos))
+    apply(Or::elim, lt_or_eq_of_le(fits))
+    intro(inside)
+    apply(False::elim)
+    apply(succ_ne_zero, a % (b + 1))
+    rw(inside_block(a, b, inside).symm(), empty)
+    intro(end)
+    exact(end)
+    intro(last)
+    exact(at_end(a, b, last))
+}
+
+proof fn mod_two_eq_zero_or_one(n: Nat)
+    ensures n % 2 == 0 || n % 2 == 1
+by {
+    pos: 0 < 2 := zero_lt_succ(1)
+    below: n % 2 < Nat::succ(1) := mod_lt(n, pos)
+    limit: n % 2 <= 1 := le_of_lt_succ(below)
+    apply(Or::elim, lt_or_eq_of_le(limit))
+    intro(smaller)
+    apply(Or::inl)
+    apply(eq_zero_of_le_zero)
+    apply(le_of_lt_succ)
+    exact(smaller)
+    intro(one)
+    exact(Or::inr(one))
+}
+
+proof fn mod_two_not_eq_zero(implicit n: Nat)
+    ensures !(n % 2 == 0) <-> (n % 2 == 1)
+by {
+    apply(Iff::intro)
+    intro(nonzero)
+    apply(Or::elim, mod_two_eq_zero_or_one(n))
+    intro(zero)
+    exact(False::elim(nonzero(zero)))
+    intro(odd)
+    exact(odd)
+    intro(one, empty)
+    revert(empty)
+    rw(one)
+    convert(succ_ne_zero(0))
+}
+
+proof fn one_plus_one() ensures 1 + 1 == 2
+by { exact(Eq::refl(2)) }
+
+proof fn next_even(n: Nat) ensures (Nat::succ(n) % 2 == 0) <-> (n % 2 == 1)
+by {
+    parity: ((n + 1) % (1 + 1) == 0) <-> (n % (1 + 1) == 1) := succ_mod_succ_eq_zero_iff
+    revert(parity)
+    rw(add_one(n), one_plus_one)
+    intro(same)
+    exact(same)
+}

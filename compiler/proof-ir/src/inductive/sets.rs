@@ -1,11 +1,11 @@
 //! Expand set relations into quantifiers and Set.Mem. Every synthetic binder
 //! consumes a slot, including the anonymous hypothesis in a subset proof.
 use super::*;
-use crate::frontend::SubtypeSet;
 use indexmap::IndexSet;
 use state::Quantifier;
 use std::rc::Rc;
 mod counting;
+mod fin;
 pub(super) use counting::count_predicate;
 mod functions;
 mod relations;
@@ -41,12 +41,32 @@ enum Base {
     Data(ExprId),
     Generic(usize),
     Subtype(Subset),
+    Fin(Limit),
     Product(usize),
     Function(usize),
     Infer,
 }
 
-type Subset = SubtypeSet<usize>;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Subset {
+    Named(usize),
+    Initial(Limit),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Limit {
+    Local(usize),
+    Bound(u64),
+    Closed(ExprId),
+    App(usize),
+    Lambda(usize),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Atom {
+    Number(Box<str>),
+    Constant(NameId, Box<[LevelId]>),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Ty {
@@ -61,6 +81,22 @@ impl Ty {
             (_, Base::Infer) if other.sets <= self.sets => Some(self),
             _ => (self == other).then_some(self),
         }
+    }
+
+    // Equality checks both operands in the kernel. Leave their original
+    // bounds intact so definitionally equal bounds (n + 1 and succ n)
+    // can match without treating distinct families as interchangeable.
+    fn same_index_family(self, other: Self) -> bool {
+        self.sets == 0
+            && other.sets == 0
+            && matches!(
+                (self.base, other.base),
+                (Base::Fin(_), Base::Fin(_))
+                    | (
+                        Base::Subtype(Subset::Initial(_)),
+                        Base::Subtype(Subset::Initial(_))
+                    )
+            )
     }
 
     fn element(self) -> Result<Self> {
@@ -108,20 +144,30 @@ enum Membership<'a> {
     Property(Rc<Term<'a>>),
 }
 
+fn nat_binary(head: &ProofPath) -> Option<&'static str> {
+    match head.text.as_str() {
+        "+" => Some("Nat.add"),
+        "*" => Some("Nat.mul"),
+        "Nat::skipAt" => Some("Nat.skipAt"),
+        _ => head.nat_binary_operation(),
+    }
+}
+
 #[derive(Clone)]
 enum Value<'a> {
     Local(usize),
     Number(&'a str),
     Successor(Rc<Term<'a>>),
     Initial(Rc<Term<'a>>),
-    NatBinary(&'a str, Rc<Term<'a>>, Rc<Term<'a>>),
+    NatBinary(&'static str, Rc<Term<'a>>, Rc<Term<'a>>),
     Empty,
     Universal,
     Singleton(Rc<Term<'a>>),
     Pair(Rc<Term<'a>>, Rc<Term<'a>>),
     Projection(usize, Rc<Term<'a>>),
-    SubtypeValue(Rc<Term<'a>>),
+    Val(Rc<Term<'a>>),
     SubtypeMk(Rc<Term<'a>>, Membership<'a>),
+    FinMk(Rc<Term<'a>>, Membership<'a>),
     Inverse(Rc<Term<'a>>),
     Side(usize, Rc<Term<'a>>),
     Composition(Rc<Term<'a>>, Rc<Term<'a>>),
@@ -148,21 +194,36 @@ struct Sets<'a> {
     bound: Vec<String>,
     // Intern component types, so nested products only copy a small index.
     types: IndexSet<(Ty, Ty)>,
+    // Equal index bounds can occur at different binder depths and expression IDs.
+    atoms: IndexMap<Atom, ExprId>,
+    pairs: IndexSet<(Limit, Limit)>,
+}
+
+impl<'a> Sets<'a> {
+    fn new(
+        b: &'a mut Builder,
+        nat: ExprId,
+        locals: &'a IndexMap<String, usize>,
+        telescope: &'a [(NameId, ExprId)],
+        scope: &'a [Binding<'a>],
+    ) -> Self {
+        Self {
+            b,
+            nat,
+            locals,
+            telescope,
+            scope,
+            bound: vec![],
+            types: IndexSet::new(),
+            atoms: IndexMap::new(),
+            pairs: IndexSet::new(),
+        }
+    }
 }
 
 impl Sets<'_> {
     fn local(&self, text: &str) -> Option<(usize, ExprId)> {
-        if let Some((i, Some((_, ty)))) = self
-            .scope
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, entry)| entry.is_some_and(|(key, _)| key == text))
-        {
-            return Some((self.locals.len() + i, *ty));
-        }
-        let &i = self.locals.get(text)?;
-        Some((i, self.telescope[i].1))
+        operators::local_type(text, self.locals, self.telescope, self.scope)
     }
 
     fn subtype_element(&mut self, subset: Subset) -> Result<Ty> {
@@ -196,10 +257,10 @@ impl Sets<'_> {
                 let mem = self.b.set_const("Set.Mem")?;
                 Ok([carrier, self.b.apply(mem, &[carrier, set])])
             }
-            Subset::Initial(slot) => {
+            Subset::Initial(limit) => {
                 // Inside the predicate the bound is one binder further out.
                 let i = self.b.node(Expr::BVar(0));
-                let n = self.b.node(Expr::BVar((len - slot) as u64));
+                let n = self.limit(limit, len + 1)?;
                 let lt = self.b.order_relation(self.nat, true)?;
                 let body = self.b.apply(lt, &[i, n]);
                 let pred = self
@@ -218,15 +279,20 @@ impl Sets<'_> {
         let (ty, value) = match (text, head.arity) {
             (".val", 1) => {
                 let x = self.parse(input, depth + 1)?;
-                let Ty {
-                    base: Base::Subtype(slot),
-                    sets: 0,
-                } = x.ty
-                else {
-                    anyhow::bail!("expected a subtype value");
+                let ty = match x.ty {
+                    Ty {
+                        base: Base::Subtype(slot),
+                        sets: 0,
+                    } => self.subtype_element(slot)?,
+                    Ty {
+                        base: Base::Fin(_),
+                        sets: 0,
+                    } => self.natural(),
+                    _ => anyhow::bail!("expected a subtype value or Fin index"),
                 };
-                (self.subtype_element(slot)?, Value::SubtypeValue(Rc::new(x)))
+                (ty, Value::Val(Rc::new(x)))
             }
+            ("Fin::mk", 2) => return self.fin_mk(input, depth),
             ("Subtype::mk", 2) => {
                 let mut x = self.parse(input, depth + 1)?;
                 let (proof, rest) = input.split_first().context("missing membership proof")?;
@@ -257,7 +323,7 @@ impl Sets<'_> {
                     Value::SubtypeMk(Rc::new(x), evidence),
                 )
             }
-            (_, 1 | 2) if let Some((slot, domain)) = self.local(text) => {
+            (_, 1..) if let Some((slot, domain)) = self.local(text) => {
                 let ty = self.data_type(domain, slot, 0)?;
                 let mut value = Term {
                     ty,
@@ -405,15 +471,16 @@ impl Sets<'_> {
                 let n = self.parse(input, depth + 1)?;
                 self.initial(n)?
             }
-            ("Nat::skipAt" | "+" | "*", 2) => {
+            (_, 2) if let Some(op) = nat_binary(head) => {
                 let a = self.parse(input, depth + 1)?;
                 let b = self.parse(input, depth + 1)?;
                 ensure!(
                     a.ty == b.ty && a.ty == self.natural(),
                     "expected Nat arguments to {text}"
                 );
-                (a.ty, Value::NatBinary(text, Rc::new(a), Rc::new(b)))
+                (a.ty, Value::NatBinary(op, Rc::new(a), Rc::new(b)))
             }
+            ("Nat::zero" | "Nat::Zero", 0) => (self.natural(), Value::Number("0")),
             ("Nat::succ" | "Nat::Succ", 1) => {
                 let n = self.parse(input, depth + 1)?;
                 ensure!(
@@ -480,6 +547,12 @@ impl Sets<'_> {
         );
         let mut id = match ty.base {
             Base::Data(id) => id,
+            Base::Fin(bound) => {
+                let n = self.limit(bound, len)?;
+                let fin = self.b.path("Fin")?;
+                let fin = self.b.node(Expr::Const(fin, Box::new([])));
+                self.b.apply(fin, &[n])
+            }
             Base::Subtype(slot) => {
                 let args = self.subtype_parameters(slot, len, depth)?;
                 let subtype = self.b.exists_const("Subtype")?;
@@ -550,6 +623,20 @@ impl Sets<'_> {
         Ok(self.b.pi(name, domain, arrow))
     }
 
+    fn subtype_field(&mut self, field: &str, x: &Term, len: usize) -> Result<ExprId> {
+        let Ty {
+            base: Base::Subtype(subset),
+            sets: 0,
+        } = x.ty
+        else {
+            anyhow::bail!("expected a subtype element");
+        };
+        let [a, pred] = self.subtype_parameters(subset, len, 0)?;
+        let value = self.value(x, len)?;
+        let op = self.b.exists_const(field)?;
+        Ok(self.b.apply(op, &[a, pred, value]))
+    }
+
     fn value(&mut self, x: &Term, len: usize) -> Result<ExprId> {
         Ok(match x.value {
             Value::Local(j) => self.b.node(Expr::BVar((len - 1 - j) as u64)),
@@ -557,11 +644,7 @@ impl Sets<'_> {
             Value::NatBinary(op, ref a, ref b) => {
                 let a = self.value(a, len)?;
                 let b = self.value(b, len)?;
-                let name = self.b.path(match op {
-                    "+" => "Nat.add",
-                    "*" => "Nat.mul",
-                    _ => "Nat.skipAt",
-                })?;
+                let name = self.b.path(op)?;
                 let op = self.b.node(Expr::Const(name, Box::new([])));
                 self.b.apply(op, &[a, b])
             }
@@ -591,6 +674,22 @@ impl Sets<'_> {
                 let pair = self.b.product_const("Prod.mk")?;
                 self.b.apply(pair, &[left, right, a, b])
             }
+            Value::FinMk(ref elem, ref proof) => {
+                let Base::Fin(limit) = x.ty.base else {
+                    unreachable!()
+                };
+                let n = self.limit(limit, len)?;
+                let k = self.value(elem, len)?;
+                let h = match proof {
+                    Membership::Hypothesis(slot) => {
+                        self.b.node(Expr::BVar((len - 1 - slot) as u64))
+                    }
+                    Membership::Property(s) => self.fin_field("Fin.is_lt", s, len)?,
+                };
+                let mk = self.b.path("Fin.mk")?;
+                let mk = self.b.node(Expr::Const(mk, Box::new([])));
+                self.b.apply(mk, &[n, k, h])
+            }
             Value::SubtypeMk(ref elem, ref proof) => {
                 let Base::Subtype(slot) = x.ty.base else {
                     unreachable!()
@@ -601,24 +700,15 @@ impl Sets<'_> {
                     Membership::Hypothesis(slot) => {
                         self.b.node(Expr::BVar((len - 1 - slot) as u64))
                     }
-                    Membership::Property(s) => {
-                        let value = self.value(s, len)?;
-                        let op = self.b.exists_const("Subtype.property")?;
-                        self.b.apply(op, &[a, pred, value])
-                    }
+                    Membership::Property(s) => self.subtype_field("Subtype.property", s, len)?,
                 };
                 let op = self.b.exists_const("Subtype.mk")?;
                 self.b.apply(op, &[a, pred, elem, h])
             }
-            Value::SubtypeValue(ref p) => {
-                let Base::Subtype(slot) = p.ty.base else {
-                    unreachable!()
-                };
-                let [a, pred] = self.subtype_parameters(slot, len, 0)?;
-                let p = self.value(p, len)?;
-                let op = self.b.exists_const("Subtype.val")?;
-                self.b.apply(op, &[a, pred, p])
+            Value::Val(ref p) if matches!(p.ty.base, Base::Fin(_)) => {
+                self.fin_field("Fin.val", p, len)?
             }
+            Value::Val(ref p) => self.subtype_field("Subtype.val", p, len)?,
             Value::Projection(side, ref p) => {
                 let (a, b) = self.components(p.ty)?;
                 let left = self.domain(a, len)?;
@@ -738,7 +828,7 @@ impl Sets<'_> {
             Value::Inverse(_) | Value::Side(..) | Value::Composition(..) | Value::Extension(_) => {
                 self.relation_member(x, set, len)
             }
-            Value::Local(_) | Value::SubtypeValue(_) | Value::Projection(..) | Value::Apply(..) => {
+            Value::Local(_) | Value::Val(_) | Value::Projection(..) | Value::Apply(..) => {
                 let mem = self.b.set_const("Set.Mem")?;
                 let ty = self.domain(x.ty, len)?;
                 let s = self.value(set, len)?;
@@ -747,6 +837,7 @@ impl Sets<'_> {
             }
             Value::Number(_)
             | Value::NatBinary(..)
+            | Value::FinMk(..)
             | Value::SubtypeMk(..)
             | Value::Successor(_)
             | Value::Pair(..)
@@ -766,42 +857,25 @@ pub(super) fn relation(
     nat: ExprId,
     eq: ExprId,
 ) -> Result<Option<ExprId>> {
-    let mut sets = Sets {
-        b,
-        nat,
-        locals,
-        telescope,
-        scope,
-        bound: Vec::new(),
-        types: IndexSet::new(),
-    };
+    let mut sets = Sets::new(b, nat, locals, telescope, scope);
     let len = locals.len() + scope.len();
     let mut args = &tokens[1..];
     let head = &tokens[0];
-    if let Some(domain) = head.subtype_set() {
-        let subset = match domain {
-            SubtypeSet::Initial(n) => {
-                let (slot, ty) = sets
-                    .local(n)
-                    .with_context(|| format!("unknown bound {n}"))?;
-                ensure!(
-                    sets.data_type(ty, slot, 0)? == sets.natural(),
-                    "expected a Nat bound for initial"
-                );
-                Subset::Initial(slot)
-            }
-            SubtypeSet::Named(name) => {
-                let (slot, _) = sets
-                    .local(name)
-                    .with_context(|| format!("unknown set {name}"))?;
-                Subset::Named(slot)
+    if head.is_refined() {
+        let base = if let Some(name) = head.subtype_name() {
+            let (slot, _) = sets
+                .local(name)
+                .with_context(|| format!("unknown set {name}"))?;
+            Base::Subtype(Subset::Named(slot))
+        } else {
+            let limit = sets.bound_expression(args, len)?;
+            if head.text == ProofPath::FIN {
+                Base::Fin(limit)
+            } else {
+                Base::Subtype(Subset::Initial(limit))
             }
         };
-        let ty = Ty {
-            base: Base::Subtype(subset),
-            sets: 0,
-        };
-        return Ok(Some(sets.domain(ty, len)?));
+        return Ok(Some(sets.domain(Ty { base, sets: 0 }, len)?));
     }
     if !head.is_set_relation() {
         // Leave arithmetic and scalar expressions to the ordinary lowering.
@@ -834,19 +908,38 @@ pub(super) fn relation(
             let pred = sets.b.node(Expr::BVar((len - slot - 1) as u64));
             let mut values = Vec::new();
             for _ in 0..head.arity {
-                let arg = sets.parse(&mut args, 0)?;
-                values.push(sets.value(&arg, len)?);
+                // A dependent predicate can take the projected proof itself.
+                if let [field, rest @ ..] = args
+                    && matches!(field.text.as_str(), ".is_lt" | ".property")
+                    && field.arity == 1
+                {
+                    args = rest;
+                    let arg = sets.parse(&mut args, 0)?;
+                    values.push(if field.text == ".is_lt" {
+                        sets.fin_field("Fin.is_lt", &arg, len)?
+                    } else {
+                        sets.subtype_field("Subtype.property", &arg, len)?
+                    });
+                } else if let [arg, rest @ ..] = args
+                    && arg.arity == 0
+                    && let Some((i, _)) = sets.local(&arg.text)
+                {
+                    args = rest;
+                    values.push(sets.b.node(Expr::BVar((len - 1 - i) as u64)));
+                } else {
+                    let arg = sets.parse(&mut args, 0)?;
+                    values.push(sets.value(&arg, len)?);
+                }
             }
+            ensure!(args.is_empty(), "unexpected predicate argument");
             return Ok(Some(sets.b.apply(pred, &values)));
         }
         if args.iter().any(|p| {
             p.arity > 0
                 && !p.is_pair_term()
                 && !p.is_set_operation()
-                && !matches!(
-                    p.text.as_str(),
-                    "Nat::skipAt" | "Nat::succ" | "Nat::Succ" | "+" | "*"
-                )
+                && nat_binary(p).is_none()
+                && !matches!(p.text.as_str(), "Nat::succ" | "Nat::Succ")
                 && sets.local(&p.text).is_none()
         }) {
             return Ok(None);
@@ -870,7 +963,7 @@ pub(super) fn relation(
                 .context("member expects an element and a set of that element type")?;
         a.resolve(ty.element()?)?;
         b.resolve(ty)?;
-    } else {
+    } else if op != "==" || !a.ty.same_index_family(b.ty) {
         let ty =
             a.ty.common(b.ty)
                 .filter(|ty| op == "==" || ty.sets > 0)
@@ -887,6 +980,18 @@ pub(super) fn relation(
     Ok(Some(match op {
         "==" => {
             let ty = sets.domain(a.ty, len)?;
+            let eq = if let Ty {
+                base: Base::Generic(i),
+                sets: 0,
+            } = a.ty
+                && let Expr::Sort(u) = sets.b.exprs[sets.telescope[i].1.0]
+                && !matches!(sets.b.levels[u.0], Level::Succ(LevelId(0)))
+            {
+                let name = sets.b.path("Eq")?;
+                sets.b.node(Expr::Const(name, Box::new([u])))
+            } else {
+                eq
+            };
             let lhs = sets.value(&a, len)?;
             let rhs = sets.value(&b, len)?;
             sets.b.apply(eq, &[ty, lhs, rhs])
@@ -905,15 +1010,7 @@ pub(super) fn data(
     telescope: &[(NameId, ExprId)],
     nat: ExprId,
 ) -> Result<(ExprId, ExprId)> {
-    let mut sets = Sets {
-        b,
-        nat,
-        locals,
-        telescope,
-        scope: &[],
-        bound: Vec::new(),
-        types: IndexSet::new(),
-    };
+    let mut sets = Sets::new(b, nat, locals, telescope, &[]);
     let mut rest = args;
     let x = sets.parse(&mut rest, 0)?;
     ensure!(rest.is_empty(), "unexpected pair or set argument");

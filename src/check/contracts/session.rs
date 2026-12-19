@@ -6,7 +6,9 @@ use crate::{
     modules::Project,
 };
 use airr_proof_ir::vc::prefix as slicing;
-use airr_proof_ir::vc::{Proof, counting, digest, gpu, storage};
+#[cfg(feature = "compiler")]
+use airr_proof_ir::vc::digest;
+use airr_proof_ir::vc::{Proof, counting, gpu, storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::VecDeque;
@@ -14,11 +16,13 @@ mod goals;
 mod profile;
 use profile::elapsed;
 
+#[cfg(feature = "compiler")]
 const VERSION: &str = "airr-vc-1";
+#[cfg(feature = "compiler")]
 const MAX_FILE: usize = 64 << 20;
 
 fn failure_note(cfg: &Cfg, mode: VcMode, law: bool, refuted: bool) -> &'static str {
-    if mode != VcMode::Native {
+    if cfg.single_file || mode != VcMode::Native {
         return "";
     }
     // Archive and protected checks cannot switch to a trusted solver.
@@ -34,7 +38,7 @@ fn failure_note(cfg: &Cfg, mode: VcMode, law: bool, refuted: bool) -> &'static s
     {
         return " [--vc=native]";
     }
-    " [--vc=native]. --vc=auto trusts Z3 for unresolved goals. \
+    " [--vc=native]. --vc=z3_without_native trusts Z3 for unresolved goals. \
      --vc-report counts them as trusted_z3"
 }
 
@@ -77,6 +81,7 @@ struct Reuse {
 }
 
 impl Reuse {
+    #[cfg(feature = "compiler")]
     fn new(units: VecDeque<Unit>, goals: bool) -> Self {
         let mut reuse = Self {
             goals,
@@ -139,8 +144,11 @@ impl Reuse {
 #[derive(Default)]
 pub(crate) struct ContractSession {
     profile: profile::Profile,
+    #[cfg(feature = "compiler")]
     pub(super) protected_task: Option<String>,
+    #[cfg(feature = "compiler")]
     validated_plans: Vec<Json>,
+    #[cfg(feature = "compiler")]
     validation_error: Option<String>,
     pub(super) checking: HashSet<(usize, Position)>,
     pub(super) orders_checked: bool,
@@ -158,16 +166,22 @@ pub(crate) struct ContractSession {
     selected_read: bool,
     read_reports: Vec<String>,
     hinted: usize,
+    lp_branches: usize,
     trusted: usize,
     counting_steps: usize,
     range_sums: usize,
     traces: Vec<trace::Unit>,
+    #[cfg(feature = "compiler")]
     captures: Vec<Json>,
+    #[cfg(feature = "compiler")]
     host: Vec<storage::Target>,
     borrowed_targets: Vec<storage::Target>,
     borrowed_storage: Vec<storage::Certificate>,
+    #[cfg(feature = "compiler")]
     prefixes: Vec<Option<slicing::Certificate>>,
+    #[cfg(feature = "compiler")]
     prefix_targets: Vec<Json>,
+    #[cfg(feature = "compiler")]
     rewrites: HashMap<Position, Rewrite>,
 }
 
@@ -200,6 +214,7 @@ impl ContractSession {
         self.trusted != 0
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn input_guards(&self, owner: usize, pos: Position) -> Vec<[i64; 2]> {
         self.bodies
             .iter()
@@ -212,6 +227,7 @@ impl ContractSession {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn validate_plan(
         &mut self,
         cfg: &Cfg,
@@ -225,6 +241,7 @@ impl ContractSession {
         Ok(())
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn reject_deletion(&mut self, reason: String) {
         self.validation_error.get_or_insert(reason);
     }
@@ -232,6 +249,7 @@ impl ContractSession {
     pub fn new(cfg: &Cfg) -> Result<Self, Diagnostic> {
         let mut state = Self::default();
         state.profile.start = cfg.vc_profile.then(std::time::Instant::now);
+        #[cfg(feature = "compiler")]
         if let Some(path) = &cfg.vc_input {
             let started = state.profile.clock();
             let file = std::fs::File::open(path)?;
@@ -391,6 +409,7 @@ impl ContractSession {
 
     // Both host contracts and device access maps provide compiler-owned
     // targets. Only evidence may come from the input archive.
+    #[cfg(feature = "compiler")]
     pub(in crate::check) fn check_unit(
         &mut self,
         project: &Project<'_>,
@@ -402,6 +421,7 @@ impl ContractSession {
         self.check_device(project, name, position, vc, target, None)
     }
 
+    #[cfg(feature = "compiler")]
     pub(in crate::check) fn check_device(
         &mut self,
         project: &Project<'_>,
@@ -496,6 +516,7 @@ impl ContractSession {
             None
         };
         self.profile.lookup += elapsed(started);
+        #[cfg(feature = "compiler")]
         let mut selected = if let Some(request) = &project.cfg.read_request {
             lean::select(
                 request,
@@ -508,6 +529,8 @@ impl ContractSession {
         } else {
             None
         };
+        #[cfg(not(feature = "compiler"))]
+        let mut selected: Option<(usize, Proof)> = None;
         let mut proofs = vec![];
         let mut pending = vec![];
         let replayed = project.cfg.vc_trace.then(|| {
@@ -565,6 +588,7 @@ impl ContractSession {
                     .map_err(|e| error(pos, format!("{name}: invalid {} proof ({e:#})", g.kind)))
             };
             let application = applications.next_if(|site| site.conclusion == i);
+            #[cfg(feature = "compiler")]
             let hit = candidate.is_some() || partial.get(i).is_some_and(Option::is_some);
             let proof = if let Some(proofs) = &mut candidate {
                 // A supplied certificate is mandatory. Never fall back to
@@ -578,7 +602,7 @@ impl ContractSession {
             } else if let Some((_, proof)) = selected.take_if(|(id, _)| *id == i) {
                 verify(&proof)?;
                 proof
-            } else if mode == VcMode::Z3 {
+            } else if mode == VcMode::Z3Only {
                 pending.push(i);
                 continue;
             } else {
@@ -609,10 +633,21 @@ impl ContractSession {
                     hints.insert(i);
                     proof
                 } else {
+                    let mut lp_branches = 0;
+                    let cases = || {
+                        if mode == VcMode::Native && let Some(mut solve) = project.vc_lp_worker() {
+                            return checked.prove_cases_with_lp(i, |width, rows| {
+                                let weights = solve(width, rows)?;
+                                lp_branches += usize::from(!weights.is_empty());
+                                Ok(weights)
+                            });
+                        }
+                        checked.prove_cases(i)
+                    };
                     let proof =
-                        match core.and_then(|p| p.map_or_else(|| checked.prove_cases(i), Ok)) {
+                        match core.and_then(|p| p.map_or_else(cases, Ok)) {
                             Ok(p) => p,
-                            Err(_) if mode == VcMode::Auto => {
+                            Err(_) if mode == VcMode::Z3WithoutNative => {
                                 pending.push(i);
                                 continue;
                             }
@@ -629,6 +664,7 @@ impl ContractSession {
                             }
                         };
                     verify(&proof)?;
+                    self.lp_branches += lp_branches;
                     proof
                 }
             };
@@ -652,6 +688,9 @@ impl ContractSession {
             match &proof {
                 Proof::Core(_) => self.core += 1,
                 Proof::Cases(_) => self.linear += 1,
+                #[cfg(not(feature = "compiler"))]
+                Proof::ReadBound(_) => return Err(error(pos, "external proof evidence requires the native compiler")),
+                #[cfg(feature = "compiler")]
                 Proof::ReadBound(_) => {
                     let op = lean::read_operation(&target, host, g)
                         .ok_or_else(|| error(pos, "readA evidence requires an executable read"))?;
@@ -666,7 +705,7 @@ impl ContractSession {
             }
         }
         self.profile.search += elapsed(search).saturating_sub(self.profile.verify.get() - before);
-        if law && project.cfg.vc == VcMode::Z3 && candidate.is_none() {
+        if law && project.cfg.vc == VcMode::Z3Only && candidate.is_none() {
             Solver::z3(vc, body, name, &(0..vc.goals.len()).collect::<Vec<_>>())?;
         }
         Solver::z3(vc, body, name, &pending)?;
@@ -724,6 +763,7 @@ impl ContractSession {
     }
     /// Rebuild graph edges from checked SSA on replay. A node certificate
     /// alone does not identify which version a pointer reads, or its stream.
+    #[cfg(feature = "compiler")]
     pub(in crate::check) fn record_capture(
         &mut self,
         site: Position,
@@ -772,9 +812,11 @@ impl ContractSession {
 
     pub fn finish(&self, project: &Project<'_>) -> Result<(), String> {
         self.check_selection(project)?;
+        #[cfg(feature = "compiler")]
         if self.input.is_some() || project.cfg.vc_output.is_some() {
             self.archive(project, None, &[])?;
         }
+        #[cfg(feature = "compiler")]
         if let (Some(path), Some(names)) = (&project.cfg.contract_file, &project.cfg.editable) {
             baseline::emit(project, self, path, names)?;
         }
@@ -782,6 +824,7 @@ impl ContractSession {
         Ok(())
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn record_storage(&mut self, target: storage::Target) {
         self.host.push(target);
     }
@@ -812,6 +855,7 @@ impl ContractSession {
         self.borrowed_storage.push(proof);
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn prepare_prefix(
         &mut self,
         project: &Project<'_>,
@@ -851,8 +895,10 @@ impl ContractSession {
         let steps = proof
             .as_ref()
             .map_or(0, |p| p.caller.len() + p.callee.len());
+        let frame = slicing::frame_digest()
+            .map_err(|e| format!("VerificationError  invalid prefix declarations: {e:#}"))?;
         self.prefix_targets.push(json!({
-            "plan":plan, "target":target, "frame":slicing::frame_digest(),
+            "plan":plan, "target":target, "frame":frame,
             "applied":applied, "steps":steps
         }));
         if applied {
@@ -864,12 +910,14 @@ impl ContractSession {
         Ok(())
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn prefix_plan(&self, pos: Position) -> Option<Rewrite> {
         self.rewrites.get(&pos).cloned()
     }
 
     /// Binding the final source prevents replay against a different
     /// lowering, even if its high-level contract goals are identical.
+    #[cfg(feature = "compiler")]
     pub(crate) fn finish_build(
         &self,
         project: &Project<'_>,
@@ -1014,6 +1062,9 @@ impl ContractSession {
             if project.cfg.vc == VcMode::Smt {
                 eprintln!("VC checked_smt_hints={}", self.hinted);
             }
+            if self.lp_branches != 0 {
+                eprintln!("VC checked_lp_branches={}", self.lp_branches);
+            }
             if self.counting_steps != 0 {
                 eprintln!(
                     "VC counting_steps={} range_sums={}",
@@ -1026,6 +1077,7 @@ impl ContractSession {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn archive(
         &self,
         project: &Project<'_>,

@@ -1,0 +1,93 @@
+use crate::Init::Data::List::Basic::{length_cons, length_nil}
+use crate::Init::Data::List::TakeDrop::{drop_succ_cons, take_succ_cons}
+use crate::Init::Data::Nat::Basic::{sub_zero, zero_sub}
+use crate::Init::Data::Nat::MinMax::{min, min_eq_left, min_eq_right, min_succ_succ}
+use crate::Init::Prelude::zero_le
+
+proof fn take_lengths<A: Type(_)>(xs: List<A>)
+    ensures forall |n: Nat| List::length(List::take(n, xs)) == min(n, List::length(xs))
+by {
+    induction(xs) {
+        nil => {
+            intro(n)
+            rw(length_nil(A = A), min_eq_right(zero_le(n)))
+            exact(Eq::refl(0))
+        },
+        cons(x, l, ih) => {
+            intro(n)
+            rw(length_cons(x, l))
+            cases(n) {
+                zero => { rw(min_eq_left(zero_le(Nat::succ(List::length(l))))) exact(Eq::refl(0)) },
+                succ(k) => {
+                    rw(take_succ_cons(k, x, l), length_cons(x, List::take(k, l)), ih(k),
+                        min_succ_succ(k, List::length(l)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn length_take<A: Type(_)>(n: Nat, xs: List<A>)
+    ensures List::length(List::take(n, xs)) == min(n, List::length(xs))
+by { exact(take_lengths(xs)(n)) }
+
+proof fn drop_lengths<A: Type(_)>(xs: List<A>)
+    ensures forall |n: Nat| List::length(List::drop(n, xs)) == List::length(xs) - n
+by {
+    induction(xs) {
+        nil => {
+            intro(n)
+            rw(length_nil(A = A), zero_sub(n))
+            exact(Eq::refl(0))
+        },
+        cons(x, l, ih) => {
+            intro(n)
+            rw(length_cons(x, l))
+            cases(n) {
+                zero => { rw(sub_zero(Nat::succ(List::length(l)))) exact(Eq::refl(Nat::succ(List::length(l)))) },
+                succ(k) => {
+                    rw(drop_succ_cons(k, x, l), Nat::succ_sub_succ_eq_sub(List::length(l), k))
+                    exact(ih(k))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn length_drop<A: Type(_)>(n: Nat, xs: List<A>)
+    ensures List::length(List::drop(n, xs)) == List::length(xs) - n
+by { exact(drop_lengths(xs)(n)) }
+
+pub proof fn length_zip_cons_cons<A: Type(_), B: Type(_)>(x: A, y: B, xs: List<A>, ys: List<B>)
+    ensures List::length(List::zip(List::cons(x, xs), List::cons(y, ys))) == Nat::succ(List::length(List::zip(xs, ys)))
+by { exact(Eq::refl(Nat::succ(List::length(List::zip(xs, ys))))) }
+
+proof fn zip_lengths<A: Type(_), B: Type(_)>(xs: List<A>)
+    ensures forall |ys: List<B>| List::length(List::zip(xs, ys)) == min(List::length(xs), List::length(ys))
+by {
+    induction(xs) {
+        nil => {
+            intro(ys)
+            rw(length_nil(A = A), min_eq_left(zero_le(List::length(ys))))
+            exact(Eq::refl(0))
+        },
+        cons(x, l, ih) => {
+            intro(ys)
+            rw(length_cons(x, l))
+            cases(ys) {
+                nil => {
+                    rw(length_nil(A = B), min_eq_right(zero_le(Nat::succ(List::length(l)))))
+                    exact(Eq::refl(0))
+                },
+                cons(y, r) => {
+                    rw(length_zip_cons_cons(x, y, l, r), ih(r), length_cons(y, r),
+                        min_succ_succ(List::length(l), List::length(r)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn length_zip<A: Type(_), B: Type(_)>(xs: List<A>, ys: List<B>)
+    ensures List::length(List::zip(xs, ys)) == min(List::length(xs), List::length(ys))
+by { exact(zip_lengths(xs, B = B)(ys)) }

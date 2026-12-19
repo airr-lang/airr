@@ -1,10 +1,15 @@
-//! JSONL is rendered once at the CLI boundary. Only suggest an edit if the
+//! Shared diagnostic records. Only suggest an edit if the
 //! original token in the checked snapshot matches the checker's spelling.
 use crate::{diagnostic::Diagnostic, parser};
 use serde_json::json;
-use std::process::ExitCode;
 
-pub(crate) fn emit(error: &Diagnostic, entry: &str, text: Option<&str>) -> ExitCode {
+#[cfg(feature = "compiler")]
+pub(crate) fn emit(error: &Diagnostic, entry: &str, text: Option<&str>) -> std::process::ExitCode {
+    println!("{}", record(error, entry, text));
+    std::process::ExitCode::FAILURE
+}
+
+pub(crate) fn record(error: &Diagnostic, entry: &str, text: Option<&str>) -> serde_json::Value {
     let details = error.details.as_deref();
     let spelling = details.and_then(|d| d.spelling.as_ref());
     let mismatch = details.and_then(|d| d.mismatch.as_ref());
@@ -29,6 +34,10 @@ pub(crate) fn emit(error: &Diagnostic, entry: &str, text: Option<&str>) -> ExitC
         "suggestions":[],
     });
     let insertion = details.is_some_and(|d| d.insertion);
+    if let Some(hint) = details.and_then(|d| d.proof_worker.as_ref()) {
+        record["proof_worker"] = json!(hint);
+        record["proof_worker"]["option"] = json!(hint.option());
+    }
     if let Some(state) = details.and_then(|d| d.proof_state.as_ref()) {
         record["proof_state"] = json!(state);
         if insertion {
@@ -72,6 +81,5 @@ pub(crate) fn emit(error: &Diagnostic, entry: &str, text: Option<&str>) -> ExitC
         record["expected"] = json!(expected);
         record["actual"] = json!(actual);
     }
-    println!("{record}");
-    ExitCode::FAILURE
+    record
 }

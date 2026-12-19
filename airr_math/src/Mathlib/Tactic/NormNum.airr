@@ -1,0 +1,9 @@
+pub const fn norm_num(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    before := length(ctx.get_goals()?)
+    root := ctx.save_state()?
+    while ctx.simplify()? {
+        if length(ctx.get_goals()?) < before { return Ok(NULL) }
+    }
+    ctx.restore(root)?
+    ctx.fail("the goal does not reduce to a reflexive equality")
+}

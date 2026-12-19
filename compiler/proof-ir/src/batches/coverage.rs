@@ -221,8 +221,6 @@ fn same_limits(recorded: Option<&Value>, expected: LibraryBudget) -> bool {
             })
 }
 
-
-
 /// Retry the whole batch when any result is incomplete, inconsistent or
 /// rejected. This selector never supplies a proof to the checker.
 pub(super) fn pending(out: &Path, batches: &[Batch]) -> Vec<usize> {

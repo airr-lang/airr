@@ -1,0 +1,100 @@
+use super::Basic::{eq_zero_or_pos, mul_add, mul_assoc, mul_one, mul_zero}
+use super::Div::Basic::{div_add_mod, mod_eq_of_lt, mod_self, mod_zero, zero_mod}
+use crate::Init::Prelude::{
+    eq_or_lt_of_le, le_of_lt_succ, lt_of_lt_of_le, lt_or_ge, lt_succ_self, mod_lt, not_lt_zero
+}
+
+pub fn gcd(m: Nat, n: Nat) -> Nat
+    decreases m
+{
+    if m == 0 { n } else { gcd(n % m, m) }
+}
+
+pub proof fn gcd_zero_left(y: Nat)
+    ensures gcd(0, y) == y
+{ Eq::refl(y) }
+
+pub proof fn gcd_zero_right(m: Nat) ensures gcd(m, 0) == m
+by {
+    cases(m) {
+        zero => { exact(gcd_zero_left(0)) },
+        succ(k) => { rw(gcd::eq_succ(k, 0), zero_mod(Nat::succ(k)), gcd_zero_left(Nat::succ(k))) },
+    }
+}
+
+pub proof fn gcd_rec(m: Nat, n: Nat) ensures gcd(m, n) == gcd(n % m, m)
+by {
+    cases(m) {
+        zero => { rw(gcd_zero_left(n), mod_zero(n), gcd_zero_right(n)) },
+        succ(k) => { exact(gcd::eq_succ(k, n)) },
+    }
+}
+
+pub proof fn gcd_self(n: Nat) ensures gcd(n, n) == n
+by { rw(gcd_rec(n, n), mod_self(n), gcd_zero_left(n)) }
+
+pub proof fn gcd_comm(m: Nat, n: Nat) ensures gcd(m, n) == gcd(n, m)
+by {
+    apply(Or::elim, lt_or_ge(m, n))
+    intro(less)
+    rw(gcd_rec(n, m), mod_eq_of_lt(less))
+    intro(ge)
+    apply(Or::elim, eq_or_lt_of_le(ge))
+    intro(same)
+    rw(same)
+    intro(greater)
+    rw(gcd_rec(m, n), mod_eq_of_lt(greater))
+}
+
+# A common divisor of a and b % a also divides b.
+proof fn combine(a: Nat, b: Nat, d: Nat)
+    requires factor: exists |q: Nat| a == d * q
+    requires residue: exists |r: Nat| b % a == d * r
+    ensures exists |s: Nat| b == d * s
+by {
+    apply(Exists::elim, factor)
+    intro(q, first)
+    apply(Exists::elim, residue)
+    intro(r, second)
+    apply(Exists::intro, q * (b / a) + r)
+    rw(mul_add(d, q * (b / a), r), mul_assoc(d, q, b / a).symm(),
+        first.symm(), second.symm(), div_add_mod(b, a))
+}
+
+# The first argument decreases to the remainder at each recursive call.
+proof fn divides_both(bound: Nat)
+    ensures forall |a: Nat, b: Nat| a < bound ->
+        ((exists |q: Nat| a == gcd(a, b) * q) && (exists |r: Nat| b == gcd(a, b) * r))
+by {
+    induction(bound) {
+        zero => {
+            intro(a, b, small)
+            exact(False::elim(not_lt_zero(a, small)))
+        },
+        succ(k, ih) => {
+            intro(a, b, small)
+            apply(Or::elim, eq_zero_or_pos(a))
+            intro(empty)
+            rw(empty, gcd_zero_left(b))
+            apply(And::intro)
+            apply(Exists::intro, 0)
+            rw(mul_zero(b))
+            apply(Exists::intro, 1)
+            rw(mul_one(b))
+            intro(pos)
+            next: b % a < k := lt_of_lt_of_le(mod_lt(b, pos), le_of_lt_succ(small))
+            rw(gcd_rec(a, b))
+            apply(And::intro, And::right(ih(b % a, a, next)))
+            exact(combine(a, b, gcd(b % a, a),
+                And::right(ih(b % a, a, next)), And::left(ih(b % a, a, next))))
+        },
+    }
+}
+
+pub proof fn gcd_dvd_left(a: Nat, b: Nat)
+    ensures exists |k: Nat| a == gcd(a, b) * k
+by { exact(And::left(divides_both(Nat::succ(a), a, b, lt_succ_self(a)))) }
+
+pub proof fn gcd_dvd_right(a: Nat, b: Nat)
+    ensures exists |k: Nat| b == gcd(a, b) * k
+by { exact(And::right(divides_both(Nat::succ(a), a, b, lt_succ_self(a)))) }

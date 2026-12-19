@@ -1,0 +1,51 @@
+pub proof fn forall_lt_iff_fin(implicit n: Nat, implicit p: fn(k: Nat, hk: k < n) -> Prop)
+    ensures (forall |k: Nat, hk: k < n| p(k, hk)) <-> forall |i: Fin(n)| p(i.val, i.is_lt)
+by {
+    apply(Iff::intro)
+    intro(all, i)
+    exact(all(i.val, i.is_lt))
+    intro(every, k, hk)
+    exact(every(Fin::mk(k, hk)))
+}
+
+pub proof fn exists_lt_iff_fin(implicit n: Nat, implicit p: fn(k: Nat, hk: k < n) -> Prop)
+    ensures (exists |k: Nat, hk: k < n| p(k, hk)) <-> exists |i: Fin(n)| p(i.val, i.is_lt)
+by {
+    apply(Iff::intro)
+    intro(hit)
+    apply(Exists::elim, hit)
+    intro(k, found)
+    apply(Exists::elim, found)
+    intro(hk, value)
+    exact(Exists::intro(Fin::mk(k, hk), value))
+    intro(some)
+    apply(Exists::elim, some)
+    intro(i, at_i)
+    exact(Exists::intro(i.val, Exists::intro(i.is_lt, at_i)))
+}
+
+# Value-only predicates over the initial segment retain the Set interface.
+pub proof fn forall_lt_iff_initial(n: Nat, P: fn(Nat) -> Prop)
+    ensures (forall |k: Nat| k < n -> P(k)) <-> forall |i: Subtype<initial(n)>| P(i.val)
+by {
+    apply(Iff::intro)
+    intro(all, index)
+    exact(all(index.val, index.property))
+    intro(every, k, inside)
+    exact(every(Subtype::mk(k, inside)))
+}
+
+pub proof fn exists_lt_iff_initial(n: Nat, P: fn(Nat) -> Prop)
+    ensures (exists |k: Nat| k < n && P(k)) <-> exists |i: Subtype<initial(n)>| P(i.val)
+by {
+    apply(Iff::intro)
+    intro(hit)
+    apply(Exists::elim, hit)
+    intro(k, both)
+    apply(Exists::intro, Subtype::mk(k, And::left(both)))
+    exact(And::right(both))
+    intro(found)
+    apply(Exists::elim, found)
+    intro(index, value)
+    exact(Exists::intro(index.val, And::intro(index.property, value)))
+}

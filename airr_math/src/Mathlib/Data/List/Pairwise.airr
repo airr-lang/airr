@@ -1,0 +1,7 @@
+# The index relation includes equality, so callers may read the same entry twice.
+pub proof fn ordered_at<A: Type>(xs: fn(Nat) -> A, le: fn(A,A) -> Prop, n: Nat, i: Nat, j: Nat)
+    requires ordered: forall |k: Nat, r: Nat| k <= r -> r < n -> le(xs(k),xs(r))
+    requires before: i <= j
+    requires inside: j < n
+    ensures le(xs(i), xs(j))
+by { exact(ordered(i,j,before,inside)) }

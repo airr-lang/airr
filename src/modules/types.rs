@@ -204,9 +204,14 @@ impl<'a> Project<'a> {
                     .map_err(|e| e.in_file(&module.source))?;
             }
             for (index, declaration) in module.file.traits.iter().enumerate() {
-                let scope = self
+                let mut scope = self
                     .symbolic_trait(super::TraitId { owner, index })
                     .map_err(|e| e.in_file(&module.source))?;
+                if super::instances::algebraic(declaration) {
+                    // Int is a proof domain with no runtime layout. Keep it
+                    // distinct from Self until the algebraic signature check.
+                    scope.insert("Int".into(), Ty::Infer(scope.len()));
+                }
                 for method in &declaration.methods {
                     self.validate_signature(owner, &method.function, scope.clone())
                         .map_err(|e| e.in_file(&module.source))?;
@@ -653,6 +658,7 @@ impl<'a> Project<'a> {
             }
         }
         let item = self.resolve_item(owner, name, pos, imports)?.or_else(|| NativeType::named(name).map(Item::Type));
+        #[cfg(feature = "compiler")]
         if let Some(item) = item {
             if let Some((module, name)) = self.rust.nominal(item, |path| match path {
                 "core::option::Option" => Some(("option", "Option")),
@@ -799,6 +805,7 @@ impl<'a> Project<'a> {
             Some(Item::Type(NativeType::Ref)) => 1,
             Some(Item::Type(NativeType::Arena(_))) => 1,
             Some(Item::Type(NativeType::Boxed | NativeType::JoinHandle)) => 1,
+            #[cfg(feature = "compiler")]
             Some(item) if self.rust.generic_type(item).is_some() => 1,
             _ => 0,
         };
@@ -914,6 +921,7 @@ impl<'a> Project<'a> {
                 })?;
                 Ok(Ty::Struct(kind.layout(arguments[0].clone())))
             }
+            #[cfg(feature = "compiler")]
             Some(item) if let Some(kind) = self.rust.generic_type(item) => {
                 let payload = &arguments[0];
                 if kind != crate::value::NativeGeneric::PhantomData
@@ -922,6 +930,7 @@ impl<'a> Project<'a> {
                 }
                 Ok(Ty::Struct(kind.layout(payload.clone())))
             }
+            #[cfg(feature = "compiler")]
             Some(item) if let Some(obj)=self.rust.object_type(item) => Ok(Ty::RustObject(obj)),
             Some(Item::RustFunction(i))
                 if let Some(record) = self.rust.function(i).record_constructor() =>

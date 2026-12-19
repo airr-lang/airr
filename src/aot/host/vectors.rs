@@ -8,12 +8,7 @@ pub(super) fn operation(
     vector: VectorStorage,
 ) -> Option<String> {
     use Operator::*;
-    let error = |kind, msg| {
-        format!(
-            "{:?}",
-            Diagnostic::new(kind, step.pos, msg).at(&step.source)
-        )
-    };
+    let error = |kind, msg| format!("{:?}", step.runtime_error(kind, msg));
     let name = |i| format!("_value{i}");
     let slice = |id: usize| {
         if steps[id].ty == Ty::ByteView {

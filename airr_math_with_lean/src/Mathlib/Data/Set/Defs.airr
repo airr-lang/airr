@@ -1,0 +1,22 @@
+# Equality of the underlying predicates gives equality of the sets by eta.
+const fn predicates(mut meta: ProofMeta, g: MVarId, congr: Expr, pred: Expr, mem: Expr, a: Expr, b: Expr)
+    -> Result<Vec<MVarId>, ProofError> {
+    left := meta.mk_app(mem, a)?
+    right := meta.mk_app(mem, b)?
+    rule := meta.mk_app(meta.mk_app(congr, meta.infer_type(left)?)?, meta.infer_type(a)?)?
+    rule = meta.mk_app(meta.mk_app(meta.mk_app(rule, left)?, right)?, pred)?
+    same := meta.new_goal(meta.forall_domain(meta.infer_type(rule)?)?)?
+    meta.finish(meta.mk_app(rule, meta.mk_mvar(same)?)?)
+}
+
+const fn reduce_sets(mut ctx: ProofContext, carrier: Expr, a: Expr, b: Expr) -> Result<Null, ProofError> {
+    mem := ctx.mk_app(ctx.mk_const("Set::Mem", c(carrier))?, carrier)?
+    ctor := ctx.mk_app(ctx.mk_const("Set::ofPred", c(carrier))?, carrier)?
+    congr := ctx.mk_const("congrArg", c(carrier, carrier))?
+    ctx.lift_meta_tactic(predicates, congr, ctor, mem, a, b)
+}
+
+pub proof fn ext<α: Type(_)>(implicit a: Set<α>, implicit b: Set<α>)
+    requires h: forall |x: α| member(x, a) <-> member(x, b)
+    ensures a == b
+by { reduce_sets(α, a, b) apply(funext) intro(x) exact(propext(h(x))) }

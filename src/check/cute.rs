@@ -162,7 +162,7 @@ impl Compiler<'_, '_> {
         let cfg = &self.project.cfg;
         if cfg.vc_report
             || cfg.vc_trace
-            || cfg.vc != crate::cfg::VcMode::Auto
+            || cfg.vc != crate::cfg::VcMode::Z3WithoutNative
             || cfg.vc_input.is_some()
             || cfg.vc_output.is_some()
         {

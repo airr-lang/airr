@@ -1,0 +1,42 @@
+pub proof fn image_mono<A: Type, B: Type>(f: fn(A) -> B, X: Set<A>, Y: Set<A>)
+    requires xy: subset(X, Y)
+    ensures subset(image(f, X), image(f, Y))
+by {
+    intro(b)
+    intro(hit)
+    apply(Exists::elim, hit)
+    intro(a)
+    intro(pair)
+    apply(Exists::intro, a)
+    exact(And::intro(xy(a, And::left(pair)), And::right(pair)))
+}
+
+pub proof fn preimage_mono<A: Type, B: Type>(f: fn(A) -> B, X: Set<B>, Y: Set<B>)
+    requires xy: subset(X, Y)
+    ensures subset(inverse_image(f, X), inverse_image(f, Y))
+by {
+    intro(a)
+    intro(hit)
+    exact(xy(f(a), hit))
+}
+
+pub proof fn image_subset_iff<A: Type, B: Type>(f: fn(A) -> B, X: Set<A>, Y: Set<B>)
+    ensures subset(image(f, X), Y) <-> subset(X, inverse_image(f, Y))
+by {
+    apply(Iff::intro)
+    intro(forward)
+    intro(x)
+    intro(hx)
+    apply(forward, f(x))
+    apply(Exists::intro, x)
+    exact(And::intro(hx, Eq::refl(f(x))))
+    intro(back)
+    intro(y)
+    intro(hit)
+    apply(Exists::elim, hit)
+    intro(a)
+    intro(pair)
+    same: f(a) == y := And::right(pair)
+    rw(same.symm())
+    exact(back(a, And::left(pair)))
+}

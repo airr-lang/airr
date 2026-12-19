@@ -1,10 +1,14 @@
 //! Emit the new statements only. The prefix is used to reconstruct the
 //! emitter's checked lexical scope, never to reconstruct runtime values.
 use super::*;
+#[cfg(feature = "compiler")]
 use rust_repl::{Declaration, PreparedCell, Session};
+#[cfg(feature = "compiler")]
 use std::collections::BTreeSet;
+#[cfg(feature = "compiler")]
 mod table;
 
+#[cfg(feature = "compiler")]
 pub(crate) enum Preview {
     Debug,
     Vector,
@@ -16,6 +20,7 @@ pub(crate) enum Preview {
     Query,
 }
 
+#[cfg(feature = "compiler")]
 impl Preview {
     fn for_type(project: &Project<'_>, ty: &Ty) -> Self {
         if let Some(preview) = table::preview(project, ty) {
@@ -88,6 +93,7 @@ impl Preview {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn repl_cell(
     project: &Project<'_>,
     program: &Checked,
@@ -253,6 +259,7 @@ pub(crate) fn repl_cell(
 /// Reuse the script backend for package calls without a source-shaped Rust
 /// equivalent. The compiler checks the retained history, but only the new body
 /// is callable. Its arguments and results are owned by the session worker.
+#[cfg(feature = "compiler")]
 pub(crate) fn package_cell(
     project: &Project<'_>,
     prior: usize,
@@ -332,6 +339,7 @@ pub(crate) fn package_cell(
             if &*step.source == "<repl>" {
                 let (source, line) = location(step.pos.line);
                 step.source = source.into();
+                step.artifact_source = step.source.clone();
                 step.pos.line = line;
             }
         }

@@ -1,0 +1,11 @@
+pub proof fn and_assoc(P: Prop, Q: Prop, R: Prop)
+    ensures (P && Q) && R <-> P && (Q && R)
+by {
+    apply(Iff::intro)
+    intro(left)
+    pq: P && Q := And::left(left)
+    exact(And::intro(And::left(pq), And::intro(And::right(pq), And::right(left))))
+    intro(right)
+    qr: Q && R := And::right(right)
+    exact(And::intro(And::intro(And::left(right), And::left(qr)), And::right(qr)))
+}

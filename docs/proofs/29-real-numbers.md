@@ -16,7 +16,7 @@ axioms = "lean-compatible"
 mathlib = { lake = "lean", module = "Mathlib.Basic.Real.Basic" }
 ```
 
-Each example imports `mathlib::Real` in the root file. AirR uses the project's Lean toolchain and the [bindings in airr_math](../../airr_math/AirRReal.lean) to specialize Mathlib operations to real numbers. The proof checker verifies the dependencies of each theorem. You need no separate setup command for real numbers.
+Each example imports `mathlib::Real` in the root file. AirR uses the project's Lean toolchain and the [bindings in airr_math_with_lean](../../airr_math_with_lean/AirRReal.lean) to specialize Mathlib operations to real numbers. The proof checker verifies the dependencies of each theorem. You need no separate setup command for real numbers.
 
 The first check may need network access to fetch Lake dependencies. In that case run it once without `--offline`. For `airr query goal`, use the [offline package](#query-a-real-goal) below. Editor queries cannot run Lake.
 
@@ -90,10 +90,10 @@ mathlib_path=$(cd "$MATHLIB" && lake env printenv LEAN_PATH) &&
   set -e
   mkdir -p work/mathlib
   cd work/mathlib
-  cp ../../airr_math/AirRReal.lean .
+  cp ../../airr_math_with_lean/AirRReal.lean .
   export LEAN_PATH="$PWD:$mathlib_path"
   lean -o AirRReal.olean AirRReal.lean
-  roots=../../airr_math/real_roots.txt
+  roots=../../airr_math_with_lean/real_roots.txt
   leanexport AirRReal -- $(cat "$roots") > library.ndjson
   ../../target/debug/airr-proof-ir --bundle library.airpi --max-bytes 8388608 \
     --module AirRReal library.ndjson $(awk '{print "--export", $1}' "$roots")

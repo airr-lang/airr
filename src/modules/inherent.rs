@@ -167,6 +167,7 @@ impl<'a> Project<'a> {
     }
 
     /// Use the same receiver, generic bounds and visibility checks as a dot call.
+    #[cfg(feature = "compiler")]
     pub(crate) fn visible_inherent_methods<'p>(
         &'p self,
         from: usize,

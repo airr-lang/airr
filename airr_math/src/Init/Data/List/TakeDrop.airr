@@ -1,0 +1,57 @@
+use super::Basic::cons_append
+
+pub proof fn take_nil<A: Type(_)>(n: Nat)
+    ensures List::take(n, List::nil(A)) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+pub proof fn drop_nil<A: Type(_)>(n: Nat)
+    ensures List::drop(n, List::nil(A)) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+pub proof fn take_zero<A: Type(_)>(xs: List<A>)
+    ensures List::take(0, xs) == List::nil(A)
+by {
+    cases(xs) {
+        nil => { exact(Eq::refl(List::nil(A))) },
+        cons(x, l) => { exact(Eq::refl(List::nil(A))) },
+    }
+}
+
+pub proof fn drop_zero<A: Type(_)>(xs: List<A>)
+    ensures List::drop(0, xs) == xs
+by {
+    cases(xs) {
+        nil => { exact(Eq::refl(List::nil(A))) },
+        cons(x, l) => { exact(Eq::refl(List::cons(x, l))) },
+    }
+}
+
+pub proof fn take_succ_cons<A: Type(_)>(n: Nat, x: A, xs: List<A>)
+    ensures List::take(Nat::succ(n), List::cons(x, xs)) == List::cons(x, List::take(n, xs))
+by { exact(Eq::refl(List::cons(x, List::take(n, xs)))) }
+
+pub proof fn drop_succ_cons<A: Type(_)>(n: Nat, x: A, xs: List<A>)
+    ensures List::drop(Nat::succ(n), List::cons(x, xs)) == List::drop(n, xs)
+by { exact(Eq::refl(List::drop(n, xs))) }
+
+proof fn split_all<A: Type(_)>(xs: List<A>)
+    ensures forall |n: Nat| List::append(List::take(n, xs), List::drop(n, xs)) == xs
+by {
+    induction(xs) {
+        nil => { intro(n) exact(Eq::refl(List::nil(A))) },
+        cons(x, l, ih) => {
+            intro(n)
+            cases(n) {
+                zero => { exact(Eq::refl(List::cons(x, l))) },
+                succ(k) => {
+                    rw(take_succ_cons(k, x, l), drop_succ_cons(k, x, l),
+                        cons_append(x, List::take(k, l), List::drop(k, l)), ih(k))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn take_append_drop<A: Type(_)>(n: Nat, xs: List<A>)
+    ensures List::append(List::take(n, xs), List::drop(n, xs)) == xs
+by { exact(split_all(xs)(n)) }

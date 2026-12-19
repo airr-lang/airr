@@ -82,15 +82,7 @@ pub(in crate::inductive) fn count_predicate(
     domain: ExprId,
 ) -> Result<ExprId> {
     let len = locals.len();
-    let mut sets = Sets {
-        b,
-        nat,
-        locals,
-        telescope,
-        scope: &[],
-        bound: Vec::new(),
-        types: IndexSet::new(),
-    };
+    let mut sets = Sets::new(b, nat, locals, telescope, &[]);
     let ty = sets.data_type(domain, len, 0)?;
     let target = Term {
         ty,

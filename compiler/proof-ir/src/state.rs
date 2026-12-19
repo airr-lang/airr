@@ -5,6 +5,38 @@ use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// An optional search binding suggested by a failed strategy. Only the
+/// invoking process can replace the PATH placeholder with an executable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkerHint {
+    pub name: String,
+    pub device: String,
+    pub capability: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<String>,
+}
+
+impl WorkerHint {
+    pub fn option(&self) -> String {
+        format!("--proof-worker {}@{}=PATH", self.name, self.device)
+    }
+}
+
+impl fmt::Display for WorkerHint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(strategy) = &self.strategy {
+            write!(
+                f,
+                "for {}, try {strategy}() with {} (choose a trusted executable)",
+                self.capability,
+                self.option()
+            )
+        } else {
+            write!(f, "choose a trusted executable for {}", self.capability)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProofState {
     pub locals: Vec<LocalBinding>,
@@ -45,7 +77,28 @@ impl fmt::Display for ProofState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Quantifier {
     Forall,
+    StrictForall,
     Exists,
+    ExistsAt(LevelId),
+}
+
+impl Quantifier {
+    pub(crate) fn forall(info: crate::BinderInfo) -> Self {
+        if info == crate::BinderInfo::StrictImplicit {
+            Self::StrictForall
+        } else {
+            Self::Forall
+        }
+    }
+
+    pub(crate) fn is_exists(self) -> bool {
+        matches!(self, Self::Exists | Self::ExistsAt(_))
+    }
+
+    // Implicitness affects application, not the proposition itself.
+    pub(crate) fn same_kind(self, other: Self) -> bool {
+        self.is_exists() == other.is_exists()
+    }
 }
 
 // Recognize the fully applied Exists of a source formula. The kernel
@@ -55,17 +108,20 @@ pub(crate) fn existential<'a>(
     exprs: &'a [Expr],
     f: ExprId,
     x: ExprId,
-) -> Option<&'a Binder> {
+) -> Option<(Quantifier, &'a Binder)> {
     let Expr::Lam(binder) = &exprs[x.0] else {
         return None;
     };
     let Expr::App(op, _) = exprs[f.0] else {
         return None;
     };
-    let Expr::Const(name, _) = exprs[op.0] else {
+    let Expr::Const(name, levels) = &exprs[op.0] else {
         return None;
     };
-    matches!(&names[name.0], Name::Str(NameId(0), s) if s.as_ref() == "Exists").then_some(binder)
+    let [level] = levels.as_ref() else { return None };
+    let kind = Quantifier::ExistsAt(*level);
+    matches!(&names[name.0], Name::Str(NameId(0), s) if s.as_ref() == "Exists")
+        .then_some((kind, binder))
 }
 
 // One renderer for kernel binders and partially instantiated subgoals.
@@ -121,11 +177,14 @@ pub(crate) fn raw(
     match &exprs[id.0] {
         Expr::Lam(b) => View::Lambda(b.domain, b.body),
         Expr::Forall(b) if b.name == NameId(0) => View::Implies(b.domain, b.body),
-        Expr::Forall(b) => {
-            View::Quantified(Quantifier::Forall, label(names, b.name), b.domain, b.body)
-        }
+        Expr::Forall(b) => View::Quantified(
+            Quantifier::forall(b.info),
+            label(names, b.name),
+            b.domain,
+            b.body,
+        ),
         Expr::App(f, x) => match existential(names, exprs, *f, *x) {
-            Some(b) => View::Quantified(Quantifier::Exists, label(names, b.name), b.domain, b.body),
+            Some((kind, b)) => View::Quantified(kind, label(names, b.name), b.domain, b.body),
             None => View::App(*f, *x),
         },
         Expr::Const(name, _) => View::Const(label(names, *name)),
@@ -135,6 +194,10 @@ pub(crate) fn raw(
         Expr::Sort(id) => match levels.get(id.0) {
             Some(Level::Zero) => View::Atom("Prop".into()),
             Some(Level::Succ(LevelId(0))) => View::Atom("Type".into()),
+            Some(Level::Succ(u)) if matches!(levels.get(u.0), Some(Level::Param(_))) => {
+                View::Atom("Type(_)".into())
+            }
+            Some(Level::Param(_)) => View::Atom("Sort(_)".into()),
             _ => View::Unknown,
         },
         _ => View::Unknown,
@@ -206,21 +269,32 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                     break name.clone();
                 }
                 View::Quantified(kind, name, domain, body) => {
-                    let op = if kind == Quantifier::Exists {
-                        "exists"
-                    } else {
-                        "forall"
-                    };
+                    let op = if kind.is_exists() { "exists" } else { "forall" };
                     let ty = render(domain, view, depth + 1, scope, ROOT, fuel);
                     scope.push(name.clone());
                     let body = render(body, view, depth + 1, scope, ROOT, fuel);
                     scope.pop();
+                    if kind == Quantifier::Forall && name != crate::ProofPath::FUNCTION {
+                        if body == "Prop" {
+                            return format!("fn({name}: {ty}) -> Prop");
+                        }
+                        if let Some(tail) = body.strip_prefix("fn(")
+                            && tail.ends_with(") -> Prop")
+                        {
+                            return format!("fn({name}: {ty}, {tail}");
+                        }
+                    }
                     if name == crate::ProofPath::FUNCTION {
                         if let Some(tail) = body.strip_prefix("fn(") {
                             return format!("fn({ty}, {tail}");
                         }
                         return format!("fn({ty}) -> {body}");
                     }
+                    let name = if kind == Quantifier::StrictForall {
+                        format!("implicit {name}")
+                    } else {
+                        name
+                    };
                     let text = match body.strip_prefix(&format!("{op} |")) {
                         Some(tail) => format!("{op} |{name}: {ty}, {tail}"),
                         None => format!("{op} |{name}: {ty}| {body}"),
@@ -265,6 +339,12 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                     head = f;
                 }
                 View::Const(s) => {
+                    if matches!(s.as_str(), "AirR::Int::abs" | "AirR::Int::toNat")
+                        && args.len() == 1
+                    {
+                        let arg = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("{}({arg})", &s["AirR::".len()..]);
+                    }
                     if matches!(
                         s.as_str(),
                         "AirRReal::ofNat" | "Int::ofNat" | "Int::negOfNat" | "Int::negSucc"
@@ -315,6 +395,54 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                         let body = render(body, view, depth + 1, scope, ROOT, fuel);
                         scope.pop();
                         return format!("{{{name}: {ty} | {body}}}");
+                    }
+                    if s == "List" && args.len() == 1 {
+                        let a = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("List<{a}>");
+                    }
+                    if let Some(op) = s.strip_prefix("AirR::List::") {
+                        let arity = match op {
+                            "reverse" | "sum" => 1,
+                            "take" | "drop" | "filter" | "zip" => 2,
+                            "foldl" | "keepIf" => 3,
+                            _ => 0,
+                        };
+                        if arity > 0 && args.len() >= arity {
+                            let shown = args[..arity]
+                                .iter()
+                                .rev()
+                                .map(|&x| render(x, view, depth + 1, scope, ROOT, fuel))
+                                .collect::<Vec<_>>();
+                            return format!("List::{op}({})", shown.join(", "));
+                        }
+                    }
+                    if s == "List::nil" && args.len() == 1 {
+                        return s;
+                    }
+                    if s == "List::length" && args.len() == 2 {
+                        let xs = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("{s}({xs})");
+                    }
+                    if matches!(s.as_str(), "List::Perm" | "List::cons" | "List::append")
+                        && args.len() == 3
+                        || s == "List::map" && args.len() == 4
+                    {
+                        let a = render(args[1], view, depth + 1, scope, ROOT, fuel);
+                        let b = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("{s}({a}, {b})");
+                    }
+                    if s == "Fin" && args.len() == 1 {
+                        let n = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("Fin({n})");
+                    }
+                    if matches!(s.as_str(), "Fin::val" | "Fin::is_lt") && args.len() == 2 {
+                        let x = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("{x}.{}", &s["Fin::".len()..]);
+                    }
+                    if s == "Fin::mk" && args.len() == 3 {
+                        let x = render(args[1], view, depth + 1, scope, ROOT, fuel);
+                        let h = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("Fin::mk({x}, {h})");
                     }
                     if s == "Subtype"
                         && args.len() == 2
@@ -388,8 +516,9 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                         ("Eq", 3) => Some("=="),
                         ("Nat::add" | "Int::add" | "AirRReal::add", 2) => Some("+"),
                         ("Nat::mul" | "Int::mul" | "AirRReal::mul", 2) => Some("*"),
-                        ("AirRReal::sub", 2) => Some("-"),
-                        ("AirRReal::div", 2) => Some("/"),
+                        ("Nat::sub" | "Int::sub" | "AirRReal::sub", 2) => Some("-"),
+                        ("Nat::div" | "AirRReal::div", 2) => Some("/"),
+                        ("Nat::mod", 2) => Some("%"),
                         ("AirRReal::lt", 2) => Some("<"),
                         ("AirRReal::le", 2) => Some("<="),
                         _ => None,

@@ -3,7 +3,7 @@
 //! prevent export. No postcondition, entry snapshot or loop proof is emitted.
 use super::*;
 use crate::parser::{ConstLiteral, TypeName};
-use airr_proof_ir::vc::{Node, V};
+use airr_proof_ir::vc::{Node, Sort, V};
 
 pub(super) fn entry(project: &Project<'_>, owner: usize, f: &Function<'_>) -> Option<String> {
     let c = &f.contract;
@@ -61,7 +61,7 @@ pub(super) fn entry(project: &Project<'_>, owner: usize, f: &Function<'_>) -> Op
             return None;
         }
         for guard in guards {
-            let goal = expression(f, inputs, guard)?;
+            let goal = expression(f, inputs, &[], guard)?;
             writeln!(code, "assert!({goal}, \"ContractError\");").ok()?;
         }
     }
@@ -98,10 +98,45 @@ fn scalar(f: &Function<'_>, name: &str) -> Option<String> {
     }
 }
 
-fn expression(f: &Function<'_>, inputs: &[(V, usize)], x: &V) -> Option<String> {
-    let sub = |v| expression(f, inputs, v);
+fn expression(
+    f: &Function<'_>,
+    inputs: &[(V, usize)],
+    indices: &[(usize, String)],
+    x: &V,
+) -> Option<String> {
+    let sub = |v| expression(f, inputs, indices, v);
     let parameter = |v: &V| f.parameters.get(inputs.iter().find(|(t, _)| t == v)?.1);
     Some(match x.node() {
+        // Verifier::clause encodes a half-open range as a guarded forall.
+        // Admit only this shape. Both comparisons must bind this exact index,
+        // and the bounds are evaluated in the enclosing scope.
+        Node::All(id, formula) => {
+            let Node::Implies(domain, body) = formula.node() else {
+                return None;
+            };
+            let Node::And(lower, upper) = domain.node() else {
+                return None;
+            };
+            let (Node::Le(lo, i), Node::Lt(j, hi)) = (lower.node(), upper.node()) else {
+                return None;
+            };
+            if i != j || !matches!(i.node(), Node::Var(k, Sort::Int) if k == id) {
+                return None;
+            }
+            let mut name = format!("__airr_index_{id}");
+            while f.parameters.iter().any(|p| p.name == name) {
+                name.push('_');
+            }
+            let mut nested = indices.to_vec();
+            nested.push((*id, name.clone()));
+            let test = expression(f, inputs, &nested, body)?;
+            format!("({}..{}).all(|{name}| {test})", sub(lo)?, sub(hi)?)
+        }
+        Node::Var(id, Sort::Int)
+            if let Some((_, name)) = indices.iter().rev().find(|(k, _)| k == id) =>
+        {
+            name.clone()
+        }
         Node::Read(data, index) => {
             let i = match index.node() {
                 Node::Int(n) => format!("{}usize", usize::try_from(*n).ok()?),
@@ -120,7 +155,7 @@ fn expression(f: &Function<'_>, inputs: &[(V, usize)], x: &V) -> Option<String> 
             let name = parameter_name(p.name)?;
             format!("(*{name}.get({i}).expect(\"ContractError\") as i128)")
         }
-        Node::Var(_, airr_proof_ir::vc::Sort::Int | airr_proof_ir::vc::Sort::Bool) => {
+        Node::Var(_, Sort::Int | Sort::Bool) => {
             let p = parameter(x)?;
             if let Some(TypeName::Applied { constructor, .. }) = &p.ty {
                 let name = parameter_name(p.name)?;

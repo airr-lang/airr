@@ -578,12 +578,8 @@ pub(super) fn call(
                 } else {
                     "as_slice"
                 };
-                let error = Diagnostic::new(
-                    "ShapeError",
-                    step.pos,
-                    format!("native array requires {n} elements"),
-                )
-                .at(&step.source);
+                let error =
+                    step.runtime_error("ShapeError", format!("native array requires {n} elements"));
                 let el = rust_api_type(item).expect("checked array element");
                 format!(
                     "<[{el}; {n}]>::try_from(_value{id}.{access}()).map_err(|_|{error:?}.to_owned())?"

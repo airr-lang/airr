@@ -145,6 +145,18 @@ impl Row {
             })
         })
     }
+
+    // Keep an elementwise product as a single arithmetic atom. The two
+    // array snapshots and their common index identify an occurrence.
+    pub fn read_products(&self) -> impl Iterator<Item = (&V, &V, &V)> {
+        self.terms.keys().filter_map(|term| {
+            let Mul(x, y) = term.node() else { return None };
+            let (Read(a, i), Read(b, j)) = (x.node(), y.node()) else {
+                return None;
+            };
+            (i == j).then_some((a, b, i))
+        })
+    }
 }
 
 pub(super) type Combination = Vec<(usize, u64)>;
@@ -451,6 +463,51 @@ pub(super) fn check(rows: &[Row], terms: &Combination) -> bool {
         last = Some(i);
     }
     total.absurd()
+}
+
+// The v1 worker frame has 256 integers, including a tag and row width.
+// Keep every row in replay order and use a single atom order for the branch.
+pub(super) fn lp_hint(
+    rows: &[Row],
+    solve: &mut impl FnMut(usize, &[i64]) -> Result<Vec<i64>>,
+) -> Result<Option<Combination>> {
+    if rows.is_empty() || rows.len() > 254 {
+        return Ok(None);
+    }
+    let mut atoms = BTreeSet::new();
+    for row in rows {
+        atoms.extend(row.terms.keys());
+        if (atoms.len() + 1) * rows.len() > 254 {
+            return Ok(None);
+        }
+    }
+    let width = atoms.len() + 1;
+    let mut data = Vec::with_capacity(width * rows.len());
+    for row in rows {
+        for &v in std::iter::once(&row.constant)
+            .chain(atoms.iter().map(|&x| row.terms.get(x).unwrap_or(&0)))
+        {
+            let Ok(v) = i64::try_from(v) else {
+                return Ok(None);
+            };
+            data.push(v);
+        }
+    }
+    let weights = solve(width, &data)?;
+    if weights.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        weights.len() == rows.len() && weights.iter().all(|&k| (0..=4096).contains(&k)),
+        "invalid LP coefficients"
+    );
+    let terms = weights
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, k)| (k != 0).then_some((i, k as u64)))
+        .collect();
+    ensure!(check(rows, &terms), "invalid LP linear combination");
+    Ok(Some(terms))
 }
 
 #[derive(Clone)]

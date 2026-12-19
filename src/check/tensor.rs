@@ -607,7 +607,7 @@ impl<'a> Compiler<'_, 'a> {
                             .map(|&i| values[i])
                             .collect::<Option<_>>()
                             .ok_or_else(|| error("expected tensor graph inputs"))?,
-                        location: format!("{}:{}:{}", step.source, step.pos.line, step.pos.column),
+                        location: step.artifact_location(),
                     });
                     Some(id)
                 }

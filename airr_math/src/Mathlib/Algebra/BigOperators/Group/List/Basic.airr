@@ -1,0 +1,87 @@
+use crate::Init::Data::List::Basic::{cons_append, map_cons, nil_append}
+use crate::Init::Data::List::Lemmas::reverse_cons
+use crate::Init::Data::List::TakeDrop::take_append_drop
+use crate::Init::Data::Nat::Basic::{add_assoc, add_comm, zero_add}
+use crate::Init::Data::Nat::Lemmas::add_add_add_comm
+use crate::Init::Core::add_zero
+
+pub proof fn sum_nil() ensures List::sum(List::nil(Nat)) == 0
+by { exact(Eq::refl(0)) }
+
+pub proof fn sum_cons(x: Nat, xs: List<Nat>)
+    ensures List::sum(List::cons(x, xs)) == x + List::sum(xs)
+by { exact(Eq::refl(x + List::sum(xs))) }
+
+pub proof fn sum_singleton(x: Nat) ensures List::sum(List::cons(x, List::nil(Nat))) == x
+by { rw(sum_cons(x, List::nil(Nat)), sum_nil(), add_zero(x)) }
+
+pub proof fn sum_append(xs: List<Nat>, ys: List<Nat>)
+    ensures List::sum(List::append(xs, ys)) == List::sum(xs) + List::sum(ys)
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), sum_nil(), zero_add(List::sum(ys))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys), sum_cons(x, List::append(l, ys)), sum_cons(x, l), ih,
+                add_assoc(x, List::sum(l), List::sum(ys)))
+        },
+    }
+}
+
+pub proof fn sum_reverse(xs: List<Nat>)
+    ensures List::sum(List::reverse(xs)) == List::sum(xs)
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(0)) },
+        cons(x, l, ih) => {
+            rw(reverse_cons(x, l), sum_append(List::reverse(l), List::cons(x, List::nil(Nat))),
+                sum_singleton(x), ih, sum_cons(x, l), add_comm(List::sum(l), x))
+        },
+    }
+}
+
+proof fn sum_map_add_cons<A: Type(_)>(f: fn(A) -> Nat, g: fn(A) -> Nat, x: A, l: List<A>)
+    ensures List::sum(List::map(|k| f(k) + g(k), List::cons(x, l))) ==
+        f(x) + g(x) + List::sum(List::map(|k| f(k) + g(k), l))
+by { exact(Eq::refl(f(x) + g(x) + List::sum(List::map(|k| f(k) + g(k), l)))) }
+
+pub proof fn sum_map_add<A: Type(_)>(f: fn(A) -> Nat, g: fn(A) -> Nat, xs: List<A>)
+    ensures List::sum(List::map(|x| f(x) + g(x), xs)) == List::sum(List::map(f, xs)) + List::sum(List::map(g, xs))
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(0)) },
+        cons(x, l, ih) => {
+            rw(sum_map_add_cons(f, g, x, l), map_cons(f, x, l), map_cons(g, x, l),
+                sum_cons(f(x), List::map(f, l)),
+                sum_cons(g(x), List::map(g, l)), ih,
+                add_add_add_comm(f(x), g(x), List::sum(List::map(f, l)), List::sum(List::map(g, l))))
+        },
+    }
+}
+
+pub proof fn sum_take_add_sum_drop(n: Nat, xs: List<Nat>)
+    ensures List::sum(List::take(n, xs)) + List::sum(List::drop(n, xs)) == List::sum(xs)
+by { rw(sum_append(List::take(n, xs), List::drop(n, xs)).symm(), take_append_drop(n, xs)) }
+
+proof fn foldl_add_cons(z: Nat, x: Nat, xs: List<Nat>)
+    ensures List::foldl(|a, b| a + b, z, List::cons(x, xs)) == List::foldl(|a, b| a + b, z + x, xs)
+by { exact(Eq::refl(List::foldl(|a, b| a + b, z + x, xs))) }
+
+proof fn foldl_add_all(xs: List<Nat>)
+    ensures forall |z: Nat| List::foldl(|a, b| a + b, z, xs) == z + List::sum(xs)
+by {
+    induction(xs) {
+        nil => { intro(z) exact(Eq::refl(z)) },
+        cons(x, l, ih) => {
+            intro(z)
+            rw(foldl_add_cons(z, x, l), ih(z + x), sum_cons(x, l), add_assoc(z, x, List::sum(l)))
+        },
+    }
+}
+
+pub proof fn foldl_add(z: Nat, xs: List<Nat>)
+    ensures List::foldl(|a, b| a + b, z, xs) == z + List::sum(xs)
+by { exact(foldl_add_all(xs)(z)) }
+
+pub proof fn sum_eq_foldl(xs: List<Nat>)
+    ensures List::sum(xs) == List::foldl(|a, b| a + b, 0, xs)
+by { rw(foldl_add(0, xs), zero_add(List::sum(xs))) }

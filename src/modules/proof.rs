@@ -2,18 +2,23 @@
 //! A package root, a registered module and a segmented name identify a symbol.
 //! Aliases share the same node. Never search the filesystem for extra exports.
 use super::*;
+#[cfg(feature = "compiler")]
 use airr_proof_ir::{Bundle, Component, Digest, Module as ProofModule, Pending, QualifiedName};
+#[cfg(feature = "compiler")]
 use anyhow::{Context, Result, ensure};
 use std::cell::OnceCell;
 
 #[derive(Default)]
 pub(super) struct Libraries {
+    #[cfg(feature = "compiler")]
     pub(super) assistance: OnceCell<(String, std::sync::Arc<Pending>)>,
     reported_budget: OnceCell<()>,
+    #[cfg(feature = "compiler")]
     reals: OnceCell<Pending>,
     resident_reports: RefCell<Vec<String>>,
     roots: HashMap<(PathBuf, Option<String>), usize>,
     nodes: Vec<Node>,
+    #[cfg(feature = "compiler")]
     files: Vec<Source>,
 }
 
@@ -23,17 +28,20 @@ struct Node {
     symbol: Option<(usize, String)>,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) enum Import<'a> {
     Files(Vec<(String, PathBuf)>),
     Lean(Option<&'a str>),
 }
 
+#[cfg(feature = "compiler")]
 enum Input {
     Module(Digest),
     Index(Digest),
     Lean(crate::lean::Module),
 }
 
+#[cfg(feature = "compiler")]
 struct Source {
     module: String,
     path: PathBuf,
@@ -42,6 +50,7 @@ struct Source {
     by_root: HashMap<String, OnceCell<Box<Pending>>>,
 }
 
+#[cfg(feature = "compiler")]
 impl Source {
     fn label(&self) -> String {
         if self.module.is_empty() {
@@ -92,6 +101,7 @@ impl Source {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Libraries {
     fn node(&mut self, package: usize) -> usize {
         let i = self.nodes.len();
@@ -222,7 +232,9 @@ impl Libraries {
         }
         Ok(())
     }
+}
 
+impl Libraries {
     pub(super) fn namespace(&self, id: usize) -> bool {
         self.nodes[id].symbol.is_none() || !self.nodes[id].children.is_empty()
     }
@@ -276,7 +288,7 @@ impl Project<'_> {
                 }
             }
         }
-        let (manifest, _) =
+        let (manifest, _, _) =
             Manifest::for_source_in(path.parent().unwrap_or(Path::new(".")), self.workspace)
                 .map_err(|e| anyhow::anyhow!("{}", e.message))?;
         if let Some(root) = manifest {
@@ -359,6 +371,7 @@ impl Project<'_> {
         }
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn link_proof_library(
         &mut self,
         id: usize,
@@ -413,7 +426,7 @@ impl Project<'_> {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "compiler", target_os = "linux"))]
     pub(crate) fn take_axiom_reports(&self) -> Vec<String> {
         self.proof_libraries.resident_reports.take()
     }
@@ -425,7 +438,10 @@ impl Project<'_> {
             error,
         ));
     }
+}
 
+#[cfg(feature = "compiler")]
+impl Project<'_> {
     pub(crate) fn proof_symbol(&self, id: usize) -> Result<(usize, usize, &str)> {
         let node = &self.proof_libraries.nodes[id];
         let (file, name) = node
@@ -459,7 +475,7 @@ impl Project<'_> {
         let file = files.next().context("missing Mathlib Real declarations")?;
         ensure!(files.all(|i| i == file), "ambiguous Mathlib Real source");
         let source = &libs.files[file];
-        let roots = include_str!("../../airr_math/real_roots.txt")
+        let roots = include_str!("../../airr_math_with_lean/real_roots.txt")
             .split_whitespace()
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -471,7 +487,7 @@ impl Project<'_> {
                 );
                 module.select_with_source(
                     &roots,
-                    Some(("AirRReal", include_str!("../../airr_math/AirRReal.lean"))),
+                    Some(("AirRReal", include_str!("../../airr_math_with_lean/AirRReal.lean"))),
                 )?
             }
             Input::Index(_) => source.select(&roots)?,

@@ -1,0 +1,496 @@
+use super::Basic::{
+    add_assoc, add_comm, add_left_comm, add_left_cancel, add_le_add, add_le_add_left, add_le_add_right,
+    add_lt_add_left, add_lt_add_right, add_mul, add_right_cancel, add_succ, eq_zero_of_add_eq_zero,
+    le_add_left, le_dest, le_of_add_le_add_right, le_of_eq, le_of_lt, le_of_mul_le_mul_left,
+    le_of_mul_le_mul_right, le_of_not_lt, le_total,
+    lt_add_of_pos_right, lt_add_right, lt_of_succ_le, lt_or_eq_of_le, mul_add, mul_assoc, mul_comm,
+    mul_le_mul, mul_le_mul_left, mul_le_mul_right, mul_lt_mul_of_pos_left, mul_one, mul_succ, mul_two,
+    mul_zero, ne_of_gt, not_lt_of_ge, sub_add_cancel, sub_eq_zero_of_le, zero_mul,
+    pow_one, pow_succ, pow_zero, succ_add, succ_le_of_lt, zero_add
+}
+use crate::Init::Core::add_zero
+use crate::Init::Prelude::{
+    le_antisymm, le_refl, le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_lt_of_le, lt_of_not_le,
+    zero_le, zero_lt_succ
+}
+use super::Basic::eq_zero_or_pos
+use super::Div::Basic::{div_mul_le_self, div_zero, le_div_iff_mul_le}
+use crate::Lean::Meta::Tactic::Assert::have_eq
+
+pub proof fn add_add_add_comm(a: Nat, b: Nat, c: Nat, d: Nat)
+    ensures a + b + (c + d) == a + c + (b + d)
+by {
+    rw(add_assoc(a, b, c + d), add_left_comm(b, c, d), add_assoc(a, c, b + d).symm())
+}
+
+pub proof fn add_eq_zero_iff(implicit n: Nat, implicit m: Nat)
+    ensures n + m == 0 <-> n == 0 && m == 0
+by {
+    apply(Iff::intro)
+    exact(eq_zero_of_add_eq_zero)
+    intro(pair)
+    rw(And::left(pair), And::right(pair), add_zero(0))
+}
+
+pub proof fn add_left_cancel_iff(implicit m: Nat, implicit k: Nat, implicit n: Nat)
+    ensures n + m == n + k <-> m == k
+by {
+    apply(Iff::intro)
+    intro(both)
+    exact(add_left_cancel(both))
+    intro(same)
+    rw(same)
+}
+
+pub proof fn add_right_cancel_iff(implicit m: Nat, implicit k: Nat, implicit n: Nat)
+    ensures m + n == k + n <-> m == k
+by {
+    apply(Iff::intro)
+    intro(both)
+    exact(add_right_cancel(both))
+    intro(same)
+    rw(same)
+}
+
+pub proof fn mul_mul_mul_comm(a: Nat, b: Nat, c: Nat, d: Nat)
+    ensures (a * b) * (c * d) == (a * c) * (b * d)
+by {
+    rw(mul_assoc(a, b, c * d), mul_assoc(b, c, d).symm(), mul_comm(b, c),
+        mul_assoc(c, b, d), mul_assoc(a, c, b * d))
+}
+
+pub proof fn le_mul_self(n: Nat) ensures n <= n * n
+by {
+    cases(n) {
+        zero => {
+            rw(mul_zero(0))
+            exact(le_refl(0))
+        },
+        succ(i) => { exact(le_mul_of_pos_left(Nat::succ(i), zero_lt_succ(i))) },
+    }
+}
+
+pub proof fn mul_self_le_mul_self(m: Nat, n: Nat)
+    requires bound: m <= n
+    ensures m * m <= n * n
+by {
+    exact(mul_le_mul(bound, bound))
+}
+
+pub proof fn le_mul_of_pos_left(implicit n: Nat, m: Nat)
+    requires h: 0 < n
+    ensures m <= n * m
+by {
+    induction(m) {
+        zero => {
+            rw(mul_zero(n))
+            exact(le_refl(0))
+        },
+        succ(i, ih) => {
+            rw(mul_succ(n, i))
+            exact(succ_le_of_lt(lt_of_le_of_lt(ih, lt_add_of_pos_right(h))))
+        },
+    }
+}
+
+pub proof fn pow_add(a: Nat, m: Nat, n: Nat)
+    ensures Nat::pow(a, m + n) == Nat::pow(a, m) * Nat::pow(a, n)
+by {
+    induction(n) {
+        zero => {
+            rw(add_zero(m), pow_zero(a), mul_one(Nat::pow(a, m)))
+        },
+        succ(k, ih) => {
+            rw(add_succ(m, k), pow_succ(a, m + k), ih,
+                pow_succ(a, k), mul_assoc(Nat::pow(a, m), Nat::pow(a, k), a))
+        },
+    }
+}
+
+pub proof fn pow_mul(a: Nat, m: Nat, n: Nat)
+    ensures Nat::pow(a, m * n) == Nat::pow(Nat::pow(a, m), n)
+by {
+    induction(n) {
+        zero => { rw(mul_zero(m), pow_zero(a), pow_zero(Nat::pow(a, m))) },
+        succ(k, ih) => {
+            rw(mul_succ(m, k), pow_add(a, m * k, m), ih, pow_succ(Nat::pow(a, m), k))
+        },
+    }
+}
+
+pub proof fn lt_of_add_lt_add_right(implicit k: Nat, implicit m: Nat, implicit n: Nat)
+    ensures k + n < m + n -> k < m
+by {
+    intro(h)
+    apply(lt_of_succ_le)
+    apply(le_of_add_le_add_right(b = n))
+    rw(succ_add(k, n))
+    exact(succ_le_of_lt(h))
+}
+
+pub proof fn lt_of_add_lt_add_left(implicit k: Nat, implicit m: Nat, implicit n: Nat)
+    ensures n + k < n + m -> k < m
+by {
+    intro(h)
+    apply(lt_of_add_lt_add_right(n = n))
+    rw(add_comm(k, n), add_comm(m, n))
+    exact(h)
+}
+
+pub proof fn add_lt_add_of_lt_of_le(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires hlt: a < b
+    requires hle: c <= d
+    ensures a + c < b + d
+by {
+    exact(lt_of_le_of_lt(add_le_add_left(hle, a), add_lt_add_right(hlt, d)))
+}
+
+pub proof fn add_lt_add_of_le_of_lt(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires hle: a <= b
+    requires hlt: c < d
+    ensures a + c < b + d
+by {
+    exact(lt_of_le_of_lt(add_le_add_right(hle, c), add_lt_add_left(hlt, b)))
+}
+
+pub proof fn weighted_sum_le(a: Nat, b: Nat, c: Nat, d: Nat, m: Nat, n: Nat)
+    requires ab: a <= b
+    requires cd: c <= d
+    ensures m * a + n * c <= m * b + n * d
+by {
+    exact(add_le_add(mul_le_mul_left(m, ab), mul_le_mul_left(n, cd)))
+}
+
+# The strict inequality must have positive weight. The other weight can be zero.
+pub proof fn weighted_sum_lt(a: Nat, b: Nat, c: Nat, d: Nat, m: Nat, n: Nat)
+    requires ab: a < b
+    requires cd: c <= d
+    requires pos: 0 < m
+    ensures m * a + n * c < m * b + n * d
+by {
+    exact(add_lt_add_of_lt_of_le(
+        mul_lt_mul_of_pos_left(ab, pos), mul_le_mul_left(n, cd)))
+}
+
+pub proof fn pow_two(a: Nat) ensures Nat::pow(a, 2) == a * a
+by {
+    rw(pow_succ(a, 1), pow_one(a))
+}
+
+pub proof fn add_sq(x: Nat, y: Nat)
+    ensures Nat::pow(x + y, 2) == Nat::pow(x, 2) + 2 * (x * y) + Nat::pow(y, 2)
+by {
+    rw(pow_two(x + y), pow_two(x), pow_two(y))
+    rw(mul_add(x + y, x, y), add_mul(x, y, x), add_mul(x, y, y),
+        mul_comm(y, x), mul_comm(2, x * y), mul_two(x * y))
+    rw(add_assoc(x * x, x * y, x * y).symm(),
+        add_assoc(x * x + x * y, x * y, y * y))
+}
+
+# Translate an index in a slice to an index in its parent.
+pub proof fn window_index(start: Nat, len: Nat, i: Nat, n: Nat)
+    requires inside: i < len
+    requires fits: start + len <= n
+    ensures start + i < n
+by {
+    exact(lt_of_lt_of_le(add_lt_add_left(inside, start), fits))
+}
+
+# A checked offset leaves a natural length, even at the end.
+pub proof fn exists_eq_add_of_le(implicit m: Nat, implicit n: Nat)
+    requires h: m <= n
+    ensures exists |k: Nat| n == m + k
+by {
+    apply(Exists::elim, le_dest(h))
+    intro(k, same)
+    apply(Exists::intro, k)
+    rw(same)
+}
+
+pub proof fn exists_remaining(start: Nat, n: Nat)
+    requires bound: start <= n
+    ensures exists |rest: Nat| n == start + rest
+by { exact(exists_eq_add_of_le(bound)) }
+
+pub proof fn remaining_lt(start: Nat, rest: Nat, n: Nat)
+    requires split: n == start + rest
+    requires moved: 0 < start
+    ensures rest < n
+by {
+    rw(split, add_comm(start, rest))
+    exact(lt_add_of_pos_right(moved))
+}
+
+pub proof fn lt_remaining_iff(start: Nat, rest: Nat, i: Nat, n: Nat)
+    requires split: n == start + rest
+    ensures i < rest <-> start + i < n
+by {
+    rw(split)
+    apply(Iff::intro)
+    intro(local)
+    exact(add_lt_add_left(local, start))
+    intro(global)
+    exact(lt_of_add_lt_add_left(global))
+}
+
+pub proof fn window_index_of_remaining(start: Nat, rest: Nat, len: Nat, i: Nat, n: Nat)
+    requires split: n == start + rest
+    requires fits: len <= rest
+    requires inside: i < len
+    ensures start + i < n
+by {
+    apply(window_index, start, len, i, n, inside)
+    rw(split)
+    exact(add_le_add_left(fits, start))
+}
+
+pub proof fn block_index(q: Nat, r: Nat, width: Nat, n: Nat)
+    requires lane: r < width
+    requires fits: width * Nat::succ(q) <= n
+    ensures width * q + r < n
+by {
+    apply(window_index, width * q, width, r, n, lane)
+    rw(mul_succ(width, q).symm())
+    exact(fits)
+}
+
+# A position in block q cannot also belong to a later block p.
+proof fn quotient_eq_of_le(d: Nat, q: Nat, r: Nat, p: Nat, s: Nat)
+    requires inside: r < d
+    requires same: d * q + r == d * p + s
+    requires ordered: q <= p
+    ensures q == p
+by {
+    apply(Or::elim, lt_or_eq_of_le(ordered))
+    intro(less)
+    fits: d * Nat::succ(q) <= d * p := mul_le_mul_left(d, succ_le_of_lt(less))
+    before: d * q + r < d * p := block_index(q, r, d, d * p, inside, fits)
+    apart: d * q + r < d * p + s := lt_add_right(s, before)
+    apply(False::elim)
+    apply(lt_irrefl, d * q + r)
+    apply(lt_of_lt_of_le, apart)
+    rw(same)
+    exact(le_refl(d * p + s))
+    intro(equal)
+    exact(equal)
+}
+
+pub proof fn div_mod_unique(d: Nat, q: Nat, r: Nat, p: Nat, s: Nat)
+    requires left: r < d
+    requires right: s < d
+    requires same: d * q + r == d * p + s
+    ensures q == p && r == s
+by {
+    apply(Or::elim, le_total(q, p))
+    intro(forward)
+    eq: q == p := quotient_eq_of_le(d, q, r, p, s, left, same, forward)
+    apply(And::intro, eq)
+    apply(add_left_cancel(n = d * q))
+    rw(same, eq)
+    intro(backward)
+    have_eq(Iff::intro, same, d * q + r)
+    rw(same)
+    intro(flipped)
+    rev: p == q := quotient_eq_of_le(d, p, s, q, r, right, flipped, backward)
+    rw(rev)
+    apply(And::intro, Eq::refl(q))
+    apply(add_left_cancel(n = d * q))
+    rw(same, rev)
+}
+
+# A checked conversion preserves a value exactly below the exclusive limit.
+pub proof fn div_mod_of_lt(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires below: n < d
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures q == 0 && r == n
+by {
+    apply(div_mod_unique, d, q, r, 0, n, inside, below)
+    rw(mul_zero(d), zero_add(n), split)
+}
+
+pub proof fn mod_eq_iff_lt(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures r == n <-> n < d
+by {
+    apply(Iff::intro)
+    intro(same)
+    rw(same.symm())
+    exact(inside)
+    intro(below)
+    exact(And::right(div_mod_of_lt(n, d, q, r, below, inside, split)))
+}
+
+pub proof fn sub_le_iff_le_add(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures (a - b <= c) <-> (a <= c + b)
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(small)
+    rw(sub_eq_zero_of_le(small))
+    apply(Iff::intro)
+    intro(h)
+    exact(le_trans(small, le_add_left(b, c)))
+    intro(h2)
+    exact(zero_le(c))
+    intro(fits)
+    apply(Iff::intro)
+    intro(h3)
+    rw(sub_add_cancel(fits).symm())
+    exact(add_le_add_right(h3, b))
+    intro(h4)
+    apply(le_of_add_le_add_right(b = b))
+    rw(sub_add_cancel(fits))
+    exact(h4)
+}
+
+pub proof fn lt_sub_iff_add_lt(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures (a < b - c) <-> (a + c < b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(lt_of_not_le)
+    intro(le)
+    exact(not_lt_of_ge(Iff::mpr(sub_le_iff_le_add, le), h))
+    intro(sum)
+    bound: c <= b := le_trans(le_add_left(c, a), le_of_lt(sum))
+    apply(lt_of_add_lt_add_right(n = c))
+    rw(sub_add_cancel(bound))
+    exact(sum)
+}
+
+pub proof fn sub_pos_iff(implicit a: Nat, implicit b: Nat)
+    ensures (0 < a - b) <-> (b < a)
+by {
+    apply(Iff::intro)
+    intro(h)
+    sum: 0 + b < a := Iff::mp(lt_sub_iff_add_lt, h)
+    rw(zero_add(b).symm())
+    exact(sum)
+    intro(lt)
+    apply(Iff::mpr(lt_sub_iff_add_lt))
+    rw(zero_add(b))
+    exact(lt)
+}
+
+pub proof fn sub_lt(implicit a: Nat, implicit b: Nat)
+    requires ha: 0 < a
+    requires hb: 0 < b
+    ensures a - b < a
+by {
+    apply(Or::elim, le_total(a, b))
+    intro(h)
+    rw(sub_eq_zero_of_le(h))
+    exact(ha)
+    intro(fits)
+    exact(lt_of_lt_of_le(lt_add_of_pos_right(hb), le_of_eq(sub_add_cancel(fits))))
+}
+
+pub proof fn le_mul_of_pos_right(implicit n: Nat, m: Nat)
+    requires h: 0 < n
+    ensures m <= m * n
+by { rw(mul_comm(m, n)) exact(le_mul_of_pos_left(m, h)) }
+
+pub proof fn mul_pos(implicit a: Nat, implicit b: Nat)
+    requires ha: 0 < a
+    requires hb: 0 < b
+    ensures 0 < a * b
+by { exact(lt_of_lt_of_le(hb, le_mul_of_pos_left(b, ha))) }
+
+pub proof fn mul_eq_zero(implicit a: Nat, implicit b: Nat)
+    ensures (a * b == 0) <-> (a == 0 || b == 0)
+by {
+    apply(Iff::intro)
+    intro(empty)
+    apply(Or::elim, eq_zero_or_pos(a))
+    intro(za)
+    exact(Or::inl(za))
+    intro(ha)
+    apply(Or::elim, eq_zero_or_pos(b))
+    intro(zb)
+    exact(Or::inr(zb))
+    intro(hb)
+    exact(False::elim(ne_of_gt(mul_pos(ha, hb), empty)))
+    intro(either)
+    apply(Or::elim, either)
+    intro(left)
+    rw(left, zero_mul(b))
+    intro(right)
+    rw(right, mul_zero(a))
+}
+
+pub proof fn mul_ne_zero(implicit a: Nat, implicit b: Nat)
+    requires ha: !(a == 0)
+    requires hb: !(b == 0)
+    ensures !(a * b == 0)
+by {
+    intro(z)
+    exact(Or::elim(Iff::mp(mul_eq_zero, z), ha, hb))
+}
+
+pub proof fn mul_left_cancel(implicit c: Nat, implicit a: Nat, implicit b: Nat)
+    requires hc: 0 < c
+    requires h: c * a == c * b
+    ensures a == b
+by {
+    exact(le_antisymm(le_of_mul_le_mul_left(le_of_eq(h), hc),
+        le_of_mul_le_mul_left(le_of_eq(Eq::symm(h)), hc)))
+}
+
+pub proof fn mul_right_cancel(implicit c: Nat, implicit a: Nat, implicit b: Nat)
+    requires hc: 0 < c
+    requires h: a * c == b * c
+    ensures a == b
+by {
+    exact(le_antisymm(le_of_mul_le_mul_right(le_of_eq(h), hc),
+        le_of_mul_le_mul_right(le_of_eq(Eq::symm(h)), hc)))
+}
+
+pub proof fn mul_le_mul_iff_left(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires hc: 0 < c
+    ensures (c * a <= c * b) <-> (a <= b)
+by {
+    apply(Iff::intro)
+    intro(product)
+    exact(le_of_mul_le_mul_left(product, hc))
+    intro(factors)
+    exact(mul_le_mul_left(c, factors))
+}
+
+pub proof fn mul_le_mul_iff_right(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires hc: 0 < c
+    ensures (a * c <= b * c) <-> (a <= b)
+by {
+    apply(Iff::intro)
+    intro(product)
+    exact(le_of_mul_le_mul_right(product, hc))
+    intro(factors)
+    exact(mul_le_mul_right(c, factors))
+}
+
+pub proof fn div_le_div_right(implicit a: Nat, implicit b: Nat)
+    requires h: a <= b
+    ensures forall |d: Nat| a / d <= b / d
+by {
+    intro(d)
+    apply(Or::elim, eq_zero_or_pos(d))
+    intro(z)
+    rw(z, div_zero(a), div_zero(b))
+    exact(le_refl(0))
+    intro(pos)
+    exact(Iff::mpr(le_div_iff_mul_le(pos), le_trans(div_mul_le_self(a, d), h)))
+}
+
+# A range starting at zero is determined by its valid indices.
+pub proof fn eq_of_forall_lt_iff(implicit a: Nat, implicit b: Nat)
+    requires same: forall |i: Nat| i < a <-> i < b
+    ensures a == b
+by {
+    apply(le_antisymm)
+    apply(le_of_not_lt)
+    intro(smaller)
+    exact(lt_irrefl(b, Iff::mp(same(b), smaller)))
+    apply(le_of_not_lt)
+    intro(larger)
+    exact(lt_irrefl(a, Iff::mpr(same(a), larger)))
+}

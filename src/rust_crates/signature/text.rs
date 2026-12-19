@@ -1,6 +1,9 @@
 //! Concrete input types for standard traits that accept text, paths and bytes.
-use super::{Json, RustType};
+#[cfg(feature = "compiler")]
+use super::Json;
+use super::RustType;
 use crate::value::{Element, RustObject, Ty};
+#[cfg(feature = "compiler")]
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
@@ -10,6 +13,7 @@ pub(crate) enum OsView {
 }
 
 impl OsView {
+    #[cfg(feature = "compiler")]
     pub fn from_path(name: &str) -> Option<Self> {
         match name {
             "std::path::Path" => Some(Self::Path),
@@ -33,6 +37,7 @@ impl OsView {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn path(doc: &Json, ty: &Json) -> Vec<String> {
     ty["id"]
         .as_u64()
@@ -54,6 +59,7 @@ pub(crate) enum TextBound {
 }
 
 impl TextBound {
+    #[cfg(feature = "compiler")]
     fn read(doc: &Json, bounds: &[Json]) -> Option<Self> {
         let mut required = bounds.iter().filter(|b| !maybe_unsized(doc, b));
         let b = required.next()?;
@@ -107,6 +113,7 @@ impl TextBound {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn maybe_unsized(doc: &Json, b: &Json) -> bool {
     let b = &b["trait_bound"];
     b["modifier"] == "maybe"
@@ -114,6 +121,7 @@ fn maybe_unsized(doc: &Json, b: &Json) -> bool {
         && path(doc, &b["trait"]).join("::") == "core::marker::Sized"
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn specialize(doc: &Json, function: &Json) -> Option<Json> {
     let generics = &function["generics"];
     let mut available = BTreeMap::new();
@@ -206,6 +214,7 @@ pub(super) fn specialize(doc: &Json, function: &Json) -> Option<Json> {
     Some(result)
 }
 
+#[cfg(feature = "compiler")]
 fn mentions_type(value: &Json, name: &str) -> bool {
     match value {
         Json::Object(fields) => {

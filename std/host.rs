@@ -257,6 +257,26 @@ pub fn read_chunk(reader: &mut dyn io::BufRead, limit: usize) -> io::Result<Vec<
     Ok(chunk)
 }
 
+/// Numeric tags used by std::i64 and std::usize to build ParseIntError.
+pub fn parse_integer_parts<T>(text: &str) -> (T, i64)
+where
+    T: Default + std::str::FromStr<Err = std::num::ParseIntError>,
+{
+    use std::num::IntErrorKind;
+    match text.parse::<T>() {
+        Ok(value) => (value, 0),
+        Err(error) => {
+            let kind = match error.kind() {
+                IntErrorKind::Empty => 1,
+                IntErrorKind::PosOverflow => 3,
+                IntErrorKind::NegOverflow => 4,
+                _ => 2,
+            };
+            (T::default(), kind)
+        }
+    }
+}
+
 #[inline]
 pub fn exact_f64(value: i64) -> Option<f64> {
     let float = value as f64;

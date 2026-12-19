@@ -1,0 +1,41 @@
+use crate::Init::Core::add_zero
+use crate::Init::Data::Nat::Basic::{
+    add_assoc, add_comm, mul_assoc, mul_comm, mul_one, pow_succ, pow_zero, succ_mul, zero_add, zero_mul
+}
+
+# In Nat.instAddCommMonoid, nsmul(n, x) is n * x.
+pub proof fn instAddCommMonoid()
+    ensures ((forall |x: Nat| 0 + x == x)
+        && ((forall |x: Nat| x + 0 == x)
+        && ((forall |x: Nat, y: Nat, z: Nat| x + y + z == x + (y + z))
+        && ((forall |x: Nat| 0 * x == 0)
+        && (forall |n: Nat, x: Nat| Nat::succ(n) * x == n * x + x)))))
+        && (forall |x: Nat, y: Nat| x + y == y + x)
+by {
+    apply(And::intro)
+    apply(And::intro, zero_add)
+    apply(And::intro, add_zero)
+    apply(And::intro, add_assoc)
+    exact(And::intro(zero_mul, succ_mul))
+    exact(add_comm)
+}
+
+# Evidence for one, multiplication and exponent-first natural powers.
+pub proof fn instMonoid()
+    ensures ((forall |x: Nat| 1 * x == x) && (forall |x: Nat| x * 1 == x))
+        && ((forall |x: Nat, y: Nat, z: Nat| x * y * z == x * (y * z))
+        && ((forall |x: Nat| Nat::pow(x, 0) == 1)
+        && (forall |n: Nat, x: Nat| Nat::pow(x, Nat::succ(n)) == Nat::pow(x, n) * x)))
+by {
+    apply(And::intro)
+    apply(And::intro)
+    intro(u)
+    rw(mul_comm(1, u), mul_one(u))
+    exact(mul_one)
+    apply(And::intro)
+    exact(mul_assoc)
+    apply(And::intro)
+    exact(pow_zero)
+    intro(n, x)
+    exact(pow_succ(x, n))
+}

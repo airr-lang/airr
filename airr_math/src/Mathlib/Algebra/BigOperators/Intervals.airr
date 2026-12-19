@@ -1,0 +1,345 @@
+use crate::Init::Core::add_zero
+use crate::Init::Data::Nat::Basic::{
+    add_assoc, add_le_add, add_succ, eq_zero_of_le_zero, le_add_left, le_add_right, le_dest,
+    le_of_eq, mul_add, mul_comm, mul_one, mul_succ, mul_two, mul_zero, succ_mul, zero_add, zero_mul
+}
+use crate::Init::Data::Nat::Lemmas::add_add_add_comm
+use crate::Init::Prelude::{le_antisymm, le_refl, le_succ, le_succ_of_le, le_trans, lt_of_le_of_lt, lt_succ_of_le}
+
+# Nat.sum_from_zero includes its upper endpoint, even for n = 0.
+pub proof fn sum_from_zero_base(f: fn(Nat) -> Nat)
+    ensures Nat::sum_from_zero(f, 0) == f(0)
+by { exact(Eq::refl(f(0))) }
+
+pub proof fn sum_from_zero_step(f: fn(Nat) -> Nat, k: Nat)
+    ensures Nat::sum_from_zero(f, Nat::succ(k)) == Nat::sum_from_zero(f, k) + f(Nat::succ(k))
+by { exact(Eq::refl(Nat::sum_from_zero(f, Nat::succ(k)))) }
+
+# The prefix s(n) covers 0..n. Nat::sum_from_zero(f, n) also includes n.
+pub proof fn sum_range_succ(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    ensures forall |n: Nat| s(Nat::succ(n)) == Nat::sum_from_zero(f, n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(step(0), base, zero_add(f(0)), sum_from_zero_base(f)) },
+        succ(k, ih) => { rw(step(Nat::succ(k)), ih, sum_from_zero_step(f, k)) },
+    }
+}
+
+# A checked loop may stop at len. No recurrence is needed beyond it.
+pub proof fn sum_range_succ_of_lt(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat, len: Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| k < len -> s(Nat::succ(k)) == s(k) + f(k)
+    ensures forall |n: Nat| n < len -> s(Nat::succ(n)) == Nat::sum_from_zero(f, n)
+by {
+    intro(n)
+    induction(n) {
+        zero => {
+            intro(h)
+            rw(step(0, h), base, zero_add(f(0)), sum_from_zero_base(f))
+        },
+        succ(k, ih) => {
+            intro(h)
+            rw(step(Nat::succ(k), h), ih(lt_of_le_of_lt(le_succ(k), h)), sum_from_zero_step(f, k))
+        },
+    }
+}
+
+pub proof fn sum_range_unique(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat, t: fn(Nat) -> Nat)
+    requires s0: s(0) == 0
+    requires t0: t(0) == 0
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == t(k) + f(k)
+    ensures forall |n: Nat| s(n) == t(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(s0, t0) },
+        succ(k, ih) => { rw(step_s(k), step_t(k), ih) },
+    }
+}
+
+pub proof fn sum_range_const(s: fn(Nat) -> Nat, c: Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + c
+    ensures forall |n: Nat| s(n) == c * n
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, mul_zero(c)) },
+        succ(k, ih) => { rw(step(k), ih, mul_succ(c, k)) },
+    }
+}
+
+pub proof fn mul_sum_range(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat, t: fn(Nat) -> Nat, c: Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires scaled_base: t(0) == 0
+    requires scaled_step: forall |k: Nat| t(Nat::succ(k)) == t(k) + c * f(k)
+    ensures forall |n: Nat| t(n) == c * s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(scaled_base, base, mul_zero(c)) },
+        succ(k, ih) => { rw(scaled_step(k), step(k), ih, mul_add(c, s(k), f(k))) },
+    }
+}
+
+# Pointwise assumptions only need to hold through the last included index.
+pub proof fn sum_from_zero_le_sum_from_zero(f: fn(Nat) -> Nat, g: fn(Nat) -> Nat, n: Nat)
+    ensures (forall |i: Nat| i <= n -> f(i) <= g(i)) ->
+        Nat::sum_from_zero(f, n) <= Nat::sum_from_zero(g, n)
+by {
+    induction(n) {
+        zero => {
+            intro(bound)
+            rw(sum_from_zero_base(f), sum_from_zero_base(g))
+            exact(bound(0, le_refl(0)))
+        },
+        succ(k, ih) => {
+            intro(bounds)
+            rw(sum_from_zero_step(f, k), sum_from_zero_step(g, k))
+            apply(add_le_add)
+            apply(ih)
+            intro(i, le)
+            exact(bounds(i, le_succ_of_le(le)))
+            exact(bounds(Nat::succ(k), le_refl(Nat::succ(k))))
+        },
+    }
+}
+
+pub proof fn sum_from_zero_congr(f: fn(Nat) -> Nat, g: fn(Nat) -> Nat, n: Nat)
+    requires same: forall |i: Nat| i <= n -> f(i) == g(i)
+    ensures Nat::sum_from_zero(f, n) == Nat::sum_from_zero(g, n)
+by {
+    apply(le_antisymm)
+    apply(sum_from_zero_le_sum_from_zero, f, g, n)
+    intro(i, le)
+    exact(le_of_eq(same(i, le)))
+    apply(sum_from_zero_le_sum_from_zero, g, f, n)
+    intro(j, fits)
+    exact(le_of_eq(Eq::symm(same(j, fits))))
+}
+
+pub proof fn sum_from_zero_mono(f: fn(Nat) -> Nat, implicit m: Nat, implicit n: Nat)
+    requires le: m <= n
+    ensures Nat::sum_from_zero(f, m) <= Nat::sum_from_zero(f, n)
+by {
+    apply(Exists::elim, le_dest(le))
+    intro(k, split)
+    rw(split.symm())
+    induction(k) {
+        zero => {
+            rw(add_zero(m))
+            exact(le_refl(Nat::sum_from_zero(f, m)))
+        },
+        succ(j, ih) => {
+            rw(add_succ(m, j), sum_from_zero_step(f, m + j))
+            exact(le_trans(ih, le_add_right(Nat::sum_from_zero(f, m + j), f(Nat::succ(m + j)))))
+        },
+    }
+}
+
+pub proof fn le_sum_from_zero(f: fn(Nat) -> Nat, implicit i: Nat, implicit n: Nat)
+    requires inside: i <= n
+    ensures f(i) <= Nat::sum_from_zero(f, n)
+by {
+    apply(le_trans(m = Nat::sum_from_zero(f, i)))
+    cases(i) {
+        zero => {
+            rw(sum_from_zero_base(f))
+            exact(le_refl(f(0)))
+        },
+        succ(k) => {
+            rw(sum_from_zero_step(f, k))
+            exact(le_add_left(f(Nat::succ(k)), Nat::sum_from_zero(f, k)))
+        },
+    }
+    exact(sum_from_zero_mono(f, inside))
+}
+
+pub proof fn sum_from_zero_const(c: Nat, n: Nat)
+    ensures Nat::sum_from_zero(|i| c, n) == c * Nat::succ(n)
+by {
+    induction(n) {
+        zero => { rw(sum_from_zero_base(|i| c), mul_one(c)) },
+        succ(k, ih) => {
+            rw(sum_from_zero_step(|i| c, k), ih, mul_succ(c, Nat::succ(k)))
+        },
+    }
+}
+
+pub proof fn sum_from_zero_add(f: fn(Nat) -> Nat, g: fn(Nat) -> Nat, n: Nat)
+    ensures Nat::sum_from_zero(|i| f(i) + g(i), n) == Nat::sum_from_zero(f, n) + Nat::sum_from_zero(g, n)
+by {
+    induction(n) {
+        zero => {
+            rw(sum_from_zero_base(f), sum_from_zero_base(g))
+            exact(Eq::refl(f(0) + g(0)))
+        },
+        succ(k, ih) => {
+            rw(sum_from_zero_step(|i| f(i) + g(i), k), ih, sum_from_zero_step(f, k), sum_from_zero_step(g, k))
+            exact(add_add_add_comm(Nat::sum_from_zero(f, k), Nat::sum_from_zero(g, k), f(Nat::succ(k)), g(Nat::succ(k))))
+        },
+    }
+}
+
+pub proof fn mul_sum_from_zero(c: Nat, f: fn(Nat) -> Nat, n: Nat)
+    ensures c * Nat::sum_from_zero(f, n) == Nat::sum_from_zero(|i| c * f(i), n)
+by {
+    induction(n) {
+        zero => { exact(Eq::refl(c * f(0))) },
+        succ(k, ih) => {
+            rw(sum_from_zero_step(f, k), mul_add(c, Nat::sum_from_zero(f, k), f(Nat::succ(k))), ih,
+                sum_from_zero_step(|i| c * f(i), k))
+        },
+    }
+}
+
+pub proof fn sum_from_zero_mul(f: fn(Nat) -> Nat, c: Nat, n: Nat)
+    ensures Nat::sum_from_zero(f, n) * c == Nat::sum_from_zero(|i| f(i) * c, n)
+by {
+    rw(mul_comm(Nat::sum_from_zero(f, n), c), mul_sum_from_zero(c, f, n))
+    apply(sum_from_zero_congr, |i| c * f(i), |i| f(i) * c, n)
+    intro(j, bound)
+    exact(mul_comm(c, f(j)))
+}
+
+pub proof fn sum_from_zero_zero(n: Nat)
+    ensures Nat::sum_from_zero(|i| 0, n) == 0
+by { rw(sum_from_zero_const(0, n), zero_mul(Nat::succ(n))) }
+
+pub proof fn sum_from_zero_le(f: fn(Nat) -> Nat, n: Nat, c: Nat)
+    requires bounded: forall |i: Nat| i <= n -> f(i) <= c
+    ensures Nat::sum_from_zero(f, n) <= c * Nat::succ(n)
+by {
+    rw(sum_from_zero_const(c, n).symm())
+    exact(sum_from_zero_le_sum_from_zero(f, |i| c, n, bounded))
+}
+
+pub proof fn sum_from_zero_eq_zero_iff(f: fn(Nat) -> Nat, n: Nat)
+    ensures Nat::sum_from_zero(f, n) == 0 <-> forall |i: Nat| i <= n -> f(i) == 0
+by {
+    apply(Iff::intro)
+    intro(empty, i, inside)
+    apply(eq_zero_of_le_zero)
+    rw(empty.symm())
+    exact(le_sum_from_zero(f, inside))
+    intro(zeros)
+    exact(Eq::trans(sum_from_zero_congr(f, |k| 0, n, zeros), sum_from_zero_zero(n)))
+}
+
+# Half-open prefix sums also have an empty case, s(0).
+pub proof fn sum_range_congr(f: fn(Nat) -> Nat, g: fn(Nat) -> Nat,
+    s: fn(Nat) -> Nat, t: fn(Nat) -> Nat)
+    requires s0: s(0) == 0
+    requires t0: t(0) == 0
+    requires left: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires right: forall |k: Nat| t(Nat::succ(k)) == t(k) + g(k)
+    ensures forall |n: Nat| (forall |i: Nat| i < n -> f(i) == g(i)) -> s(n) == t(n)
+by {
+    intro(n)
+    cases(n) {
+        zero => {
+            intro(empty)
+            rw(s0, t0)
+        },
+        succ(k) => {
+            intro(same)
+            rw(sum_range_succ(f, s, s0, left, k), sum_range_succ(g, t, t0, right, k))
+            apply(sum_from_zero_congr, f, g, k)
+            intro(i, le)
+            exact(same(i, lt_succ_of_le(le)))
+        },
+    }
+}
+
+pub proof fn sum_range_le_sum_range(f: fn(Nat) -> Nat, g: fn(Nat) -> Nat,
+    s: fn(Nat) -> Nat, t: fn(Nat) -> Nat)
+    requires s0: s(0) == 0
+    requires t0: t(0) == 0
+    requires left: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    requires right: forall |k: Nat| t(Nat::succ(k)) == t(k) + g(k)
+    ensures forall |n: Nat| (forall |i: Nat| i < n -> f(i) <= g(i)) -> s(n) <= t(n)
+by {
+    intro(n)
+    cases(n) {
+        zero => {
+            intro(empty)
+            rw(s0, t0)
+            exact(le_refl(0))
+        },
+        succ(k) => {
+            intro(bounds)
+            rw(sum_range_succ(f, s, s0, left, k), sum_range_succ(g, t, t0, right, k))
+            apply(sum_from_zero_le_sum_from_zero, f, g, k)
+            intro(i, le)
+            exact(bounds(i, lt_succ_of_le(le)))
+        },
+    }
+}
+
+pub proof fn sum_range_mono(f: fn(Nat) -> Nat, s: fn(Nat) -> Nat)
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + f(k)
+    ensures forall |m: Nat, n: Nat| m <= n -> s(m) <= s(n)
+by {
+    intro(m, n, le)
+    apply(Exists::elim, le_dest(le))
+    intro(k, split)
+    rw(split.symm())
+    induction(k) {
+        zero => {
+            rw(add_zero(m))
+            exact(le_refl(s(m)))
+        },
+        succ(j, ih) => {
+            rw(add_succ(m, j), step(m + j))
+            exact(le_trans(ih, le_add_right(s(m + j), f(m + j))))
+        },
+    }
+}
+
+# Clear the factor of two and move n to the left to avoid truncated subtraction.
+pub proof fn twice_sum_range_id(s: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + k
+    ensures forall |n: Nat| (s(n) + s(n)) + n == n * n
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base, mul_zero(0), add_zero(0), add_zero(0)) },
+        succ(k, ih) => {
+            rw(step(k), add_add_add_comm(s(k), k, s(k), k),
+                add_assoc(s(k) + s(k), k, k).symm(), ih,
+                succ_mul(k, Nat::succ(k)), mul_succ(k, k))
+        },
+    }
+}
+
+# Number of adjacent comparisons in a full bubble sort with no early exit.
+pub fn comparisons(n: Nat) -> Nat {
+    match n {
+        Nat::zero => 0,
+        Nat::succ(k) => comparisons(k) + k,
+    }
+}
+
+pub proof fn comparisons_zero()
+    ensures comparisons(0) == 0
+{ Eq::refl(0) }
+
+pub proof fn comparisons_succ(n: Nat)
+    ensures comparisons(Nat::succ(n)) == comparisons(n) + n
+{ Eq::refl(comparisons(n) + n) }
+
+pub proof fn twice_comparisons(n: Nat)
+    ensures 2 * comparisons(n) + n == n * n
+by {
+    rw(mul_comm(2, comparisons(n)), mul_two(comparisons(n)))
+    apply(twice_sum_range_id, |i| comparisons(i), comparisons_zero)
+    intro(k)
+    exact(comparisons_succ(k))
+    exact(n)
+}

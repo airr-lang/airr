@@ -7,8 +7,8 @@ pub(crate) mod live;
 use crate::{
     check::{Checked, Instruction, Terminator, graph},
     diagnostic::Diagnostic,
-    dialect::Rewrites,
     modules::Project,
+    rewrites::Rewrites,
     value::{Element, Operator, Ty},
 };
 use airr_proof_ir::vc::storage::{Effect, Origin, Region, Target};
@@ -46,6 +46,7 @@ pub(crate) fn borrowable_element(ty: &Ty) -> bool {
 }
 
 enum Scope {
+    #[cfg(feature = "compiler")]
     Loops,
     Declaration,
     Calls,
@@ -102,6 +103,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn loops(&self, name: &str) -> Target {
         target(name, self, Scope::Loops)
     }
@@ -176,7 +178,11 @@ fn target(name: &str, lowering: &Lowering<'_>, scope: Scope) -> Target {
     let mut shared = BTreeSet::new();
     let mut member = vec![None; program.blocks.len()];
     let mut regions = vec![];
-    let loops = matches!(scope, Scope::Loops);
+    let loops = match scope {
+        #[cfg(feature = "compiler")]
+        Scope::Loops => true,
+        Scope::Declaration | Scope::Calls => false,
+    };
     let regions_to_check = if loops {
         graph::cycles(&program.blocks)
     } else {

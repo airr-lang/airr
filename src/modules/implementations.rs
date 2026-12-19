@@ -50,8 +50,6 @@ impl TraitIndex<Rc<Implementation>> {
     }
 }
 
-
-
 /// Variables in an impl head are scoped to that declaration. Compare heads
 /// with disjoint variable numbers when checking for overlap.
 #[derive(Clone, PartialEq, Eq)]

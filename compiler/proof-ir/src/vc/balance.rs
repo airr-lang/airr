@@ -128,8 +128,18 @@ impl Terms {
         })
     }
 
-    fn close(mut self, [a, b, c, d]: [Point; 4]) -> Option<Pending> {
-        let w = self.node(Expr::BVar(0));
+    fn close(mut self, [a, b, c, d]: [Point; 4], source: [u8; 32]) -> Option<Pending> {
+        // Abstracting the atoms alone would make swaps on different arrays
+        // alpha-equivalent. Index the arbitrary weight by the concrete VC.
+        // Every weight is still possible (take a constant family).
+        let mut w = self.node(Expr::BVar(0));
+        let mut weight = self.bind(self.nat, self.nat, false);
+        for part in source.chunks_exact(16) {
+            let n = u128::from_be_bytes(part.try_into().ok()?);
+            let tag = self.node(Expr::Nat(n.to_string().into()));
+            w = self.node(Expr::App(w, tag));
+            weight = self.bind(self.nat, weight, false);
+        }
         let args = [w, a.term, b.term, c.term, d.term];
         let mut ty = self.apply("Sequence.balanced", &args);
         let mut proof = if self.generate {
@@ -144,7 +154,6 @@ impl Terms {
         } else {
             None
         };
-        let weight = self.bind(self.nat, self.nat, false);
         for domain in std::iter::once(weight).chain(std::iter::repeat_n(self.nat, self.atoms.len()))
         {
             ty = self.bind(domain, ty, false);
@@ -175,16 +184,20 @@ impl Terms {
     }
 }
 
-pub(super) fn target(vc: &Conditions, lhs: &V, rhs: &V, generate: bool) -> Option<Pending> {
+pub(super) fn target(
+    vc: &Conditions,
+    scope: usize,
+    lhs: &V,
+    rhs: &V,
+    generate: bool,
+) -> Option<Pending> {
     let (mut left, mut right) = (vec![], vec![]);
     let a = changes(vc, lhs, &mut left, &mut right)?;
     let b = changes(vc, rhs, &mut right, &mut left)?;
     if a != b || left.len() != 2 {
         return None;
     }
-    // This export supplies declarations only. Both the candidate and the
-    // instantiated target go through strict kernel checking on every replay.
-    let mut env = Pending::read(include_bytes!("count.ndjson").as_slice()).ok()?;
+    let mut env = contracts::fresh(contracts::counts().ok()?);
     let nat = ExprId(env.exprs.len());
     env.exprs
         .push(Expr::Const(env.find("Nat")?.name, Box::new([])));
@@ -195,5 +208,10 @@ pub(super) fn target(vc: &Conditions, lhs: &V, rhs: &V, generate: bool) -> Optio
         generate,
     };
     let points = [&left[0], &left[1], &right[0], &right[1]].map(|x| terms.point(x));
-    terms.close(points)
+    use sha2::{Digest, Sha256};
+    // Include SSA definitions in scope, since the same variable number can
+    // denote another array or index on replay. Never expand shared aliases.
+    let mut source = Sha256::new();
+    serde_json::to_writer(&mut source, &(&vc.bindings[..scope], lhs, rhs)).ok()?;
+    terms.close(points, source.finalize().into())
 }

@@ -1,0 +1,35 @@
+use crate::Init::Data::Int::Lemmas::{add_mul, add_zero, mul_one}
+use crate::Init::Data::Int::Order::{le_add_of_nonneg_right, le_refl, sq_nonneg}
+use airr_math::Int::natCast_succ
+use airr_math::{pow_two, one_add_mul_le_pow_of_sq_nonneg}
+
+proof fn mul_self_nonneg(x: Int)
+    ensures 0 <= x * x
+by {
+    rw(pow_two(Int, 1, |a| |b| a * b, |a| |k| Int::pow(a, k), x,
+        Int::one_mul, Int::pow_zero, Int::pow_succ).symm())
+    exact(sq_nonneg(x))
+}
+
+proof fn two_cancel() ensures (1 + 1) + (-2) == 0 by { simp_only() }
+
+pub proof fn one_add_mul_le_pow(x: Int)
+    requires above: -2 <= x
+    ensures forall |n: Nat| 1 + Int::ofNat(n) * x <= Int::pow(1 + x, n)
+by {
+    apply(one_add_mul_le_pow_of_sq_nonneg, Int, 0, 1, |a| |b| a + b, |a| |b| a * b, |a| |b| a <= b,
+        |i| Int::ofNat(i), |a| |k| Int::pow(a, k), x, add_zero, Int::add_comm,
+        Int::add_assoc, Int::mul_assoc, Int::zero_mul, Int::one_mul, mul_one,
+        add_mul, Int::mul_add, Int::le_trans, le_refl)
+    intro(u, v, pos)
+    exact(le_add_of_nonneg_right(pos))
+    exact(Int::mul_le_mul_of_nonneg_right)
+    exact(Eq::refl(Int::ofNat(0)))
+    exact(natCast_succ)
+    exact(Int::pow_zero)
+    exact(Int::pow_succ)
+    exact(mul_self_nonneg(x))
+    exact(mul_self_nonneg(1 + x))
+    rw(Int::add_assoc(1, 1, x).symm(), two_cancel().symm())
+    exact(Int::add_le_add_left(above, 1 + 1))
+}

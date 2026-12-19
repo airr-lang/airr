@@ -1,0 +1,15 @@
+use crate::Init::Data::Nat::Basic::{mul_succ, mul_zero}
+use crate::Mathlib::Algebra::Ring::Defs::NonAssocSemiring
+use super::Defs::{cast_zero, cast_succ, cast_add}
+
+pub proof fn cast_mul<R: NonAssocSemiring>(m: Nat, n: Nat)
+    ensures R::natCast(m * n) == R::natCast(m) * R::natCast(n)
+by {
+    induction(n) {
+        zero => { rw(mul_zero(m), cast_zero(), R::mul_zero(R::natCast(m))) },
+        succ(k, ih) => {
+            rw(mul_succ(m, k), cast_add(m * k, m), ih, cast_succ(k),
+                R::left_distrib(R::natCast(m), R::natCast(k), 1), R::mul_one(R::natCast(m)))
+        },
+    }
+}

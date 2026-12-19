@@ -5,14 +5,14 @@ use crate::modules::Item;
 use crate::parser::{Access, BindingKind, Expr, Statement, TypeName};
 use airr_proof_ir::{NatFold, NatStep};
 
-fn plain(statement: &Statement<'_>) -> bool {
+pub(super) fn plain(statement: &Statement<'_>) -> bool {
     statement.binding.is_none()
         && statement.pattern.is_none()
         && statement.destination.is_empty()
         && statement.annotation.is_none()
 }
 
-fn digits(s: &str) -> Option<String> {
+pub(super) fn digits(s: &str) -> Option<String> {
     if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }

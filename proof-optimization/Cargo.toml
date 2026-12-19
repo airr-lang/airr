@@ -1,0 +1,30 @@
+[package]
+name = "proof-optimization"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0 WITH LLVM-exception"
+
+# Solvers and their build scripts must stay out of the compiler lockfile.
+[workspace]
+
+[features]
+default = ["clarabel"]
+clarabel = ["dep:clarabel"]
+# Use the locally installed OpenBLAS. Clarabel's sdp-openblas requests a
+# static source build on Linux, even when the shared library is available.
+clarabel-sdp = ["clarabel", "clarabel/sdp", "clarabel/blas-src", "clarabel/lapack-src"]
+mosek = ["dep:mosek"]
+feasible = ["dep:feasible"]
+symplex = ["dep:symplex"]
+
+[dependencies]
+airr-host-std = { path = "../std", features = ["proof-search"] }
+clarabel = { version = "0.11.1", optional = true }
+feasible = { version = "0.5.4", default-features = false, optional = true }
+mosek = { version = "~11.2", optional = true }
+symplex = { version = "=0.60.1", optional = true }
+
+[[bin]]
+name = "proof-optimization"
+path = "src/main.rs"

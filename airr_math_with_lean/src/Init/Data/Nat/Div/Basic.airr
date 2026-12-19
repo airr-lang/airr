@@ -1,0 +1,65 @@
+use airr_math::Nat::{
+    add_comm, add_le_add_left, add_right_comm, add_zero,
+    div_lt_self as div_lt_self_of_split, div_mod_unique as div_mod_unique_of_split,
+    le_of_eq, le_refl, le_trans, lt_irrefl, lt_of_lt_of_le, lt_of_not_le, lt_of_succ_le,
+    lt_or_eq_of_le, mod_zero, mul_add, mul_comm, succ_mul, zero_add, zero_le, zero_mul
+}
+use airr_math::Nat::le::dest
+use airr_math::Lean::Meta::Tactic::Assert::have_eq
+
+# The quotient lies between two consecutive multiples. Take the distance
+# from the lower multiple and reduce it modulo n.
+pub proof fn div_add_mod(m: Nat, n: Nat)
+    ensures n * (m / n) + m % n == m
+by {
+    apply(Or::elim, lt_or_eq_of_le(zero_le(n)))
+    intro(pos)
+    lower: (m / n) * n <= m := Iff::mp(Nat::le_div_iff_mul_le(pos), le_refl(m / n))
+    upper: m < Nat::succ(m / n) * n := Iff::mp(Nat::div_lt_iff_lt_mul(pos),
+        lt_of_succ_le(le_refl(Nat::succ(m / n))))
+    apply(Exists::elim, dest(lower))
+    intro(r, split)
+    have_eq(Iff::intro, Eq::refl(m % n), r)
+    rw(split.symm(), mul_comm(m / n, n), Nat::mul_add_mod(n, m / n, r))
+    apply(Nat::mod_eq_of_lt)
+    apply(lt_of_not_le)
+    intro(large)
+    apply(lt_irrefl, m)
+    apply(lt_of_lt_of_le, upper)
+    rw(succ_mul(m / n, n))
+    exact(le_trans(add_le_add_left(large, (m / n) * n), le_of_eq(split)))
+    intro(remainder)
+    rw(remainder, mul_comm(n, m / n), split)
+    intro(empty)
+    rw(empty.symm(), zero_mul(m / 0), mod_zero(m), zero_add(m))
+}
+
+pub proof fn div_lt_self(implicit n: Nat, implicit k: Nat)
+    requires hLtN: 0 < n
+    requires hLtK: 1 < k
+    ensures n / k < n
+by {
+    apply(div_lt_self_of_split, n, k, n / k, n % k, hLtN, hLtK)
+    rw(div_add_mod(n, k))
+}
+
+pub proof fn mod_add_div(m: Nat, k: Nat)
+    ensures m % k + k * (m / k) == m
+by {
+    rw(add_comm(m % k, k * (m / k)))
+    exact(div_add_mod(m, k))
+}
+
+pub proof fn add_mul_mod_self_left(x: Nat, y: Nat, z: Nat)
+    ensures (x + y * z) % y == x % y
+by {
+    apply(Or::elim, lt_or_eq_of_le(zero_le(y)))
+    intro(pos)
+    apply(And::right)
+    apply(div_mod_unique_of_split, y, (x + y * z) / y, (x + y * z) % y, x / y + z, x % y,
+        Nat::mod_lt(x + y * z, pos), Nat::mod_lt(x, pos))
+    rw(div_add_mod(x + y * z, y), mul_add(y, x / y, z),
+        add_right_comm(y * (x / y), y * z, x % y), div_add_mod(x, y))
+    intro(empty)
+    rw(empty.symm(), zero_mul(z), add_zero(x))
+}

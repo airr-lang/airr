@@ -15,7 +15,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod offload;
-use offload::Search;
+pub(super) use offload::Search;
+#[cfg(all(feature = "compiler", target_os = "linux"))]
 pub(super) use offload::Workers;
 mod writable;
 pub(super) use writable::{Writable, operation};
@@ -40,8 +41,6 @@ fn record(name: &str, fields: &[(&str, Ty)]) -> RecordType {
 fn expr() -> RecordType {
     record("Expr", &[("#slot", Ty::Usize)])
 }
-
-
 
 fn is_expr(ty: &Ty) -> bool {
     matches!(ty, Ty::Struct(s) if s.0.module == MODULE && s.0.name == "Expr")
@@ -117,8 +116,11 @@ impl Project<'_> {
         bindings: &mut HashMap<String, Ty>,
     ) -> Result<(), Diagnostic> {
         let writable = self.is_context_strategy(owner, f)?;
-        if writable || self.is_goal_strategy(owner, f)? {
-            let input = Ty::Struct(if writable {
+        let meta = self.is_meta_tactic(owner, f)?;
+        if writable || meta || self.is_goal_strategy(owner, f)? {
+            let input = Ty::Struct(if meta {
+                writable::meta()
+            } else if writable {
                 writable::context()
             } else {
                 goal()
@@ -127,19 +129,26 @@ impl Project<'_> {
                 return Err(Diagnostic::new(
                     "TypeError",
                     f.pos,
-                    if writable {
+                    if meta {
+                        "expected ProofMeta from lift_meta_tactic"
+                    } else if writable {
                         "expected a ProofContext from a by block"
                     } else {
                         "a proof strategy requires a Goal from a by block"
                     },
                 ));
             }
-            if writable {
-                bindings.insert("ProofContext".into(), input);
+            if writable || meta {
+                bindings.insert(
+                    if meta { "ProofMeta" } else { "ProofContext" }.into(),
+                    input,
+                );
                 bindings.insert("ProofError".into(), Ty::Struct(writable::error_type()));
-                bindings.insert("SavedState".into(), Ty::Struct(writable::saved()));
                 bindings.insert("MVarId".into(), Ty::Struct(writable::mvar()));
-                bindings.insert("ProofCandidate".into(), Ty::Struct(writable::candidate()));
+                if writable {
+                    bindings.insert("SavedState".into(), Ty::Struct(writable::saved()));
+                    bindings.insert("ProofCandidate".into(), Ty::Struct(writable::candidate()));
+                }
             } else {
                 bindings.insert("Goal".into(), input);
             }
@@ -191,9 +200,13 @@ impl Compiler<'_, '_> {
         if call.arguments.iter().any(|a| a.label.is_some()) {
             return Err(invalid());
         }
-        if s.0.name == "ProofContext"
+        if matches!(s.0.name.as_str(), "ProofContext" | "ProofMeta")
             || s.0.name == "Expr" && call.name == "as_eq"
-            || s.0.name == "ProofCandidate" && call.name == "value"
+            || s.0.name == "ProofCandidate"
+                && matches!(
+                    call.name,
+                    "value" | "values" | "bytes" | "entry" | "scaled_values" | "expr"
+                )
         {
             return self.context_method(module, receiver, call, args).map(Some);
         }
@@ -272,7 +285,6 @@ impl Compiler<'_, '_> {
 pub(super) struct Context {
     goal: Goal,
     handles: HashMap<usize, Term>,
-    search: Search,
 }
 
 fn handle(slot: usize) -> Value {
@@ -289,11 +301,7 @@ pub(super) fn query(
     let error = |message| Diagnostic::new("ProofError", step.pos, message);
     let invalid = || error("invalid tactic argument".to_owned());
     let shared = budget.proof.as_ref().ok_or_else(invalid)?;
-    let Context {
-        goal,
-        handles,
-        search,
-    } = &mut *shared.borrow_mut();
+    let Context { goal, handles } = &mut *shared.borrow_mut();
     let argument = |index: usize| {
         let Value::Struct(_, fields) = &values[args[index]] else {
             return Err(invalid());
@@ -310,7 +318,10 @@ pub(super) fn query(
             else {
                 return Err(invalid());
             };
-            let code = search.request(name, device, *input).map_err(error)?;
+            let code = budget
+                .search
+                .request(name, device, *input)
+                .map_err(|e| offload::diagnostic(step.pos, e))?;
             return Ok(optional(output, code.map(Value::I64)));
         }
         Operator::ProofQuery(GoalOp::NatValue, output) => {
@@ -375,6 +386,7 @@ fn optional(option: &EnumType, result: Option<Value>) -> Value {
     )
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn prove_target(
     project: &Project<'_>,
     goal: Goal,
@@ -478,7 +490,6 @@ fn try_execute(
     let context = Rc::new(RefCell::new(Context {
         goal,
         handles: HashMap::new(),
-        search: Search::new(project),
     }));
     let slot = evaluate(project, owner, context.clone(), name, pos)?;
     let mut context = Rc::try_unwrap(context)
@@ -568,7 +579,7 @@ fn interpret(
     function: FunctionId,
     name: &str,
     pos: Position,
-    budget: Budget,
+    mut budget: Budget,
     items: Vec<Value>,
     arguments: Vec<Value>,
 ) -> Result<Value, Diagnostic> {
@@ -576,6 +587,7 @@ fn interpret(
     let mut compiler = Compiler::new(project);
     compiler.const_eval = true;
     let writable = budget.writable.is_some();
+    budget.search = Search::new(project);
     compiler.const_progress.start(owner, pos, budget);
     // Load once before entering any loop. Projecting an array field at each
     // lookup would copy all of the hypotheses on every iteration.
@@ -609,8 +621,10 @@ fn interpret(
     let program = compiler.finish(result, 0, &names)?;
     validate_steps(&program.steps)?;
     let (blocks, mut state) = compiler.const_progress.into_parts(&program);
-    state
-        .finish(&program, &blocks, pos, None)?
+    let result = state.finish(&program, &blocks, pos, None)?;
+    // A final primitive may have completed after the last block was charged.
+    state.budget.search.check(pos)?;
+    result
         .filter(|v| v.ty() == expected)
         .ok_or_else(|| error("invalid proof strategy result"))
 }
@@ -618,10 +632,21 @@ fn interpret(
 pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnostic> {
     for owner in 0..project.modules.len() {
         let module = &project.modules[owner];
-        if module.file.proofs.is_empty() {
+        // In single-file mode the embedded math library supplies source
+        // dependencies. resolve_claim includes each referenced proof and
+        // its dependencies in the caller's kernel check. Only the user's
+        // declarations need a separate check even when nobody calls them.
+        if module.file.proofs.is_empty() || project.is_bundled_math(owner) {
             continue;
         }
         let mut checked = Vec::new();
+        // A solution owns its entire proof environment. The single-file
+        // frontend never exports evidence, so release it after validation.
+        let mut retain = |proof| {
+            if !project.cfg.single_file {
+                checked.push(proof);
+            }
+        };
         for (index, decl) in module.file.proofs.iter().enumerate() {
             let proof = &decl.proof;
             let error = |e: anyhow::Error| {
@@ -637,7 +662,8 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                     at,
                     format!("{}: {}", proof.name(), e.root_cause()),
                 )
-                .in_file(&module.source);
+                .in_file(&module.source)
+                .with_worker_hint(e.downcast_ref::<airr_proof_ir::WorkerHint>());
                 match step.and_then(|s| s.state.as_ref()) {
                     Some(state) => {
                         let mut diagnostic = diagnostic.with_proof_state(state.clone());
@@ -677,7 +703,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                             .and_then(|env| env.check_custom_axiom(name, options.policy))
                             .inspect_err(reject)
                             .map_err(error)?;
-                        checked.push(CheckedProof::Axiom);
+                        retain(CheckedProof::Axiom);
                         continue;
                     }
                     ClaimEvidence::Strategy(strategy) => {
@@ -695,7 +721,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                 .inspect_err(reject)
                 .map_err(error)?;
                 project.report_axioms(solved.axiom_report());
-                checked.push(CheckedProof::Solved(Box::new(solved)));
+                retain(CheckedProof::Solved(Box::new(solved)));
                 continue;
             }
             let proof = match proof {
@@ -704,10 +730,13 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                 ProofSource::Dependent(eq) => {
                     let name = project.proof_name(owner, eq.name);
                     let reject = |e: &anyhow::Error| project.rejected_proof(&name, e);
-                    let (goal, explicit) = project
-                        .open_dependent(owner, &name, &decl.positions, eq)
-                        .inspect_err(reject)
-                        .map_err(error)?;
+                    #[cfg(feature = "compiler")]
+                    let opened = project.open_dependent(owner, &name, &decl.positions, eq);
+                    #[cfg(not(feature = "compiler"))]
+                    let opened = eq.open(&name, project.proof_options(), |_| {
+                        anyhow::bail!("external proof libraries require the native compiler")
+                    });
+                    let (goal, explicit) = opened.inspect_err(reject).map_err(error)?;
                     let (goal, term) = if let Some(strategy) = eq.strategy() {
                         execute(project, owner, goal, &name, strategy, decl.evidence)
                             .map_err(|e| e.in_file(&module.source))?
@@ -720,7 +749,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                     };
                     let solved = goal.solve(&term).inspect_err(reject).map_err(error)?;
                     project.report_axioms(solved.axiom_report());
-                    checked.push(CheckedProof::Solved(Box::new(solved)));
+                    retain(CheckedProof::Solved(Box::new(solved)));
                     continue;
                 }
                 ProofSource::Indexed(proof) => {
@@ -728,7 +757,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                         crate::check::inductive::prove_indexed(project, owner, decl, proof)
                             .map_err(|e| e.in_file(&module.source))?;
                     project.report_axioms(solution.axiom_report());
-                    checked.push(CheckedProof::Solved(Box::new(solution)));
+                    retain(CheckedProof::Solved(Box::new(solution)));
                     continue;
                 }
                 ProofSource::Equation(eq) => {
@@ -737,7 +766,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                             crate::check::inductive::prove_application(project, owner, decl)
                                 .map_err(|e| e.in_file(&module.source))?;
                         project.report_axioms(solution.axiom_report());
-                        checked.push(CheckedProof::Solved(Box::new(solution)));
+                        retain(CheckedProof::Solved(Box::new(solution)));
                         continue;
                     }
                     let (goal, explicit) =
@@ -761,7 +790,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                     };
                     let solution = goal.solve(&term).map_err(error)?;
                     project.report_axioms(solution.axiom_report());
-                    checked.push(CheckedProof::Solved(Box::new(solution)));
+                    retain(CheckedProof::Solved(Box::new(solution)));
                     continue;
                 }
             };
@@ -781,7 +810,7 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
                 .inspect_err(|e| project.rejected_proof(resolved.name(), e))
                 .map_err(error)?;
             project.report_axioms(&report);
-            checked.push(CheckedProof::Local(resolved));
+            retain(CheckedProof::Local(resolved));
         }
         project.modules[owner].checked_proofs = checked;
     }

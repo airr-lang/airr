@@ -4,8 +4,10 @@ use super::*;
 use anyhow::{Context, Result, ensure};
 
 mod application;
+mod builtin;
 mod claim;
 mod dependent;
+mod fin;
 pub use application::{Application, Symbol};
 mod equation;
 pub use equation::{UnaryEquation, UnarySymbol};
@@ -14,7 +16,11 @@ pub use list::{ListConstructor, emit_list};
 mod fold;
 pub use fold::{DataSort, GenericEquation, GenericSymbol, ListBody, ListEnvironment};
 mod nat_fold;
+mod nat_tail;
+mod operators;
+mod permutation;
 pub use nat_fold::{NatFold, NatStep};
+pub use nat_tail::{NatDefinition, NatTail, NatTerm};
 mod predicate;
 mod refine;
 mod sets;
@@ -66,6 +72,10 @@ struct Builder {
     // Loaded library terms have their own budget. Limit new source terms
     // separately so a large fixed Mathlib import leaves room for the proof.
     library_terms: usize,
+    // Resolved paths of source claims that need implicit argument inference.
+    implicit_claims: std::collections::HashSet<String>,
+    // Indexed by type-parameter slot in the current claim only.
+    operators: crate::frontend::ProofOperators,
     names: IndexSet<Name>,
     exprs: Vec<Expr>,
     declarations: IndexMap<NameId, Declaration>,
@@ -77,6 +87,8 @@ impl From<Pending> for Builder {
     fn from(env: Pending) -> Self {
         Self {
             library_terms: env.exprs.len(),
+            implicit_claims: Default::default(),
+            operators: Default::default(),
             names: env.names,
             levels: env.levels,
             exprs: env.exprs,
@@ -110,6 +122,8 @@ impl Builder {
     fn new() -> Self {
         Self {
             library_terms: 0,
+            implicit_claims: Default::default(),
+            operators: Default::default(),
             names: IndexSet::from([Name::Anonymous]),
             exprs: vec![],
             declarations: IndexMap::new(),
@@ -222,17 +236,40 @@ impl Builder {
         Ok(())
     }
 
-    fn pending(self) -> Pending {
+    fn pending(mut self) -> Pending {
+        self.take_pending()
+    }
+
+    fn take_pending(&mut self) -> Pending {
+        use std::mem::take;
         Pending {
             metadata: Metadata::airr(),
-            names: self.names,
-            levels: self.levels,
-            exprs: self.exprs,
-            declarations: self.declarations,
-            groups: self.groups,
+            names: take(&mut self.names),
+            levels: take(&mut self.levels),
+            exprs: take(&mut self.exprs),
+            declarations: take(&mut self.declarations),
+            groups: take(&mut self.groups),
             group_index: Default::default(),
             dependency_index: None,
         }
+    }
+
+    // Give a read-only kernel request ownership of the syntax tables for
+    // its duration. Keep builder state and discard request-local indices.
+    fn with_pending<T>(&mut self, inspect: impl FnOnce(&Pending) -> T) -> T {
+        self.with_terms(|terms| inspect(&terms.0))
+    }
+
+    fn with_terms<T>(&mut self, build: impl FnOnce(&mut crate::primitive::Terms) -> T) -> T {
+        let mut terms = crate::primitive::Terms(self.take_pending());
+        let result = build(&mut terms);
+        let env = terms.0;
+        self.names = env.names;
+        self.levels = env.levels;
+        self.exprs = env.exprs;
+        self.declarations = env.declarations;
+        self.groups = env.groups;
+        result
     }
 
     fn finish(self, path: &str, extra: Option<&str>) -> Result<String> {
@@ -251,6 +288,16 @@ impl Builder {
 
     fn name(&mut self, parent: NameId, text: &str) -> NameId {
         NameId(self.names.insert_full(Name::Str(parent, text.into())).0)
+    }
+
+    // The Init interface uses the same hygienic name for anonymous arrows.
+    // Its last component is a number, distinct from the string "0".
+    fn hygienic_binder(&mut self, base: &str) -> NameId {
+        let mut parent = self.name(NameId(0), base);
+        for component in ["_@", "_internal", "_hyg"] {
+            parent = self.name(parent, component);
+        }
+        NameId(self.names.insert_full(Name::Num(parent, 0)).0)
     }
 
     fn path(&mut self, path: &str) -> Result<NameId> {
@@ -344,13 +391,19 @@ pub fn emit_unary_definition(
 impl Builder {
     // Decimal syntax is checked here too, since an in-memory goal need
     // not have gone through the NDJSON reader.
-    fn nat_literal(&mut self, digits: &str) -> Result<ExprId> {
+    fn check_nat_literal(digits: &str) -> Result<()> {
+        ensure!(digits.len() <= kernel::TERM_LIMIT, "natural literal digit limit exceeded");
         ensure!(
             !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && (digits == "0" || !digits.starts_with('0')),
             "invalid natural literal"
         );
+        Ok(())
+    }
+
+    fn nat_literal(&mut self, digits: &str) -> Result<ExprId> {
+        Self::check_nat_literal(digits)?;
         Ok(self.node(Expr::Nat(digits.into())))
     }
 }
@@ -388,8 +441,9 @@ fn unary<'a>(
     let u = b.name(root, "u");
     let motive = b.name(root, "motive");
     let t = b.name(root, "t");
-    let k = b.name(root, "k");
-    let ih = b.name(root, "k_ih");
+    let standard = path == "Nat" && labels == ["zero", "succ"] && base == 0;
+    let k = b.name(root, if standard { "n" } else { "k" });
+    let ih = b.name(root, if standard { "n_ih" } else { "k_ih" });
     let minor_names = labels.map(|s| b.name(root, s));
     let one = b.level(Level::Succ(LevelId(0)));
     let universe = b.level(Level::Param(u));
@@ -455,7 +509,6 @@ fn unary<'a>(
         zero: intro[base],
         succ: intro[step],
     };
-    let standard = path == "Nat" && labels == ["zero", "succ"] && base == 0;
     let mut arithmetic = None;
     for (path, body) in definitions {
         let name = b.path(path)?;

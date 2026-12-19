@@ -26,6 +26,7 @@ struct Formal {
     report: bool,
     budget: Option<LibraryBudget>,
     totals: selection::Totals,
+    helpers: Vec<(String, String)>,
 }
 
 impl Formal {
@@ -57,9 +58,15 @@ impl Formal {
                 options.report = true;
             } else if arg == "--proof-report" {
                 options.report = true;
-            } else if arg == "--proof-library" && command == "--check" {
+            } else if arg == "--proof-helper" && command == "--verify" {
+                let mut operand = || args_iter.next().filter(|s| !s.starts_with("--"));
+                let goal = operand().context("missing helper target")?;
+                let proof = operand().context("missing helper proof")?;
+                options.helpers.push((goal, proof));
+            } else if arg == "--proof-library" && matches!(command.as_str(), "--check" | "--verify")
+            {
                 shared = true;
-            } else if command == "--check"
+            } else if matches!(command.as_str(), "--check" | "--verify")
                 && matches!(
                     arg.as_str(),
                     "--depth" | "--local-frames" | "--local-terms" | "--expansion"
@@ -415,10 +422,23 @@ fn main() -> Result<()> {
         }
         [flag, target, path, name, rest @ ..] if flag == "--verify" && rest.len() <= 1 => {
             let proof = rest.first().unwrap_or(name);
-            let env = read(target, name).inspect_err(|e| formal.rejected(name, e))?;
+            let mut goals = vec![name.clone()];
+            goals.extend(formal.helpers.iter().map(|(goal, _)| goal.clone()));
+            let env = Pending::open_roots(target, &goals)
+                .with_context(|| format!("{target}, requested declaration {name}"))
+                .inspect_err(|e| formal.rejected(name, e))?;
             let candidate = read(path, proof).inspect_err(|e| formal.rejected(name, e))?;
+            let helpers: Vec<_> = formal
+                .helpers
+                .iter()
+                .map(|(target, proof)| (target.as_str(), proof.as_str()))
+                .collect();
+            let options = airr_proof_ir::ProofOptions {
+                policy: formal.policy.clone(),
+                budget: formal.budget,
+            };
             let result = env
-                .verify_as_with_policy(name, &candidate, proof, formal.policy.clone())
+                .verify_as_with_helpers(name, candidate, proof, &helpers, options)
                 .inspect_err(|e| formal.rejected(name, e))?;
             let report = result.axiom_report();
             formal.emit(&report);
@@ -435,7 +455,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         _ => bail!(
-            "usage: airr-proof-ir FILE THEOREM\n       airr-proof-ir --resident FILE [--sha256 DIGEST] [--origins FILE] [--root-list FILE]\n       airr-proof-ir --compat FILE [--resources] [--compare-generics] [--batch-roots N [--batch-workers N]] [--load-root PUBLIC]... [--allow-axiom NAME]... [BUDGET OPTIONS] DECLARATION...\n       airr-proof-ir --profile FILE DECLARATION...\n       airr-proof-ir --library FILE [--depth N] [--local-frames N] [--total-frames N] [--local-terms N] [--expansion N] [--total-terms N] [--instances N] [--visits N] [--arena-bytes N] DECLARATION...\n       airr-proof-ir --library-reference FILE THEOREM ALIAS [BUDGET OPTIONS]\n       airr-proof-ir --catalog CONFIG MATHLIB OUT\n       airr-proof-ir --batch-history CONFIG CATALOG OUT BATCH_DIR...\n       airr-proof-ir --extend-history CONFIG CATALOG LATEST BASE RUN OUT SIZE --depth N [BUDGET OPTIONS] (--coverage | --accept SOURCE TOOL AIRR)\n       airr-proof-ir --review-history CONFIG CATALOG BASE RUN OUT [--paired RUN] [--evidence INDEX DIR]... (--coverage | --depth N [BUDGET OPTIONS] --accept SOURCE TOOL AIRR)\n       airr-proof-ir --save-baseline CONFIG CATALOG HISTORY RUN OUT\n       airr-proof-ir --assemble-unified CONFIG CATALOG BASE RUN OUT INIT STD MATHLIB\n       airr-proof-ir --verify-unified RUN DIR --depth N [BUDGET OPTIONS] --accept TOOL AIRR\n       airr-proof-ir --batch-library CONFIG CATALOG (LOW.log HIGH.log | --scan DEPTH | --trials FILE | --history DIR) OUT SIZE [--depth N (required for --trials and --history)] [--after PREVIOUS.log] [--after-batch DIR]... [--retry-results RESULTS.ndjson] [--batch-workers N] [--arena-bytes N] [--local-frames N] [--local-terms N] [--expansion N] [--coverage [--merge-retry BATCH RETRY_BATCH_DIR]... | --accept SOURCE AIRR [BATCHES|pending|resume]]\n       airr-proof-ir --survey FILE.ndjson [--library [--batch-roots N [--batch-workers N | --fill-gaps PREVIOUS.log]] [--lean-compatible] [BUDGET OPTIONS]] [--list-checked] [--blockers] [--outcomes]\n       airr-proof-ir --compare-surveys BEFORE.log AFTER.log\n       airr-proof-ir --compare-trials BEFORE.log AFTER.log\n       airr-proof-ir --pack FILE.ndjson FILE.airp [--export NAME]...\n       airr-proof-ir --list FILE.airp|FILE.airpi\n       airr-proof-ir --audit FILE ROOT...\n       airr-proof-ir --prepare-library CONFIG OUT ORIGINS...\n       airr-proof-ir --bundle DIR|FILE.airpi [--max-bytes N] [--origins FILE] --module NAME FILE (--export ROOT... | --roots MANIFEST.json)\n       airr-proof-ir --signature FILE.airp NAME\n       airr-proof-ir --reference FILE THEOREM ALIAS\n       airr-proof-ir --check FILE|DIR (DECLARATION... | --roots MANIFEST.json) [--proof-library [--depth N] [--local-frames N] [--local-terms N] [--expansion N]] [--max-load-bytes N] [--max-records N]\n       airr-proof-ir --verify TARGET FILE THEOREM [CANDIDATE]\nFormal check, verify and reference options: [--proof-axioms=airr-strict|lean-compatible] [--proof-root DIRECTORY] [--proof-report]\n       airr-proof-ir --emit FILE.airr"
+            "usage: airr-proof-ir FILE THEOREM\n       airr-proof-ir --resident FILE [--sha256 DIGEST] [--origins FILE] [--root-list FILE]\n       airr-proof-ir --compat FILE [--resources] [--compare-generics] [--batch-roots N [--batch-workers N]] [--load-root PUBLIC]... [--allow-axiom NAME]... [BUDGET OPTIONS] DECLARATION...\n       airr-proof-ir --profile FILE DECLARATION...\n       airr-proof-ir --library FILE [--depth N] [--local-frames N] [--total-frames N] [--local-terms N] [--expansion N] [--total-terms N] [--instances N] [--visits N] [--arena-bytes N] DECLARATION...\n       airr-proof-ir --library-reference FILE THEOREM ALIAS [BUDGET OPTIONS]\n       airr-proof-ir --catalog CONFIG MATHLIB OUT\n       airr-proof-ir --batch-history CONFIG CATALOG OUT BATCH_DIR...\n       airr-proof-ir --extend-history CONFIG CATALOG LATEST BASE RUN OUT SIZE --depth N [BUDGET OPTIONS] (--coverage | --accept SOURCE TOOL AIRR)\n       airr-proof-ir --review-history CONFIG CATALOG BASE RUN OUT [--paired RUN] [--evidence INDEX DIR]... (--coverage | --depth N [BUDGET OPTIONS] --accept SOURCE TOOL AIRR)\n       airr-proof-ir --save-baseline CONFIG CATALOG HISTORY RUN OUT\n       airr-proof-ir --assemble-unified CONFIG CATALOG BASE RUN OUT INIT STD MATHLIB\n       airr-proof-ir --verify-unified RUN DIR --depth N [BUDGET OPTIONS] --accept TOOL AIRR\n       airr-proof-ir --batch-library CONFIG CATALOG (LOW.log HIGH.log | --scan DEPTH | --trials FILE | --history DIR) OUT SIZE [--depth N (required for --trials and --history)] [--after PREVIOUS.log] [--after-batch DIR]... [--retry-results RESULTS.ndjson] [--batch-workers N] [--arena-bytes N] [--local-frames N] [--local-terms N] [--expansion N] [--coverage [--merge-retry BATCH RETRY_BATCH_DIR]... | --accept SOURCE AIRR [BATCHES|pending|resume]]\n       airr-proof-ir --survey FILE.ndjson [--library [--batch-roots N [--batch-workers N | --fill-gaps PREVIOUS.log]] [--lean-compatible] [BUDGET OPTIONS]] [--list-checked] [--blockers] [--outcomes]\n       airr-proof-ir --compare-surveys BEFORE.log AFTER.log\n       airr-proof-ir --compare-trials BEFORE.log AFTER.log\n       airr-proof-ir --pack FILE.ndjson FILE.airp [--export NAME]...\n       airr-proof-ir --list FILE.airp|FILE.airpi\n       airr-proof-ir --audit FILE ROOT...\n       airr-proof-ir --prepare-library CONFIG OUT ORIGINS...\n       airr-proof-ir --bundle DIR|FILE.airpi [--max-bytes N] [--origins FILE] --module NAME FILE (--export ROOT... | --roots MANIFEST.json)\n       airr-proof-ir --signature FILE.airp NAME\n       airr-proof-ir --reference FILE THEOREM ALIAS\n       airr-proof-ir --check FILE|DIR (DECLARATION... | --roots MANIFEST.json) [--proof-library [--depth N] [--local-frames N] [--local-terms N] [--expansion N]] [--max-load-bytes N] [--max-records N]\n       airr-proof-ir --verify TARGET FILE THEOREM [CANDIDATE] [--proof-helper TARGET PROOF]... [--proof-library [BUDGET OPTIONS]]\nFormal check, verify and reference options: [--proof-axioms=airr-strict|lean-compatible] [--proof-root DIRECTORY] [--proof-report]\n       airr-proof-ir --emit FILE.airr"
         ),
     };
     let start = Instant::now();

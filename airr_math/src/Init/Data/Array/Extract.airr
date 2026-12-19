@@ -1,0 +1,186 @@
+use crate::Init::Data::Nat::Basic::{
+    add_assoc, add_comm, add_le_add_left, add_lt_add_left, le_add_right, le_of_add_le_add_left,
+    le_of_not_lt, sub_eq_zero_of_le, sub_le
+}
+use crate::Init::Data::Nat::Lemmas::{
+    eq_of_forall_lt_iff, exists_eq_add_of_le, lt_of_add_lt_add_left, lt_sub_iff_add_lt
+}
+use crate::Init::Data::Nat::MinMax::{
+    lt_min_iff, min, min_eq_left, min_eq_right, min_le_left, min_le_right
+}
+use crate::Init::Prelude::{le_trans, lt_irrefl, lt_of_le_of_lt, lt_of_lt_of_le, lt_or_ge}
+
+# The combined endpoint must respect both original stops.
+proof fn extract_extract_lt_iff(i: Nat, j: Nat, k: Nat, l: Nat, m: Nat, stop: Nat)
+    requires cut: i + (k + m) < stop <-> i + (k + m) < i + l && i + (k + m) < j
+    ensures (i + k) + m < stop <-> k + m < l && i + (k + m) < j
+by {
+    rw(add_assoc(i, k, m))
+    apply(Iff::intro)
+    intro(h)
+    both: i + (k + m) < i + l && i + (k + m) < j := Iff::mp(cut, h)
+    exact(And::intro(lt_of_add_lt_add_left(And::left(both)), And::right(both)))
+    intro(bounds)
+    apply(Iff::mpr, cut)
+    exact(And::intro(add_lt_add_left(And::left(bounds), i), And::right(bounds)))
+}
+
+# The read operation returns none outside the array. Extract can also
+# return none sooner, when the requested index reaches the stop.
+pub proof fn extract_extract<S: Type(_), O: Type(_)>(
+    implicit xs: S, implicit i: Nat, implicit j: Nat, implicit k: Nat, implicit l: Nat,
+    extract: fn(S, Nat, Nat) -> S,
+    read: fn(S, Nat) -> O, none: O,
+    min: fn(Nat, Nat) -> Nat
+)
+    requires keep: (forall |a: S, b: Nat, e: Nat, p: Nat|
+        b + p < e -> read(extract(a, b, e), p) == read(a, b + p))
+    requires drop: (forall |a: S, b: Nat, e: Nat, p: Nat|
+        e <= b + p -> read(extract(a, b, e), p) == none)
+    requires ext: (forall |implicit a: S, implicit b: S|
+        (forall |p: Nat| read(a, p) == read(b, p)) -> a == b)
+    requires lt_min: forall |a: Nat, b: Nat, c: Nat| a < min(b, c) <-> a < b && a < c
+    ensures extract(extract(xs, i, j), k, l) == extract(xs, i + k, min(i + l, j))
+by {
+    apply(ext)
+    intro(m)
+    both: (i + k) + m < min(i + l, j) <-> k + m < l && i + (k + m) < j :=
+        extract_extract_lt_iff(i, j, k, l, m, min(i + l, j),
+            lt_min(i + (k + m), i + l, j))
+    apply(Or::elim, lt_or_ge((i + k) + m, min(i + l, j)))
+    intro(inside)
+    bounds: k + m < l && i + (k + m) < j := Iff::mp(both, inside)
+    rw(keep(extract(xs, i, j), k, l, m, And::left(bounds)),
+        keep(xs, i, j, k + m, And::right(bounds)), keep(xs, i + k, min(i + l, j), m, inside),
+        add_assoc(i, k, m))
+    intro(outside)
+    rw(drop(xs, i + k, min(i + l, j), m, outside))
+    apply(Or::elim, lt_or_ge(k + m, l))
+    intro(inner)
+    rw(keep(extract(xs, i, j), k, l, m, inner))
+    apply(drop, xs, i, j, k + m)
+    apply(le_of_not_lt)
+    intro(outer)
+    exact(lt_irrefl(min(i + l, j), lt_of_le_of_lt(outside, Iff::mpr(both, And::intro(inner, outer)))))
+    intro(past)
+    exact(drop(extract(xs, i, j), k, l, m, past))
+}
+
+# A checked outer slice has some length m. The inner slice must fit in m.
+pub proof fn extract_extract_bounds(i: Nat, j: Nat, k: Nat, l: Nat, size: Nat)
+    ensures ((exists |m: Nat| j == i + m && (j <= size && (k <= l && l <= m)))
+        <-> j <= size && (k <= l && i + l <= j))
+by {
+    apply(Iff::intro)
+    intro(valid)
+    apply(Exists::elim, valid)
+    intro(m, slices)
+    bounds: j <= size && (k <= l && l <= m) := And::right(slices)
+    apply(And::intro, And::left(bounds))
+    apply(And::intro, And::left(And::right(bounds)))
+    rw(And::left(slices))
+    exact(add_le_add_left(And::right(And::right(bounds)), i))
+    intro(checked)
+    fits: i + l <= j := And::right(And::right(checked))
+    ordered: i <= j := le_trans(le_add_right(i, l), fits)
+    apply(Exists::elim, exists_eq_add_of_le(ordered))
+    intro(length, size_eq)
+    apply(Exists::intro, length)
+    apply(And::intro, size_eq)
+    apply(And::intro, And::left(checked))
+    apply(And::intro, And::left(And::right(checked)))
+    apply(le_of_add_le_add_left(a = i))
+    rw(size_eq.symm())
+    exact(fits)
+}
+
+# Pointwise form for two checked slices, with offsets a, b and lengths m, n.
+pub proof fn extract_extract_bounded<A: Type>(xs: fn(Nat) -> A, part: fn(Nat) -> A,
+    sub: fn(Nat) -> A, a: Nat, b: Nat, m: Nat, n: Nat)
+    requires outer: forall |j: Nat| j < m -> part(j) == xs(a + j)
+    requires inner: forall |i: Nat| i < n -> sub(i) == part(b + i)
+    requires fits: b + n <= m
+    ensures forall |i: Nat| i < n -> sub(i) == xs((a + b) + i)
+by {
+    intro(i, inside)
+    near: b + i < b + n := add_lt_add_left(inside, b)
+    at: b + i < m := lt_of_lt_of_le(near, fits)
+    rw(inner(i, inside), outer(b + i, at), add_assoc(a, b, i))
+}
+
+# A clipped half-open slice has length min(stop, size) - start.
+# The same test covers reversed slices and offsets past the end.
+pub proof fn lt_size_extract_iff(size: Nat, start: Nat, stop: Nat, i: Nat)
+    ensures i < min(stop, size) - start <-> start + i < stop && start + i < size
+by {
+    rw(add_comm(start, i))
+    apply(Iff::intro)
+    intro(inside)
+    exact(Iff::mp(lt_min_iff, Iff::mp(lt_sub_iff_add_lt, inside)))
+    intro(bounds)
+    exact(Iff::mpr(lt_sub_iff_add_lt, Iff::mpr(lt_min_iff, bounds)))
+}
+
+pub proof fn size_extract(size: Nat, start: Nat, stop: Nat, implicit length: Nat)
+    requires valid: forall |i: Nat| i < length <-> start + i < stop && start + i < size
+    ensures length == min(stop, size) - start
+by {
+    apply(eq_of_forall_lt_iff)
+    intro(i)
+    apply(Iff::intro)
+    intro(inside)
+    exact(Iff::mpr(lt_size_extract_iff(size, start, stop, i), Iff::mp(valid(i), inside)))
+    intro(offset)
+    exact(Iff::mpr(valid(i), Iff::mp(lt_size_extract_iff(size, start, stop, i), offset)))
+}
+
+pub proof fn size_extract_le(size: Nat, start: Nat, stop: Nat)
+    ensures min(stop, size) - start <= size
+by { exact(le_trans(sub_le(min(stop, size), start), min_le_right(stop, size))) }
+
+pub proof fn size_extract_of_le(start: Nat, implicit stop: Nat, implicit size: Nat)
+    requires fits: stop <= size
+    ensures min(stop, size) - start == stop - start
+by { rw(min_eq_left(fits)) }
+
+pub proof fn size_extract_of_ge(start: Nat, implicit stop: Nat, implicit size: Nat)
+    requires clipped: size <= stop
+    ensures min(stop, size) - start == size - start
+by { rw(min_eq_right(clipped)) }
+
+pub proof fn size_extract_eq_zero_of_le(size: Nat, implicit start: Nat, implicit stop: Nat)
+    requires reversed: stop <= start
+    ensures min(stop, size) - start == 0
+by { exact(sub_eq_zero_of_le(le_trans(min_le_left(stop, size), reversed))) }
+
+pub proof fn size_extract_eq_zero_of_size_le(stop: Nat, implicit size: Nat, implicit start: Nat)
+    requires past: size <= start
+    ensures min(stop, size) - start == 0
+by { exact(sub_eq_zero_of_le(le_trans(min_le_right(stop, size), past))) }
+
+# Flattening two extracts also preserves their size when either is clipped.
+pub proof fn size_extract_extract(size: Nat, i: Nat, j: Nat, k: Nat, l: Nat)
+    ensures min(l, min(j, size) - i) - k == min(min(i + l, j), size) - (i + k)
+by {
+    apply(size_extract, size, i + k, min(i + l, j))
+    intro(m)
+    both: (i + k) + m < min(i + l, j) <-> k + m < l && i + (k + m) < j :=
+        extract_extract_lt_iff(i, j, k, l, m, min(i + l, j), lt_min_iff)
+    apply(Iff::intro)
+    intro(inside)
+    inner: k + m < l && k + m < min(j, size) - i :=
+        Iff::mp(lt_size_extract_iff(min(j, size) - i, k, l, m), inside)
+    outer: i + (k + m) < j && i + (k + m) < size :=
+        Iff::mp(lt_size_extract_iff(size, i, j, k + m), And::right(inner))
+    apply(And::intro, Iff::mpr(both, And::intro(And::left(inner), And::left(outer))))
+    rw(add_assoc(i, k, m))
+    exact(And::right(outer))
+    intro(valid)
+    ends: k + m < l && i + (k + m) < j := Iff::mp(both, And::left(valid))
+    apply(Iff::mpr, lt_size_extract_iff(min(j, size) - i, k, l, m))
+    apply(And::intro, And::left(ends))
+    apply(Iff::mpr, lt_size_extract_iff(size, i, j, k + m))
+    apply(And::intro, And::right(ends))
+    rw(add_assoc(i, k, m).symm())
+    exact(And::right(valid))
+}

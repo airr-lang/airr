@@ -4,6 +4,17 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0 WITH LLVM-exception"
 
+[[bin]]
+name = "airr-proof-ir"
+path = "src/main.rs"
+required-features = ["files"]
+
+[features]
+default = ["files"]
+# The single-file frontend builds proofs in memory, without module archives
+# or package authority from AirR.toml and AirR.lock.
+files = ["dep:tempfile", "dep:toml"]
+
 [dependencies]
 airr-host-std = { path = "../../std" }
 airr-lexer = { path = "../seed-lexer" }
@@ -12,8 +23,8 @@ indexmap = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 sha2 = "0.10"
-tempfile = "3"
-toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
+tempfile = { version = "3", optional = true }
+toml = { version = "1", optional = true, default-features = false, features = ["std", "parse", "display", "serde"] }
 
 [lints]
 workspace = true

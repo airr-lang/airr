@@ -48,6 +48,30 @@ fn digest(root: &Path, dir: &Path, hash: &mut Sha256) -> Result<()> {
     Ok(())
 }
 
+// A relocated binary can still use the matching source checkout explicitly.
+// Never pick up a compiler from the project being compiled.
+fn compiler_root() -> Result<PathBuf> {
+    let checkout = |dir: &Path| {
+        dir.join("compiler/plugin/Cargo.toml").is_file()
+            && dir.join("src/driver.rs").is_file()
+            && dir.join("Cargo.lock").is_file()
+    };
+    if let Some(root) = env::var_os("AIRR_SOURCE_ROOT") {
+        let root = fs::canonicalize(root).context("invalid AIRR_SOURCE_ROOT")?;
+        ensure!(
+            checkout(&root),
+            "AIRR_SOURCE_ROOT must name an AirR source checkout"
+        );
+        return Ok(root);
+    }
+    env::current_exe()?
+        .ancestors()
+        .skip(1)
+        .find(|dir| checkout(dir))
+        .map(Path::to_owned)
+        .context("compiler plugins need the AirR source checkout; set AIRR_SOURCE_ROOT")
+}
+
 pub(super) fn launch(
     root: &Path,
     packages: &BTreeMap<String, (String, PathBuf)>,
@@ -55,7 +79,7 @@ pub(super) fn launch(
     offline: bool,
 ) -> Result<()> {
     let start = Instant::now();
-    let compiler = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiler = compiler_root()?;
     let sdk = compiler.join("compiler/plugin");
     let quote = |p: &Path| -> Result<_> {
         Ok(
@@ -81,11 +105,12 @@ version = "0.1.0"
 edition = "2024"
 [profile.dev]
 debug = 0
+trim-paths = "all"
 [dependencies]
 airr-compiler = {{ package = "airr", path = {}, default-features = false, features = {features:?} }}
 airr-plugin = {{ path = {} }}
 "#,
-        quote(compiler)?,
+        quote(&compiler)?,
         quote(&sdk)?
     );
     let mut entry = String::from(

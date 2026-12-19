@@ -1,0 +1,107 @@
+proof fn shorter<A: Type>(xs: fn(Nat) -> A, ys: fn(Nat) -> A, m: Nat, k: Nat)
+    requires agree: forall |i: Nat| i < m -> xs(i) == ys(i)
+    requires bound: k <= m
+    ensures forall |i: Nat| i < k -> xs(i) == ys(i)
+by { intro(i, h) exact(agree(i, Nat::lt_of_lt_of_le(h, bound))) }
+
+proof fn compare_reads<A: Type, B: Type>(xs: fn(Nat) -> A, ys: fn(Nat) -> A, m: Nat, i: Nat, j: Nat, le: fn(A, A) -> B)
+    requires agree: forall |k: Nat| k < m -> xs(k) == ys(k)
+    requires hi: i < m
+    requires hj: j < m
+    ensures le(xs(i), xs(j)) == le(ys(i), ys(j))
+by { rw(agree(i, hi), agree(j, hj)) }
+
+proof fn same_store<A: Type>(xs: fn(Nat) -> A, ys: fn(Nat) -> A, m: Nat, x: A, y: A, select: fn(Nat, A, A) -> A)
+    requires agree: forall |k: Nat| k < m -> xs(k) == ys(k)
+    requires e: x == y
+    ensures forall |k: Nat| k < m -> select(k, x, xs(k)) == select(k, y, ys(k))
+by { intro(k, hk) rw(e, agree(k, hk)) }
+
+# At i, the contribution is one. Later nonnegative increments preserve it.
+proof fn positive_count(s: fn(Nat) -> Nat, u: fn(Nat) -> Nat, i: Nat)
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + u(k)
+    requires one: u(i) == 1
+    ensures forall |n: Nat| i < n -> 0 < s(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { intro(h) exact(False::elim(Nat::not_lt_zero(i, h))) },
+        succ(k, ih) => {
+            intro(h)
+            rw(step(k))
+            apply(Or::elim, Nat::lt_or_eq_of_le(Nat::le_of_lt_succ(h)))
+            intro(lt)
+            exact(Nat::lt_of_lt_of_le(ih(lt), Nat::le_add_right(s(k), u(k))))
+            intro(e)
+            rw(e.symm(), one, Nat::add_one(s(i)))
+            exact(Nat::zero_lt_succ(s(i)))
+        },
+    }
+}
+
+proof fn find_index<A: Type>(xs: fn(Nat) -> A, x: A, s: fn(Nat) -> Nat, u: fn(Nat) -> Nat)
+    requires base: s(0) == 0
+    requires step: forall |k: Nat| s(Nat::succ(k)) == s(k) + u(k)
+    requires check: forall |k: Nat| xs(k) == x || u(k) == 0
+    ensures forall |n: Nat| 0 < s(n) -> exists |k: Nat| k < n && xs(k) == x
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base) intro(h) exact(False::elim(Nat::not_lt_zero(0, h))) },
+        succ(k, ih) => {
+            rw(step(k))
+            apply(Or::elim, check(k))
+            intro(hit, positive)
+            apply(Exists::intro, k)
+            exact(And::intro(Nat::lt_of_succ_le(Nat::le_refl(Nat::succ(k))), hit))
+            intro(miss)
+            rw(miss, Nat::add_zero(s(k)))
+            intro(h)
+            apply(Exists::elim, ih(h))
+            intro(j, both)
+            apply(Exists::intro, j)
+            exact(And::intro(Nat::lt_of_lt_of_le(And::left(both), Nat::le_succ_of_le(Nat::le_refl(k))), And::right(both)))
+        },
+    }
+}
+
+proof fn extend_counts(s: fn(Nat) -> Nat, t: fn(Nat) -> Nat, u: fn(Nat) -> Nat, v: fn(Nat) -> Nat, m: Nat)
+    requires base: s(0) == t(0)
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == s(k) + u(k)
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == t(k) + v(k)
+    requires perm: s(m) == t(m)
+    requires rest: forall |k: Nat| m <= k -> v(k) == u(k)
+    ensures forall |n: Nat| m <= n -> s(n) == t(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { intro(h) exact(base) },
+        succ(k, ih) => {
+            intro(h)
+            apply(Or::elim, Nat::lt_or_eq_of_le(h))
+            intro(lt)
+            le: m <= k := Nat::le_of_lt_succ(lt)
+            rw(step_s(k), step_t(k), ih(le), rest(k, le))
+            intro(e)
+            rw(e.symm())
+            exact(perm)
+        },
+    }
+}
+
+# Extend the counts up to j. Every new element before j then has an old
+# witness before j, without any transitivity assumption on the comparator.
+proof fn keep_settled<A: Type>(r: fn(A, A) -> Prop, xs: fn(Nat) -> A, ys: fn(Nat) -> A, m: Nat, n: Nat)
+    requires inside: forall |j: Nat| m <= j -> forall |i: Nat| i < j -> exists |k: Nat| k < j && xs(k) == ys(i)
+    requires rest: forall |i: Nat| m <= i -> ys(i) == xs(i)
+    requires before: forall |j: Nat| m <= j -> j < n -> forall |i: Nat| i < j -> r(xs(i), xs(j))
+    ensures forall |j: Nat| m <= j -> j < n -> forall |i: Nat| i < j -> r(ys(i), ys(j))
+by {
+    intro(j, hj, hjn, i, hi)
+    rw(rest(j, hj))
+    apply(Exists::elim, inside(j, hj, i, hi))
+    intro(k, both)
+    rw(And::right(both).symm())
+    exact(before(j, hj, hjn, k, And::left(both)))
+}
+

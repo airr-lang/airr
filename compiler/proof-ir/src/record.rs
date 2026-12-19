@@ -16,7 +16,9 @@ pub(crate) struct Record(pub Vec<u8>);
 
 pub(crate) enum Refs<'a> {
     Content(&'a Hashes),
+    #[cfg(feature = "files")]
     File(&'a [usize]),
+    #[cfg(feature = "files")]
     Subset {
         names: &'a IndexSet<NameId>,
         levels: &'a IndexSet<LevelId>,
@@ -45,7 +47,9 @@ impl Record {
     pub fn name(&mut self, refs: &Refs, n: NameId) {
         match refs {
             Refs::Content(h) => self.digest(&h.names[n.0]),
+            #[cfg(feature = "files")]
             Refs::File(_) => self.count(n.0),
+            #[cfg(feature = "files")]
             Refs::Subset { names, .. } => self.count(names.get_index_of(&n).unwrap()),
         }
     }
@@ -60,7 +64,9 @@ impl Record {
     fn level(&mut self, refs: &Refs, l: LevelId) {
         match refs {
             Refs::Content(h) => self.digest(&h.levels[l.0]),
+            #[cfg(feature = "files")]
             Refs::File(_) => self.count(l.0),
+            #[cfg(feature = "files")]
             Refs::Subset { levels, .. } => self.count(levels.get_index_of(&l).unwrap()),
         }
     }
@@ -74,7 +80,9 @@ impl Record {
                     .map_or(e.0, |ids| ids.get_index_of(&e).unwrap());
                 self.digest(&h.exprs[i]);
             }
+            #[cfg(feature = "files")]
             Refs::File(map) => self.count(map[e.0]),
+            #[cfg(feature = "files")]
             Refs::Subset { exprs, .. } => self.count(exprs.get_index_of(&e).unwrap()),
         }
     }

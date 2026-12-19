@@ -12,7 +12,7 @@ fn formula<'a>(
     input: &mut &'a [ProofPath],
     depth: usize,
     scope: &mut Vec<Binding<'a>>,
-    generics: &[&str],
+    generics: (&[&str], &[(NameId, ExprId)]),
     atom: &impl Fn(&mut Builder, &[ProofPath], &[Binding<'_>]) -> Result<ExprId>,
 ) -> Result<ExprId> {
     ensure!(depth <= 64, "too many nested implications or connectives");
@@ -23,14 +23,9 @@ fn formula<'a>(
         };
         let (domain, rest) = args.split_at(ProofPath::term_len(args)?);
         ensure!(head.arity == 3 && variable.arity == 0, "invalid quantifier");
-        for part in domain {
-            ensure!(
-                matches!(part.text.as_str(), "Nat" | "Int" | "Real")
-                    || part.is_domain_marker()
-                    || generics.contains(&part.text.as_str()),
-                "unknown quantifier domain {}",
-                part.text
-            );
+        let proof_domain = domain[0].is_proof_domain();
+        if !proof_domain && let Some(part) = ProofPath::unknown_domain(domain, generics.0)? {
+            anyhow::bail!("unknown quantifier domain {}", part.text);
         }
         ensure!(
             !scope.iter().flatten().any(|(s, _)| *s == variable.text),
@@ -43,10 +38,16 @@ fn formula<'a>(
         scope.push(Some((&variable.text, ty)));
         let body = formula(b, input, depth + 1, scope, generics, atom)?;
         scope.pop();
-        let kind = if head.text == ProofPath::FORALL {
-            Quantifier::Forall
-        } else {
-            Quantifier::Exists
+        let kind = match head.text.as_str() {
+            ProofPath::STRICT_FORALL => Quantifier::StrictForall,
+            ProofPath::FORALL => Quantifier::Forall,
+            _ if proof_domain => Quantifier::ExistsAt(LevelId(0)),
+            _ if let Some(i) = generics.0.iter().position(|&s| s == domain[0].text)
+                && let Expr::Sort(u) = b.exprs[generics.1[i].1.0] =>
+            {
+                Quantifier::ExistsAt(u)
+            }
+            _ => Quantifier::Exists,
         };
         return b.quantifier(kind, name, ty, body);
     }
@@ -77,7 +78,17 @@ fn formula<'a>(
         let mut args = &tokens[1..];
         let domain = formula(b, &mut args, depth + 1, scope, generics, atom)?;
         if head.text == ProofPath::SET {
-            let set = b.set_const("Set")?;
+            let set = if let Expr::BVar(j) = b.exprs[domain.0]
+                && let Some(i) = (generics.1.len() + scope.len()).checked_sub(j as usize + 1)
+                && i < generics.0.len()
+                && let Expr::Sort(u) = b.exprs[generics.1[i].1.0]
+                && let Level::Succ(base) = b.levels[u.0]
+            {
+                let set = b.path("Set")?;
+                b.node(Expr::Const(set, Box::new([base])))
+            } else {
+                b.set_const("Set")?
+            };
             return Ok(b.apply(set, &[domain]));
         }
         if head.text == ProofPath::PRODUCT {
@@ -232,6 +243,68 @@ impl Pending {
         library: Option<&Pending>,
         options: ProofOptions,
         assist: Option<LeanAssist<'_>>,
+        select: impl FnMut(&str, &ProofPath, Pending) -> Result<Option<usize>>,
+        context: impl FnMut(&str, &ProofCall, Refinement) -> Result<(Refinement, Result<(), String>)>,
+        observe: impl FnMut(&str, StepEvent<'_>, &dyn Fn() -> ProofState),
+    ) -> Result<Self> {
+        let definitions = folds
+            .iter()
+            .map(|(name, fold)| (name.clone(), NatDefinition::Fold(fold.clone())))
+            .collect();
+        Self::with_nat_definitions(
+            items,
+            &definitions,
+            library,
+            options,
+            assist,
+            select,
+            context,
+            observe,
+        )
+    }
+
+    pub fn with_nat_definitions(
+        items: &[(String, Claim<'_>)],
+        folds: &BTreeMap<String, NatDefinition>,
+        library: Option<&Pending>,
+        options: ProofOptions,
+        assist: Option<LeanAssist<'_>>,
+        select: impl FnMut(&str, &ProofPath, Pending) -> Result<Option<usize>>,
+        context: impl FnMut(&str, &ProofCall, Refinement) -> Result<(Refinement, Result<(), String>)>,
+        observe: impl FnMut(&str, StepEvent<'_>, &dyn Fn() -> ProofState),
+    ) -> Result<Self> {
+        Self::elaborate(
+            items, folds, library, None, options, assist, select, context, observe,
+        )
+    }
+
+    /// During bootstrap there is no complete library to look up. Only
+    /// already assembled declarations can be used to elaborate the next set.
+    pub(super) fn from_foundation(
+        seed: Builder,
+        items: &[(String, Claim<'_>)],
+        context: impl FnMut(&str, &ProofCall, Refinement) -> Result<(Refinement, Result<(), String>)>,
+    ) -> Result<Self> {
+        Self::elaborate(
+            items,
+            &BTreeMap::new(),
+            None,
+            Some(seed),
+            AxiomPolicy::AirrStrict.into(),
+            None,
+            |_, call, _| anyhow::bail!("unknown bootstrap strategy {}", call.text),
+            context,
+            |_, _, _| {},
+        )
+    }
+
+    fn elaborate(
+        items: &[(String, Claim<'_>)],
+        folds: &BTreeMap<String, NatDefinition>,
+        library: Option<&Pending>,
+        seed: Option<Builder>,
+        options: ProofOptions,
+        assist: Option<LeanAssist<'_>>,
         mut select: impl FnMut(&str, &ProofPath, Pending) -> Result<Option<usize>>,
         mut context: impl FnMut(
             &str,
@@ -247,81 +320,44 @@ impl Pending {
             options: &options,
         };
         let needs = |uses: fn(&ProofPath) -> bool| items.iter().any(|(_, c)| c.terms().any(uses));
-        let arithmetic = needs(ProofPath::uses_arithmetic_library);
-        let embedded = items.iter().any(|(_, c)| c.uses_embedded_library());
-        let (mut b, nat, eq, refl) = if embedded {
-            // Each suffix continues the indices of the preceding export.
-            // The kernel checks the actual dependencies of the final proof.
-            let mut b = if needs(ProofPath::uses_real_library) {
+        use crate::frontend::LibraryLayer;
+        let bootstrap = seed.is_some();
+        let initial = if bootstrap {
+            LibraryLayer::Integers
+        } else if folds.values().any(|f| f.arity() == 2) {
+            LibraryLayer::IntegerOrder
+        } else {
+            LibraryLayer::Bare
+        };
+        let layer = items
+            .iter()
+            .map(|(_, c)| c.library_layer())
+            .fold(initial, std::cmp::max);
+        let arithmetic = layer >= LibraryLayer::Integers;
+        let (mut b, nat, eq, refl) = if layer != LibraryLayer::Bare {
+            let mut b = if let Some(b) = seed {
+                b
+            } else if layer == LibraryLayer::Real {
                 let env = library.context("Real requires a Mathlib import (use mathlib::Real)")?;
                 Builder {
                     library_terms: env.exprs.len(),
+                    implicit_claims: HashSet::new(),
+                    operators: Default::default(),
                     names: env.names.clone(),
                     levels: env.levels.clone(),
                     exprs: env.exprs.clone(),
                     declarations: env.declarations.clone(),
                     groups: env.groups.clone(),
                 }
-            } else if arithmetic || needs(ProofPath::uses_classical_library) {
-                use std::io::Read;
-                let numbers: &[u8] = if arithmetic {
-                    include_bytes!("integers.ndjson")
-                } else {
-                    &[]
-                };
-                let integer_order: &[u8] = if needs(ProofPath::uses_integer_order_library)
-                    || items.iter().any(|(_, c)| {
-                        c.uses_order()
-                            && c.terms().any(|p| p.text == "Int" || p.is_integer_literal_head())
-                    })
-                {
-                    include_bytes!("integer_order.ndjson")
-                } else {
-                    &[]
-                };
-                let inequalities: &[u8] = if !integer_order.is_empty()
-                    || needs(ProofPath::uses_inequality_library)
-                {
-                    include_bytes!("inequalities.ndjson")
-                } else {
-                    &[]
-                };
-                let counting: &[u8] = if !inequalities.is_empty()
-                    || needs(ProofPath::uses_counting_library)
-                {
-                    include_bytes!("counting.ndjson")
-                } else {
-                    &[]
-                };
-                let naturals: &[u8] = if !counting.is_empty()
-                    || needs(ProofPath::uses_natural_library)
-                {
-                    include_bytes!("naturals.ndjson")
-                } else {
-                    &[]
-                };
-                let distrib: &[u8] = if !naturals.is_empty() || needs(|p| p.text == "Int::mul_add")
-                {
-                    include_bytes!("distributivity.ndjson")
-                } else {
-                    &[]
-                };
-                let data = include_bytes!("order.ndjson")
-                    .as_slice()
-                    .chain(include_bytes!("classical.ndjson").as_slice())
-                    .chain(numbers)
-                    .chain(distrib)
-                    .chain(naturals)
-                    .chain(counting)
-                    .chain(inequalities)
-                    .chain(integer_order);
-                Builder::from(Pending::read(data)?)
             } else {
-                Builder::from(Pending::order_library()?)
+                Builder::from(Pending::builtins(layer)?)
             };
             let mut find = |s: &str| {
                 let name = b.path(s)?;
-                ensure!(b.declarations.contains_key(&name), "missing proof library declaration {s}");
+                ensure!(
+                    b.declarations.contains_key(&name),
+                    "missing proof library declaration {s}"
+                );
                 Ok::<_, anyhow::Error>(name)
             };
             let ids = [find("Nat")?, find("Nat.zero")?, find("Nat.succ")?];
@@ -340,6 +376,32 @@ impl Pending {
             .position(|l| matches!(l, Level::Succ(LevelId(0))))
             .map(LevelId)
             .unwrap_or_else(|| b.level(Level::Succ(LevelId(0))));
+        let perm = needs(|p| p.text == ProofPath::PERM || p.text.starts_with("List::Perm::"));
+        if perm || needs(|p| p.text == ProofPath::LIST || p.is_list_term()) {
+            b.list_family(perm)?;
+            if needs(|p| p.text == "List::length") {
+                b.list_length()?;
+            }
+            if needs(|p| p.text == "List::append") {
+                b.list_append()?;
+            }
+            if needs(|p| p.text == "List::map") {
+                b.list_map()?;
+            }
+            for op in items
+                .iter()
+                .flat_map(|(_, c)| c.terms())
+                .filter_map(ProofPath::list_operation)
+            {
+                b.list_operation(op)?;
+            }
+        }
+        if needs(|p| p.text == "Bool::dichotomy") {
+            b.bool_dichotomy()?;
+        }
+        if needs(|p| matches!(p.text.as_str(), ProofPath::FIN | "Fin::mk" | ".is_lt")) {
+            b.fin_family(nat.data, one)?;
+        }
         let eq = b.node(Expr::Const(eq, Box::new([one])));
         let refl = b.node(Expr::Const(refl, Box::new([one])));
         let (add, mul, integers) = if arithmetic {
@@ -355,20 +417,44 @@ impl Pending {
         };
         for (path, fold) in folds {
             let name = b.path(path)?;
-            b.nat_fold(name, fold, nat, one, add, mul)?;
+            match fold {
+                NatDefinition::Fold(fold) => b.nat_fold(name, fold, nat, one, add, mul)?,
+                NatDefinition::Tail(tail) => b.nat_tail(name, tail, nat, one)?,
+                NatDefinition::Binary { parameters, body } => {
+                    b.nat_binary(name, parameters, body, nat)?
+                }
+            }
         }
         let prop = b.node(Expr::Sort(LevelId(0)));
 
         let sort = b.node(Expr::Sort(one));
         let mut generic = HashSet::new();
         for (i, (path, claim)) in items.iter().enumerate() {
+            if bootstrap {
+                b.library_terms = b.exprs.len();
+            }
+            b.operators.clone_from(&claim.operators);
             let name = b.path(path)?;
             let mut telescope = vec![];
             let mut locals = IndexMap::new();
-            for &param in &claim.generics {
+            let mut levels = Vec::new();
+            for (index, &param) in claim.generics.iter().enumerate() {
                 generic.insert(name);
                 locals.insert(param.to_owned(), telescope.len());
-                telescope.push((b.name(NameId(0), param), sort));
+                let ty = if claim.param_sort != ParameterSort::Fixed {
+                    let u = b.name(NameId(0), &format!("u_{}", index + 1));
+                    levels.push(u);
+                    let level = b.level(Level::Param(u));
+                    let level = if claim.param_sort == ParameterSort::Type {
+                        b.level(Level::Succ(level))
+                    } else {
+                        level
+                    };
+                    b.node(Expr::Sort(level))
+                } else {
+                    sort
+                };
+                telescope.push((b.name(NameId(0), param), ty));
             }
             let term = |b: &mut Builder,
                         tokens: &[ProofPath],
@@ -382,13 +468,8 @@ impl Pending {
                 // numeric parameters occur in the same telescope. The kernel
                 // checks every argument against the selected carrier.
                 let scalar = tokens.iter().find_map(|part| {
-                    let ty = scope
-                        .iter()
-                        .rev()
-                        .flatten()
-                        .find(|(s, _)| *s == part.text)
-                        .map(|(_, ty)| *ty)
-                        .or_else(|| locals.get(&part.text).map(|&i| telescope[i].1));
+                    let ty = operators::local_type(&part.text, locals, telescope, scope)
+                        .map(|(_, ty)| ty);
                     if ty == Some(nat.data)
                         || part.text.as_bytes().first().is_some_and(u8::is_ascii_digit)
                     {
@@ -422,10 +503,14 @@ impl Pending {
                         b.node(Expr::BVar(j as u64))
                     } else if let Some(&j) = locals.get(text) {
                         b.node(Expr::BVar((locals.len() + offset - 1 - j) as u64))
-                    } else if let Some(path) = token.nat_fold() {
+                    } else if let Some(op) = token.nat_binary_operation() {
+                        let name = b.path(op)?;
+                        b.node(Expr::Const(name, Box::new([])))
+                    } else if let Some((path, arity)) = token.nat_definition() {
                         ensure!(
-                            folds.contains_key(path) && token.arity == 1,
-                            "expected a unary Nat definition"
+                            token.arity == arity
+                                && folds.get(path).is_some_and(|f| arity == f.arity()),
+                            "invalid arguments to Nat definition {path}"
                         );
                         let name = b.path(path)?;
                         b.node(Expr::Const(name, Box::new([])))
@@ -433,6 +518,10 @@ impl Pending {
                         match text {
                             "Nat" => nat.data,
                             "Int" => integers.context("missing Int library")?.0,
+                            "Bool" => {
+                                let name = b.path("Bool")?;
+                                b.node(Expr::Const(name, Box::new([])))
+                            }
                             "Real" => b.real_type()?,
                             "Prop" => prop,
                             ProofPath::SET => b.set_const("Set")?,
@@ -491,14 +580,38 @@ impl Pending {
                     &mut input,
                     0,
                     &mut vec![],
-                    &claim.generics,
+                    (&claim.generics, telescope),
                     &|b, atom, scope| {
+                        if atom[0].text == ProofPath::LIST {
+                            return b.list_domain(
+                                &atom[1..],
+                                locals,
+                                telescope,
+                                scope,
+                                nat.data,
+                                integers.map(|t| t.0),
+                            );
+                        }
+                        if atom[0].text == ProofPath::PERM {
+                            return b.list_permutation(atom, locals, telescope, scope, nat.data);
+                        }
+                        let terms = b.resolve_operators(atom, locals, telescope, scope)?;
+                        let atom = terms.as_ref();
+                        if (claim.param_sort != ParameterSort::Fixed
+                            || atom
+                                .iter()
+                                .any(|p| p.is_list_term() || p.text.starts_with("Bool::")))
+                            && let Some(id) =
+                                b.polymorphic_atom(atom, locals, telescope, scope, nat.data)?
+                        {
+                            return Ok(id);
+                        }
                         if let Some(id) =
                             b.typed_relation(atom, locals, telescope, scope, nat.data, eq)?
                         {
                             return Ok(id);
                         }
-                        if (atom[0].subtype_set().is_some()
+                        if (atom[0].is_refined()
                             || atom[0].is_set_relation()
                             || matches!(atom[0].text.as_str(), "==" | "<" | "<=")
                             || atom[0].arity > 0
@@ -516,7 +629,16 @@ impl Pending {
                 Ok(ty)
             };
             for (key, domain) in &claim.binders {
-                let ty = proposition(&mut b, domain, &locals, &telescope)?;
+                let ty = if domain[0].text == ProofPath::FAMILY {
+                    let u = b.name(NameId(0), &format!("u_{}", levels.len() + 1));
+                    levels.push(u);
+                    let level = b.level(Level::Param(u));
+                    let output = b.node(Expr::Sort(level));
+                    let input = proposition(&mut b, &domain[1..], &locals, &telescope)?;
+                    b.pi(NameId(0), input, output)
+                } else {
+                    proposition(&mut b, domain, &locals, &telescope)?
+                };
                 let idx = locals.len();
                 ensure!(
                     locals.insert(key.to_string(), idx).is_none(),
@@ -525,19 +647,28 @@ impl Pending {
                 telescope.push((b.name(NameId(0), key), ty));
             }
             let mut ty = proposition(&mut b, &claim.conclusion, &locals, &telescope)?;
+            let inferred = claim.param_sort != ParameterSort::Fixed || !claim.implicit.is_empty();
             let mut body = match &claim.evidence {
                 ClaimEvidence::Term(parts)
-                    if claim.generics.len() <= 1
+                    if !inferred
+                        && claim.generics.len() <= 1
                         && !claim.uses_order()
                         && !claim.terms().any(|p| {
                             p.uses_arithmetic_library()
+                                || claim
+                                    .operators
+                                    .contains_key(ProofPath::operator_key(&p.text))
+                                || matches!(p.text.as_str(), ProofPath::LIST | ProofPath::PERM)
                                 || p.text == ProofPath::SET
                                 || p.text == ProofPath::PRODUCT
                                 || p.text == ProofPath::FUNCTION
-                                || p.subtype_set().is_some()
+                                || p.text == ProofPath::STRICT_FORALL
+                                || p.is_refined()
                                 || p.is_pair_term()
                         })
-                        && !parts.iter().any(ProofPath::is_logic_rule) =>
+                        && !parts
+                            .iter()
+                            .any(|p| p.is_logic_rule() || b.implicit_claims.contains(&p.text)) =>
                 {
                     Some(term(&mut b, parts, &locals, &telescope, &[])?)
                 }
@@ -561,9 +692,21 @@ impl Pending {
                     None
                 }
             };
-            for (key, domain) in telescope.into_iter().rev() {
-                ty = b.pi(key, domain, ty);
-                body = body.map(|value| b.binder(key, domain, value, BinderInfo::Default, true));
+            if inferred {
+                b.implicit_claims.insert(path.clone());
+            }
+            for (index, (key, domain)) in telescope.into_iter().enumerate().rev() {
+                let implicit = match index.checked_sub(claim.generics.len()) {
+                    None => inferred,
+                    Some(i) => claim.implicit.binary_search(&i).is_ok(),
+                };
+                let info = if implicit {
+                    BinderInfo::Implicit
+                } else {
+                    BinderInfo::Default
+                };
+                ty = b.binder(key, domain, ty, info, false);
+                body = body.map(|value| b.binder(key, domain, value, info, true));
             }
             let kind = match &claim.evidence {
                 ClaimEvidence::Axiom => Kind::Axiom { is_unsafe: false },
@@ -578,7 +721,7 @@ impl Pending {
                     all: vec![name],
                 },
             };
-            b.declare(name, vec![], ty, kind)?;
+            b.declare(name, levels, ty, kind)?;
         }
         Ok(b.pending())
     }
@@ -590,7 +733,7 @@ impl Builder {
             if matches!(&self.names[name.0], Name::Str(NameId(0), s) if s.as_ref() == "Int"))
     }
 
-    // All supported data carriers live in Sort 1.
+    // Default for ordinary data such as Nat.
     pub(super) fn exists_const(&mut self, path: &str) -> Result<ExprId> {
         let name = self.path(path)?;
         let one = self
@@ -599,6 +742,16 @@ impl Builder {
             .position(|l| matches!(l, Level::Succ(LevelId(0))))
             .context("missing Type universe")?;
         Ok(self.node(Expr::Const(name, Box::new([LevelId(one)]))))
+    }
+
+    // Exists ranges over Sort u. A bound such as k < n is in Prop (u = 0).
+    pub(super) fn witness_const(&mut self, path: &str, kind: Quantifier) -> Result<ExprId> {
+        if let Quantifier::ExistsAt(level) = kind {
+            let name = self.path(path)?;
+            Ok(self.node(Expr::Const(name, Box::new([level]))))
+        } else {
+            self.exists_const(path)
+        }
     }
 
     pub(super) fn quantifier(
@@ -611,7 +764,10 @@ impl Builder {
         if kind == Quantifier::Forall {
             return Ok(self.pi(name, domain, body));
         }
-        let exists = self.exists_const("Exists")?;
+        if kind == Quantifier::StrictForall {
+            return Ok(self.binder(name, domain, body, BinderInfo::StrictImplicit, false));
+        }
+        let exists = self.witness_const("Exists", kind)?;
         let predicate = self.binder(name, domain, body, BinderInfo::Default, true);
         Ok(self.apply(exists, &[domain, predicate]))
     }
@@ -643,8 +799,7 @@ impl Builder {
         let value = self.apply(rec, &[motive, base, step, y]);
         let value = self.binder(b, nat.data, value, BinderInfo::Default, true);
         let value = self.binder(a, nat.data, value, BinderInfo::Default, true);
-        let ty = self.pi(b, nat.data, nat.data);
-        let ty = self.pi(a, nat.data, ty);
+        let ty = self.nat_binary_type(nat.data);
         self.declare(
             name,
             vec![],

@@ -1,14 +1,16 @@
 use super::{Compiler, Diagnostic, Instruction, Locals, Operator, Position, Ty};
 use crate::{
     parser::TypeName,
-    rust_crates::{RustFunction, RustType, Signature},
-    value::{Element, native_type_argument},
+    rust_crates::RustType,
+    value::native_type_argument,
 };
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
-};
+#[cfg(feature = "compiler")]
+use crate::{rust_crates::{RustFunction, Signature}, value::Element};
+#[cfg(feature = "compiler")]
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
+#[cfg(feature = "compiler")]
 fn boundary(compiler: &Compiler<'_, '_>, ty: &Ty, input: bool, pos: Position) -> Option<RustType> {
     Some(match ty {
         Ty::I64 | Ty::Usize | Ty::U8 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Null => {
@@ -613,6 +615,7 @@ impl Compiler<'_, '_> {
         Ok(value)
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn rust_block(
         &mut self,
         module: usize,

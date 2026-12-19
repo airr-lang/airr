@@ -1315,6 +1315,19 @@ impl Ty {
         }
     }
 
+    #[cfg(feature = "frontend")]
+    pub(crate) fn shift_message(&self) -> &'static str {
+        match self {
+            Self::U8 => "u8 shift count must be between 0 and 7",
+            Self::RustNumber(RustNumber::U32) => "u32 shift count must be between 0 and 31",
+            Self::RustNumber(RustNumber::U64) => "u64 shift count must be between 0 and 63",
+            Self::Usize if usize::BITS == 32 => "usize shift count must be between 0 and 31",
+            Self::Usize => "usize shift count must be between 0 and 63",
+            _ => "i64 shift count must be between 0 and 63",
+        }
+    }
+
+    #[cfg(feature = "frontend")]
     pub(crate) fn overflow_message(&self) -> &'static str {
         match self {
             Self::Usize => "result outside usize range",
@@ -1327,6 +1340,7 @@ impl Ty {
 }
 
 impl Value {
+    #[cfg(feature = "frontend")]
     pub(crate) fn unsigned(&self) -> Option<u64> {
         Some(match self {
             Self::U8(n) => u64::from(*n),
@@ -1537,6 +1551,19 @@ pub enum ResultDiagnostic {
 }
 
 impl ResultDiagnostic {
+    pub(crate) fn message(self, value: &Value) -> String {
+        match value {
+            Value::String(message) => message.to_string(),
+            Value::Struct(_, fields) if self != Self::Generic => {
+                let Value::String(message) = &fields.0[0] else {
+                    unreachable!("checked index or overflow error")
+                };
+                airr_host_std::propagated_error(self.kind(), message)
+            }
+            _ => value.to_string(),
+        }
+    }
+
     pub fn kind(self) -> &'static str {
         match self {
             Self::Generic => "ResultError",
@@ -1554,7 +1581,7 @@ pub enum IntOp {
     Mul,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "frontend")]
 impl IntOp {
     pub(crate) fn checked(name: &str) -> Option<Self> {
         match name {
@@ -1755,7 +1782,6 @@ impl EnumType {
 }
 
 impl Operator {
-    #[cfg(feature = "compiler")]
     pub(crate) fn integer_method(&self) -> Option<&'static str> {
         use Operator::*;
         Some(match self {
@@ -1776,6 +1802,7 @@ impl Operator {
 
     /// Which operand can be a vector length used as a usize? The checker
     /// still has to establish that the i64 actually comes from a length.
+    #[cfg(feature = "frontend")]
     pub(crate) fn usize_length_operand(&self, left: &Ty, right: &Ty) -> Option<usize> {
         use Operator::*;
         match (self, left, right) {

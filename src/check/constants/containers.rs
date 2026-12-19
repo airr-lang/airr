@@ -34,6 +34,7 @@ fn payload(value: &Value) -> usize {
     match value {
         Value::Vector(_, fields)
         | Value::Hash(_, _, fields)
+        | Value::Closure(_, fields)
         | Value::Struct(_, fields)
         | Value::Variant(_, _, fields) => size(fields.0.iter()),
         Value::String(s) | Value::Nat(s) => s.len(),
@@ -65,6 +66,7 @@ impl Budget {
             if let Value::Variant(_, _, items)
             | Value::Struct(_, items)
             | Value::Vector(_, items)
+            | Value::Closure(_, items)
             | Value::Hash(_, _, items) = v
             {
                 let next = depth + usize::from(matches!(v, Value::Struct(s, _) if s.is_box()));
@@ -85,13 +87,13 @@ impl Budget {
             match value {
                 Value::Vector(..) | Value::Hash(..) | Value::Nat(_) => true,
                 Value::Struct(s, _) if s.is_box() => true,
-                Value::Struct(_, items) | Value::Variant(_, _, items) => {
+                Value::Struct(_, items) | Value::Variant(_, _, items) | Value::Closure(_, items) => {
                     items.0.iter().any(contains_container)
                 }
                 _ => false,
             }
         }
-        if fields.clone().any(contains_container) {
+        if self.script || fields.clone().any(contains_container) {
             self.check_bytes(step, size(fields))?;
         }
         Ok(())
@@ -99,12 +101,20 @@ impl Budget {
 
     pub(super) fn check_bytes(&self, step: &Step, bytes: usize) -> Result<(), Diagnostic> {
         if bytes > self.max_value_bytes || bytes > isize::MAX as usize {
-            let mut error = exceeded(
-                step.pos,
-                "const value size in bytes",
-                "max_value_bytes",
-                self.max_value_bytes,
-            );
+            let mut error = if self.script {
+                Diagnostic::new(
+                    "LimitError",
+                    step.pos,
+                    format!("script value exceeds {} bytes", self.max_value_bytes),
+                )
+            } else {
+                exceeded(
+                    step.pos,
+                    "const value size in bytes",
+                    "max_value_bytes",
+                    self.max_value_bytes,
+                )
+            };
             super::add_callers(&mut error.message, step.caller.as_deref());
             return Err(error);
         }
@@ -189,6 +199,36 @@ pub(super) fn apply(
                 })
             };
             match op {
+                Index if let Value::Vector(selector, positions) = arg(1) => {
+                    if *selector == Element::Bool && positions.0.len() != n {
+                        return Err(Diagnostic::new(
+                            "ShapeError",
+                            step.pos,
+                            format!("mask length {} differs from vector length {n}", positions.0.len()),
+                        ));
+                    }
+                    let mut selected = Vec::new();
+                    let mut bytes = 0usize;
+                    for (i, position) in positions.0.iter().enumerate() {
+                        let slot = match position {
+                            Value::Bool(false) => continue,
+                            Value::Bool(true) => i,
+                            _ => position.array_slot(n).ok_or_else(|| {
+                                Diagnostic::new(
+                                    "IndexError",
+                                    step.pos,
+                                    format!("index {position} outside vector of length {n}"),
+                                )
+                            })?,
+                        };
+                        // Repeated indices can multiply the payload of a single element.
+                        let item = &xs.0[slot];
+                        bytes = bytes.saturating_add(size(std::iter::once(item)));
+                        budget.check_bytes(step, bytes)?;
+                        selected.push(item.clone());
+                    }
+                    return Ok(Some(Value::Vector(el.clone(), Values(selected))));
+                }
                 Index => return Ok(Some(xs.0[index()?].clone())),
                 Indices => {
                     return Ok(Some(Value::Vector(

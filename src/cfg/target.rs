@@ -1,6 +1,6 @@
-use std::sync::LazyLock;
-
+#[cfg(feature = "compiler")]
 pub(crate) fn triple() -> &'static str {
+    use std::sync::LazyLock;
     static TRIPLE: LazyLock<String> = LazyLock::new(|| target_lexicon::HOST.to_string());
     &TRIPLE
 }

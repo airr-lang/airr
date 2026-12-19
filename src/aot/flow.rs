@@ -207,7 +207,7 @@ pub(super) fn write<E>(
             Terminator::Panic(message) => {
                 let step = &values.0[*message];
                 if testing {
-                    let location = format!("{}:{}:{}", step.source, step.pos.line, step.pos.column);
+                    let location = step.artifact_location();
                     writeln!(rust, "{indent}__airr_record_panic({location:?});").unwrap();
                 }
                 let args = panic_arguments(step)

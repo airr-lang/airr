@@ -1,0 +1,195 @@
+use crate::Init::Data::Nat::Basic::{le_add_left, le_add_right, succ_add, succ_ne_zero, zero_add}
+use crate::Init::Data::Nat::Lemmas::add_eq_zero_iff
+
+pub proof fn length_nil<A: Type(_)>() ensures List::length(List::nil(A)) == 0
+by { exact(Eq::refl(0)) }
+
+pub proof fn length_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures List::length(List::cons(x, xs)) == Nat::succ(List::length(xs))
+by { exact(Eq::refl(Nat::succ(List::length(xs)))) }
+
+pub proof fn nil_append<A: Type(_)>(xs: List<A>)
+    ensures List::append(List::nil(A), xs) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn cons_append<A: Type(_)>(x: A, xs: List<A>, ys: List<A>)
+    ensures List::append(List::cons(x, xs), ys) == List::cons(x, List::append(xs, ys))
+by { exact(Eq::refl(List::cons(x, List::append(xs, ys)))) }
+
+pub proof fn append_nil<A: Type(_)>(xs: List<A>)
+    ensures List::append(xs, List::nil(A)) == xs
+by {
+    induction(xs) {
+        nil => { exact(nil_append(List::nil(A))) },
+        cons(x, l, ih) => { rw(cons_append(x, l, List::nil(A)), ih) },
+    }
+}
+
+pub proof fn append_assoc<A: Type(_)>(xs: List<A>, ys: List<A>, zs: List<A>)
+    ensures List::append(List::append(xs, ys), zs) == List::append(xs, List::append(ys, zs))
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), nil_append(List::append(ys, zs))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys), cons_append(x, List::append(l, ys), zs),
+                cons_append(x, l, List::append(ys, zs)), ih)
+        },
+    }
+}
+
+pub proof fn length_singleton<A: Type(_)>(x: A)
+    ensures List::length(List::cons(x, List::nil(A))) == 1
+by { exact(Eq::refl(1)) }
+
+pub proof fn length_pos_of_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures 0 < List::length(List::cons(x, xs))
+by {
+    rw(length_cons(x, xs))
+    exact(Nat::zero_lt_succ(List::length(xs)))
+}
+
+pub proof fn length_append<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures List::length(List::append(xs, ys)) == List::length(xs) + List::length(ys)
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), length_nil(A = A), zero_add(List::length(ys))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys), length_cons(x, List::append(l, ys)), length_cons(x, l),
+                succ_add(List::length(l), List::length(ys)), ih)
+        },
+    }
+}
+
+pub proof fn length_eq_zero_iff<A: Type(_)>(xs: List<A>)
+    ensures List::length(xs) == 0 <-> xs == List::nil(A)
+by {
+    apply(Iff::intro)
+    cases(xs) {
+        nil => {
+            intro(h)
+            exact(Eq::refl(List::nil(A)))
+        },
+        cons(x, l) => {
+            intro(h)
+            bad: Nat::succ(List::length(l)) == 0 := Eq::trans(Eq::symm(length_cons(x, l)), h)
+            exact(False::elim(succ_ne_zero(List::length(l), bad)))
+        },
+    }
+    intro(empty)
+    rw(empty, length_nil(A = A))
+}
+
+pub proof fn length_le_append_left<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures List::length(xs) <= List::length(List::append(xs, ys))
+by {
+    rw(length_append(xs, ys))
+    exact(le_add_right(List::length(xs), List::length(ys)))
+}
+
+pub proof fn length_le_append_right<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures List::length(ys) <= List::length(List::append(xs, ys))
+by {
+    rw(length_append(xs, ys))
+    exact(le_add_left(List::length(ys), List::length(xs)))
+}
+
+pub proof fn append_eq_nil_iff<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    ensures List::append(xs, ys) == List::nil(A) <-> xs == List::nil(A) && ys == List::nil(A)
+by {
+    apply(Iff::intro)
+    intro(empty)
+    len: List::length(List::append(xs, ys)) == 0 := Iff::mpr(length_eq_zero_iff(List::append(xs, ys)), empty)
+    both: List::length(xs) + List::length(ys) == 0 := Eq::trans(Eq::symm(length_append(xs, ys)), len)
+    apply(And::intro)
+    exact(Iff::mp(length_eq_zero_iff(xs), And::left(Iff::mp(add_eq_zero_iff, both))))
+    exact(Iff::mp(length_eq_zero_iff(ys), And::right(Iff::mp(add_eq_zero_iff, both))))
+    intro(parts)
+    rw(And::left(parts), And::right(parts), nil_append(List::nil(A)))
+}
+
+pub proof fn map_nil<A: Type(_), B: Type(_)>(f: fn(A) -> B)
+    ensures List::map(f, List::nil(A)) == List::nil(B)
+by { exact(Eq::refl(List::nil(B))) }
+
+pub proof fn map_cons<A: Type(_), B: Type(_)>(f: fn(A) -> B, x: A, xs: List<A>)
+    ensures List::map(f, List::cons(x, xs)) == List::cons(f(x), List::map(f, xs))
+by { exact(Eq::refl(List::cons(f(x), List::map(f, xs)))) }
+
+pub proof fn length_map<A: Type(_), B: Type(_)>(f: fn(A) -> B, xs: List<A>)
+    ensures List::length(List::map(f, xs)) == List::length(xs)
+by {
+    induction(xs) {
+        nil => {
+            rw(map_nil(f))
+            exact(Eq::refl(0))
+        },
+        cons(x, l, ih) => {
+            rw(map_cons(f, x, l), length_cons(f(x), List::map(f, l)), length_cons(x, l), ih)
+        },
+    }
+}
+
+pub proof fn map_append<A: Type(_), B: Type(_)>(f: fn(A) -> B, xs: List<A>, ys: List<A>)
+    ensures List::map(f, List::append(xs, ys)) == List::append(List::map(f, xs), List::map(f, ys))
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys), map_nil(f), nil_append(List::map(f, ys))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys), map_cons(f, x, List::append(l, ys)), map_cons(f, x, l),
+                cons_append(f(x), List::map(f, l), List::map(f, ys)), ih)
+        },
+    }
+}
+
+pub proof fn map_id<A: Type(_)>(xs: List<A>)
+    ensures List::map(|x| x, xs) == xs
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(List::nil(A))) },
+        cons(x, l, ih) => {
+            rw(map_cons(|k| k, x, l), ih)
+            exact(Eq::refl(List::cons(x, l)))
+        },
+    }
+}
+
+pub proof fn map_map<A: Type(_), B: Type(_), C: Type(_)>(g: fn(B) -> C, f: fn(A) -> B, xs: List<A>)
+    ensures List::map(g, List::map(f, xs)) == List::map(|x| g(f(x)), xs)
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(List::nil(C))) },
+        cons(x, l, ih) => {
+            rw(map_cons(f, x, l), map_cons(g, f(x), List::map(f, l)), map_cons(|k| g(f(k)), x, l), ih)
+            exact(Eq::refl(List::cons(g(f(x)), List::map(|k| g(f(k)), l))))
+        },
+    }
+}
+
+pub proof fn map_congr<A: Type(_), B: Type(_)>(implicit f: fn(A) -> B, implicit g: fn(A) -> B, xs: List<A>)
+    requires h: forall |a: A| f(a) == g(a)
+    ensures List::map(f, xs) == List::map(g, xs)
+by {
+    induction(xs) {
+        nil => { rw(map_nil(f), map_nil(g)) },
+        cons(x, l, ih) => { rw(map_cons(f, x, l), map_cons(g, x, l), h(x), ih) },
+    }
+}
+
+pub mod Perm {
+    # Forward the two proofs to the constructor of List.Perm.
+    pub proof fn trans<α: Type(_)>(implicit l₁: List<α>, implicit l₂: List<α>, implicit l₃: List<α>)
+        requires h₁: List::Perm(l₁, l₂)
+        requires h₂: List::Perm(l₂, l₃)
+        ensures List::Perm(l₁, l₃)
+    by { exact(List::Perm::trans(h₁, h₂)) }
+
+    # Pointwise equality of occurrence counts.
+    pub proof fn count_trans<A: Type>(a: fn(A) -> Nat, b: fn(A) -> Nat, c: fn(A) -> Nat)
+        requires first: forall |x: A| a(x) == b(x)
+        requires second: forall |x: A| b(x) == c(x)
+        ensures forall |x: A| a(x) == c(x)
+    by {
+        intro(x)
+        rw(first(x), second(x))
+    }
+}

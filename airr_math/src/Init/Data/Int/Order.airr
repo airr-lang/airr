@@ -1,0 +1,472 @@
+use super::Lemmas::{
+    add_comm, add_neg_cancel, add_sub_cancel, convert, mul_comm, mul_neg, mul_one, natCast_add,
+    natCast_mul, natCast_succ, neg_add, neg_add_cancel, neg_neg, neg_zero, sub_add_cancel,
+    sub_eq_add_neg, zero_add, zero_mul, zero_sub
+}
+use crate::Init::Data::Nat::Basic::{le_dest, le_intro, lt_of_succ_le, succ_le_of_lt, succ_ne_zero}
+
+pub proof fn natCast_inj(implicit a: Nat, implicit b: Nat)
+    ensures (Int::ofNat(a) == Int::ofNat(b)) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(Int::ofNat::inj(h))
+    intro(same)
+    rw(same)
+}
+
+pub proof fn natCast_le(implicit a: Nat, implicit b: Nat)
+    ensures (Int::ofNat(a) <= Int::ofNat(b)) <-> (a <= b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, Int::le::dest(h))
+    intro(k, sum)
+    apply(le_intro(k = k))
+    apply(Int::ofNat::inj)
+    rw(natCast_add(a, k))
+    exact(sum)
+    intro(le)
+    apply(Exists::elim, le_dest(le))
+    intro(i, split)
+    apply(Int::le::intro, i)
+    rw(natCast_add(a, i).symm(), split)
+}
+
+pub proof fn lt_iff_add_one_le(implicit a: Int, implicit b: Int)
+    ensures (a < b) <-> (a + 1 <= b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    convert(h)
+    intro(le)
+    convert(le)
+}
+
+pub proof fn natCast_lt(implicit a: Nat, implicit b: Nat)
+    ensures (Int::ofNat(a) < Int::ofNat(b)) <-> (a < b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    hle: Int::ofNat(a) + 1 <= Int::ofNat(b) := Iff::mp(lt_iff_add_one_le, h)
+    apply(lt_of_succ_le)
+    apply(Iff::mp(natCast_le))
+    rw(natCast_succ(a))
+    exact(hle)
+    intro(lt)
+    apply(Iff::mpr(lt_iff_add_one_le))
+    rw(natCast_succ(a).symm())
+    exact(Iff::mpr(natCast_le, succ_le_of_lt(lt)))
+}
+
+pub proof fn add_le_add_right(implicit a: Int, implicit b: Int)
+    requires h: a <= b
+    ensures forall |c: Int| a + c <= b + c
+by {
+    intro(c)
+    rw(add_comm(a, c), add_comm(b, c))
+    exact(Int::add_le_add_left(h, c))
+}
+
+pub proof fn add_le_add_iff_right(implicit a: Int, implicit b: Int, c: Int)
+    ensures a + c <= b + c <-> a <= b
+by {
+    apply(Iff::intro)
+    intro(both)
+    rw(add_sub_cancel(a, c).symm(), add_sub_cancel(b, c).symm(),
+        sub_eq_add_neg(a + c, c), sub_eq_add_neg(b + c, c))
+    exact(add_le_add_right(both, -c))
+    intro(h)
+    exact(add_le_add_right(h, c))
+}
+
+pub proof fn sub_nonneg(implicit a: Int, implicit b: Int)
+    ensures 0 <= a - b <-> b <= a
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(zero_add(b).symm(), sub_add_cancel(a, b).symm())
+    exact(add_le_add_right(h, b))
+    intro(le)
+    apply(Iff::mp(add_le_add_iff_right(b)))
+    rw(zero_add(b), sub_add_cancel(a, b))
+    exact(le)
+}
+
+pub proof fn sub_nonpos(implicit a: Int, implicit b: Int)
+    ensures a - b <= 0 <-> a <= b
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(zero_add(b).symm(), sub_add_cancel(a, b).symm())
+    exact(add_le_add_right(h, b))
+    intro(le)
+    apply(Iff::mp(add_le_add_iff_right(b)))
+    rw(zero_add(b), sub_add_cancel(a, b))
+    exact(le)
+}
+
+pub proof fn neg_le_neg(implicit a: Int, implicit b: Int)
+    requires h: a <= b
+    ensures -b <= -a
+by {
+    apply(Iff::mp(add_le_add_iff_right(b)))
+    rw(neg_add_cancel(b), add_comm(-a, b), sub_eq_add_neg(b, a).symm())
+    exact(Iff::mpr(sub_nonneg, h))
+}
+
+pub proof fn neg_le_neg_iff(implicit a: Int, implicit b: Int)
+    ensures -a <= -b <-> b <= a
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(b).symm(), neg_neg(a).symm())
+    exact(neg_le_neg(h))
+    intro(le)
+    exact(neg_le_neg(le))
+}
+
+pub proof fn neg_nonneg(implicit a: Int) ensures 0 <= -a <-> a <= 0
+by { rw(zero_sub(a).symm()) exact(sub_nonneg) }
+
+pub proof fn mul_le_mul_of_nonneg_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires pos: 0 <= c
+    ensures c * a <= c * b
+by { exact(Int::mul_le_mul_of_nonneg_left(h, pos)) }
+
+pub proof fn mul_le_mul_of_nonneg_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires pos: 0 <= c
+    ensures a * c <= b * c
+by { exact(Int::mul_le_mul_of_nonneg_right(h, pos)) }
+
+pub proof fn mul_le_mul_of_nonpos_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires neg: c <= 0
+    ensures b * c <= a * c
+by {
+    apply(Iff::mp(neg_le_neg_iff))
+    rw(mul_neg(a, c).symm(), mul_neg(b, c).symm())
+    exact(mul_le_mul_of_nonneg_right(h, Iff::mpr(neg_nonneg, neg)))
+}
+
+pub proof fn mul_le_mul_of_nonpos_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires neg: c <= 0
+    ensures c * b <= c * a
+by {
+    rw(mul_comm(c, b), mul_comm(c, a))
+    exact(mul_le_mul_of_nonpos_right(h, neg))
+}
+
+pub proof fn mul_nonneg(implicit a: Int, implicit b: Int)
+    requires ha: 0 <= a
+    requires hb: 0 <= b
+    ensures 0 <= a * b
+by {
+    rw(zero_mul(b).symm())
+    exact(mul_le_mul_of_nonneg_right(ha, hb))
+}
+
+pub proof fn mul_nonneg_of_nonpos_of_nonpos(implicit a: Int, implicit b: Int)
+    requires ha: a <= 0
+    requires hb: b <= 0
+    ensures 0 <= a * b
+by {
+    rw(zero_mul(b).symm())
+    exact(mul_le_mul_of_nonpos_right(ha, hb))
+}
+
+pub proof fn one_le_of_pos(implicit a: Int)
+    requires h: 0 < a
+    ensures 1 <= a
+by { convert(h) }
+
+proof fn succ_mul(a: Int, b: Int) ensures (a + 1) * b == a * b + b
+by { rw(mul_comm(a + 1, b), Int::mul_add(b, a, 1), mul_one(b), mul_comm(b, a)) }
+
+pub proof fn mul_lt_mul_of_pos_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a < b
+    requires pos: 0 < c
+    ensures a * c < b * c
+by {
+    apply(Iff::mpr(lt_iff_add_one_le))
+    apply(Int::le_trans, Int::add_le_add_left(one_le_of_pos(pos), a * c))
+    rw(succ_mul(a, c).symm())
+    exact(mul_le_mul_of_nonneg_right(Iff::mp(lt_iff_add_one_le, h), Int::le_of_lt(pos)))
+}
+
+pub proof fn mul_lt_mul_of_pos_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a < b
+    requires pos: 0 < c
+    ensures c * a < c * b
+by {
+    rw(mul_comm(c, a), mul_comm(c, b))
+    exact(mul_lt_mul_of_pos_right(h, pos))
+}
+
+pub proof fn mul_pos(implicit a: Int, implicit b: Int)
+    requires ha: 0 < a
+    requires hb: 0 < b
+    ensures 0 < a * b
+by {
+    rw(zero_mul(b).symm())
+    exact(mul_lt_mul_of_pos_right(ha, hb))
+}
+
+pub proof fn mul_le_mul_iff_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires pos: 0 < c
+    ensures a * c <= b * c <-> a <= b
+by {
+    apply(Iff::intro)
+    intro(w)
+    exact(Int::le_of_mul_le_mul_right(w, pos))
+    intro(h)
+    exact(mul_le_mul_of_nonneg_right(h, Int::le_of_lt(pos)))
+}
+
+pub proof fn mul_le_mul_iff_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires pos: 0 < c
+    ensures c * a <= c * b <-> a <= b
+by { rw(mul_comm(c, a), mul_comm(c, b)) exact(mul_le_mul_iff_right(pos)) }
+
+pub proof fn neg_lt_neg(implicit a: Int, implicit b: Int)
+    requires h: a < b
+    ensures -b < -a
+by {
+    apply(Iff::mpr(lt_iff_add_one_le))
+    rw(sub_add_cancel(-a, 1).symm(), sub_eq_add_neg(-a, 1), neg_add(a, 1).symm())
+    exact(add_le_add_right(neg_le_neg(Iff::mp(lt_iff_add_one_le, h)), 1))
+}
+
+pub proof fn neg_lt_neg_iff(implicit a: Int, implicit b: Int)
+    ensures -a < -b <-> b < a
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(b).symm(), neg_neg(a).symm())
+    exact(neg_lt_neg(h))
+    intro(lt)
+    exact(neg_lt_neg(lt))
+}
+
+pub proof fn neg_pos(implicit a: Int) ensures 0 < -a <-> a < 0
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(a).symm(), neg_zero().symm())
+    exact(neg_lt_neg(h))
+    intro(lt)
+    rw(neg_zero().symm())
+    exact(neg_lt_neg(lt))
+}
+
+pub proof fn mul_lt_mul_of_neg_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a < b
+    requires neg: c < 0
+    ensures b * c < a * c
+by {
+    apply(Iff::mp(neg_lt_neg_iff))
+    rw(mul_neg(a, c).symm(), mul_neg(b, c).symm())
+    exact(mul_lt_mul_of_pos_right(h, Iff::mpr(neg_pos, neg)))
+}
+
+pub proof fn mul_lt_mul_of_neg_left(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a < b
+    requires neg: c < 0
+    ensures c * b < c * a
+by {
+    rw(mul_comm(c, b), mul_comm(c, a))
+    exact(mul_lt_mul_of_neg_right(h, neg))
+}
+
+pub proof fn sub_pos(implicit a: Int, implicit b: Int)
+    ensures 0 < a - b <-> b < a
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Iff::mpr(lt_iff_add_one_le))
+    apply(Iff::mp(add_le_add_iff_right(-b)))
+    rw(Int::add_assoc(b, 1, -b), add_comm(1, -b), Int::add_assoc(b, -b, 1).symm(),
+        add_neg_cancel(b), sub_eq_add_neg(a, b).symm())
+    exact(Iff::mp(lt_iff_add_one_le, h))
+    intro(lt)
+    apply(Iff::mpr(lt_iff_add_one_le))
+    apply(Iff::mp(add_le_add_iff_right(b)))
+    rw(zero_add(1), add_comm(1, b), sub_add_cancel(a, b))
+    exact(Iff::mp(lt_iff_add_one_le, lt))
+}
+
+pub proof fn natAbs_ofNat(n: Nat) ensures Int::natAbs(Int::ofNat(n)) == n
+by { exact(Eq::refl(n)) }
+
+pub proof fn natAbs_negSucc(n: Nat) ensures Int::natAbs(Int::negSucc(n)) == Nat::succ(n)
+by { exact(Eq::refl(Nat::succ(n))) }
+
+pub proof fn natAbs_negOfNat(n: Nat) ensures Int::natAbs(Int::negOfNat(n)) == n
+by {
+    cases(n) {
+        zero => { exact(Eq::refl(0)) },
+        succ(k) => { exact(Eq::refl(Nat::succ(k))) },
+    }
+}
+
+pub proof fn natAbs_neg(a: Int) ensures Int::natAbs(-a) == Int::natAbs(a)
+by {
+    cases(a) {
+        ofNat(n) => {
+            cases(n) {
+                zero => { exact(Eq::refl(0)) },
+                succ(k) => { exact(Eq::refl(Nat::succ(k))) },
+            }
+        },
+        negSucc(n) => { exact(Eq::refl(Nat::succ(n))) },
+    }
+}
+
+pub proof fn natAbs_eq_zero(implicit a: Int) ensures Int::natAbs(a) == 0 <-> a == 0
+by {
+    apply(Iff::intro)
+    cases(a) {
+        ofNat(n) => {
+            rw(natAbs_ofNat(n))
+            intro(h)
+            rw(h)
+        },
+        negSucc(n) => {
+            rw(natAbs_negSucc(n))
+            intro(h)
+            exact(False::elim(succ_ne_zero(n, h)))
+        },
+    }
+    intro(eq)
+    rw(eq)
+    exact(Eq::refl(0))
+}
+
+pub proof fn natAbs_mul(a: Int, b: Int)
+    ensures Int::natAbs(a * b) == Int::natAbs(a) * Int::natAbs(b)
+by {
+    cases(a) {
+        ofNat(m) => {
+            cases(b) {
+                ofNat(n) => { exact(Eq::refl(m * n)) },
+                negSucc(n) => {
+                    rw(natAbs_ofNat(m), natAbs_negSucc(n))
+                    simp_only()
+                    exact(natAbs_negOfNat(m * Nat::succ(n)))
+                },
+            }
+        },
+        negSucc(m) => {
+            cases(b) {
+                ofNat(n) => {
+                    rw(natAbs_negSucc(m), natAbs_ofNat(n))
+                    simp_only()
+                    exact(natAbs_negOfNat(Nat::succ(m) * n))
+                },
+                negSucc(n) => { exact(Eq::refl(Nat::succ(m) * Nat::succ(n))) },
+            }
+        },
+    }
+}
+
+pub proof fn natCast_nonneg(n: Nat) ensures 0 <= Int::ofNat(n)
+by { apply(Int::le::intro, n) exact(zero_add(Int::ofNat(n))) }
+
+pub proof fn eq_natAbs_of_nonneg(implicit a: Int)
+    requires h: 0 <= a
+    ensures a == Int::ofNat(Int::natAbs(a))
+by {
+    apply(Exists::elim, Int::le::dest(h))
+    intro(n, distance)
+    rw(distance.symm(), zero_add(Int::ofNat(n)), natAbs_ofNat(n))
+}
+
+pub proof fn toNat_ofNat(n: Nat) ensures Int::toNat(Int::ofNat(n)) == n
+by { exact(Eq::refl(n)) }
+
+pub proof fn toNat_negSucc(n: Nat) ensures Int::toNat(Int::negSucc(n)) == 0
+by { exact(Eq::refl(0)) }
+
+pub proof fn toNat_of_nonneg(implicit a: Int)
+    requires h: 0 <= a
+    ensures Int::ofNat(Int::toNat(a)) == a
+by {
+    apply(Exists::elim, Int::le::dest(h))
+    intro(n, distance)
+    rw(distance.symm(), zero_add(Int::ofNat(n)), toNat_ofNat(n))
+}
+
+pub proof fn toNat_of_nonpos(implicit a: Int)
+    requires h: a <= 0
+    ensures Int::toNat(a) == 0
+by {
+    apply(Exists::elim, Int::le::dest(Iff::mpr(neg_nonneg, h)))
+    intro(n, distance)
+    rw(neg_neg(a).symm(), distance.symm(), zero_add(Int::ofNat(n)))
+    cases(n) {
+        zero => { exact(Eq::refl(0)) },
+        succ(k) => { exact(Eq::refl(0)) },
+    }
+}
+
+pub proof fn abs_eq_natAbs(a: Int) ensures Int::abs(a) == Int::ofNat(Int::natAbs(a))
+by { exact(Eq::refl(Int::ofNat(Int::natAbs(a)))) }
+
+pub proof fn abs_nonneg(a: Int) ensures 0 <= Int::abs(a)
+by { rw(abs_eq_natAbs(a)) exact(natCast_nonneg(Int::natAbs(a))) }
+
+pub proof fn abs_of_nonneg(implicit a: Int)
+    requires h: 0 <= a
+    ensures Int::abs(a) == a
+by { rw(abs_eq_natAbs(a)) exact(Eq::symm(eq_natAbs_of_nonneg(h))) }
+
+pub proof fn abs_neg(a: Int) ensures Int::abs(-a) == Int::abs(a)
+by { rw(abs_eq_natAbs(-a), natAbs_neg(a), abs_eq_natAbs(a)) }
+
+pub proof fn abs_of_nonpos(implicit a: Int)
+    requires h: a <= 0
+    ensures Int::abs(a) == -a
+by { rw(abs_neg(a).symm(), abs_of_nonneg(Iff::mpr(neg_nonneg, h))) }
+
+pub proof fn abs_mul(a: Int, b: Int) ensures Int::abs(a * b) == Int::abs(a) * Int::abs(b)
+by {
+    rw(abs_eq_natAbs(a * b), natAbs_mul(a, b), natCast_mul(Int::natAbs(a), Int::natAbs(b)),
+        abs_eq_natAbs(a), abs_eq_natAbs(b))
+}
+
+pub proof fn le_abs_self(a: Int) ensures a <= Int::abs(a)
+by {
+    apply(Or::elim, Int::le_total(0, a))
+    intro(pos)
+    rw(abs_of_nonneg(pos))
+    exact(Int::le_refl(a))
+    intro(neg)
+    exact(Int::le_trans(neg, abs_nonneg(a)))
+}
+
+pub proof fn neg_le_abs(a: Int) ensures -a <= Int::abs(a)
+by { rw(abs_neg(a).symm()) exact(le_abs_self(-a)) }
+
+pub proof fn abs_add_le(a: Int, b: Int)
+    ensures Int::abs(a + b) <= Int::abs(a) + Int::abs(b)
+by {
+    apply(Or::elim, Int::le_total(0, a + b))
+    intro(pos)
+    rw(abs_of_nonneg(pos))
+    exact(Int::le_trans(add_le_add_right(le_abs_self(a), b), Int::add_le_add_left(le_abs_self(b), Int::abs(a))))
+    intro(neg)
+    rw(abs_of_nonpos(neg), neg_add(a, b))
+    exact(Int::le_trans(add_le_add_right(neg_le_abs(a), -b), Int::add_le_add_left(neg_le_abs(b), Int::abs(a))))
+}
+
+pub proof fn natAbs_add_le(a: Int, b: Int)
+    ensures Int::natAbs(a + b) <= Int::natAbs(a) + Int::natAbs(b)
+by {
+    apply(Iff::mp(natCast_le))
+    rw(natCast_add(Int::natAbs(a), Int::natAbs(b)), abs_eq_natAbs(a).symm(),
+        abs_eq_natAbs(b).symm(), abs_eq_natAbs(a + b).symm())
+    exact(abs_add_le(a, b))
+}

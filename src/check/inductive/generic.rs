@@ -80,6 +80,7 @@ impl Families {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn emit(
     project: &Project<'_>,
     owner: usize,

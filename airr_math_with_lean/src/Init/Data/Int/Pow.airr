@@ -1,0 +1,77 @@
+use airr_math::Init::Prelude::{if_pos, if_neg}
+pub use airr_math::Int::pow_one
+use airr_math::Nat::{add_succ, add_zero, pow_succ as nat_pow_succ}
+use super::Lemmas::mul_one
+
+pub proof fn pow_add(a: Int, m: Nat, n: Nat)
+    ensures Int::pow(a, m + n) == Int::pow(a, m) * Int::pow(a, n)
+by {
+    induction(n) {
+        zero => {
+            rw(add_zero(m), Int::pow_zero(a), mul_one(Int::pow(a, m)))
+        },
+        succ(k, ih) => {
+            rw(add_succ(m, k), Int::pow_succ(a, m + k), Int::pow_succ(a, k),
+                ih, Int::mul_assoc(Int::pow(a, m), Int::pow(a, k), a))
+        },
+    }
+}
+
+# The two parity tests use different syntactic forms in Init. Specialize
+# their implicit parameters before checking the conversion to a common form.
+const fn specialize(mut ctx: ProofContext, args: Vec<Expr>) -> Result<Null, ProofError> {
+    term := args[0]
+    for (i in 1..length(args)) {
+        term = ctx.mk_app(term, args[i])?
+    }
+    ctx.close_main_goal(term)
+}
+
+proof fn next_even(n: Nat) ensures (Nat::succ(n) % 2 == 0) <-> (n % 2 == 1)
+by { specialize(Nat::succ_mod_succ_eq_zero_iff, n, 1) }
+
+proof fn odd(n: Nat) ensures !(n % 2 == 0) <-> (n % 2 == 1)
+by { specialize(Nat::mod_two_not_eq_zero, n) }
+
+proof fn next_odd(implicit n: Nat)
+    requires h: n % 2 == 0
+    ensures !(Nat::succ(n) % 2 == 0)
+by {
+    intro(e)
+    no: !(n % 2 == 0) := Iff::mpr(odd(n), Iff::mp(next_even(n), e))
+    exact(no(h))
+}
+
+proof fn even_power(m: Nat, implicit n: Nat)
+    requires h: n % 2 == 0
+    ensures Int::pow(Int::negSucc(m), n) == Int::ofNat(Nat::pow(Nat::succ(m), n))
+by {
+    if_pos(Nat::decEq(n % 2, 0), h, Int::ofNat(Nat::pow(Nat::succ(m), n)),
+        Int::negOfNat(Nat::pow(Nat::succ(m), n)))
+}
+
+proof fn odd_power(m: Nat, implicit n: Nat)
+    requires h: !(n % 2 == 0)
+    ensures Int::pow(Int::negSucc(m), n) == Int::negOfNat(Nat::pow(Nat::succ(m), n))
+by {
+    if_neg(Nat::decEq(n % 2, 0), h, Int::ofNat(Nat::pow(Nat::succ(m), n)),
+        Int::negOfNat(Nat::pow(Nat::succ(m), n)))
+}
+
+# For a negative base the successor flips the sign of the power.
+pub proof fn pow_succ(a: Int, n: Nat)
+    ensures Int::pow(a, Nat::succ(n)) == Int::pow(a, n) * a
+by {
+    cases(a) {
+        ofNat(m) => { exact(Eq::refl(Int::ofNat(Nat::pow(m, Nat::succ(n))))) },
+        negSucc(m) => {
+            apply(Or::elim, Nat::mod_two_eq_zero_or_one(n))
+            intro(even)
+            rw(odd_power(m, next_odd(even)), even_power(m, even), nat_pow_succ(Nat::succ(m), n))
+            simp_only()
+            intro(one)
+            rw(even_power(m, Iff::mpr(next_even(n), one)), odd_power(m, Iff::mpr(odd(n), one)),
+                Int::negOfNat_mul_negSucc(m, Nat::pow(Nat::succ(m), n)), nat_pow_succ(Nat::succ(m), n))
+        },
+    }
+}

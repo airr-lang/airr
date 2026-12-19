@@ -171,8 +171,9 @@ impl Builder {
         let family = self.name(root, "Eq");
         let ctor = self.name(family, "refl");
         let rec = self.name(family, "rec");
-        let [u, m, alpha, a, b, motive, minor, h] =
-            ["u_1", "u", "α", "a", "b", "motive", "refl", "t"].map(|s| self.name(root, s));
+        let [u, m, alpha, arg, motive, minor, h] =
+            ["u_1", "u", "α", "a", "motive", "refl", "t"].map(|s| self.name(root, s));
+        let anonymous = self.hygienic_binder("a");
         let level = self.level(Level::Param(u));
         let output = self.level(Level::Param(m));
         let sort = self.node(Expr::Sort(level));
@@ -181,33 +182,34 @@ impl Builder {
         let v = [0, 1, 2, 3, 4].map(|i| self.node(Expr::BVar(i)));
         let eq = self.node(Expr::Const(family, Box::new([level])));
         let refl = self.node(Expr::Const(ctor, Box::new([level])));
-        let ty = self.pi(b, v[1], prop);
-        let ty = self.pi(a, v[0], ty);
+        let ty = self.pi(anonymous, v[1], prop);
+        let ty = self.pi(anonymous, v[0], ty);
         let ty = self.binder(alpha, sort, ty, Implicit, false);
         let intro = self.apply(eq, &[v[1], v[0], v[0]]);
-        let intro = self.pi(a, v[0], intro);
+        let intro = self.pi(arg, v[0], intro);
         let intro = self.binder(alpha, sort, intro, Implicit, false);
 
         // A, a, motive : (b : A) → Eq A a b → Sort m,
         // minor : motive a (refl A a), b, h : Eq A a b ⊢ motive b h
         let evidence = self.apply(eq, &[v[2], v[1], v[0]]);
         let result = self.pi(h, evidence, target);
-        let motive_ty = self.pi(b, v[1], result);
+        let motive_ty = self.pi(anonymous, v[1], result);
         let same = self.apply(refl, &[v[2], v[1]]);
         let minor_ty = self.apply(v[0], &[v[1], same]);
         let major_ty = self.apply(eq, &[v[4], v[3], v[0]]);
         let result = self.apply(v[3], &[v[1], v[0]]);
         let result = self.pi(h, major_ty, result);
-        let mut rec_ty = self.binder(b, v[3], result, Implicit, false);
+        let mut rec_ty = self.binder(anonymous, v[3], result, Implicit, false);
         let mut rhs = v[0];
         for (name, domain, info) in [
             (minor, minor_ty, Default),
             (motive, motive_ty, Implicit),
-            (a, v[0], Implicit),
+            (anonymous, v[0], Implicit),
             (alpha, sort, Implicit),
         ] {
             rec_ty = self.binder(name, domain, rec_ty, info, false);
-            rhs = self.binder(name, domain, rhs, Default, true);
+            let visibility = if name == alpha { Implicit } else { Default };
+            rhs = self.binder(name, domain, rhs, visibility, true);
         }
         self.group(Signature {
             family,

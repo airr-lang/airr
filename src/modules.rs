@@ -1,16 +1,22 @@
 mod associated;
 mod axioms;
+#[cfg(feature = "compiler")]
 pub(crate) use axioms::update_axiom;
 mod derive;
 mod docs;
 mod exports;
+#[cfg(feature = "compiler")]
 mod features;
 mod implementations;
 mod inherent;
+pub(crate) mod instances;
 mod manifest;
 mod proof;
+#[cfg(feature = "compiler")]
 mod session;
-pub(crate) use session::{Parsed, SessionFiles};
+#[cfg(feature = "compiler")]
+pub(crate) use session::SessionFiles;
+#[cfg(feature = "compiler")]
 use crate::workspace::Inputs;
 mod traits;
 mod types;
@@ -40,12 +46,16 @@ use crate::{
     value::{NativeType, RecordType, Ty},
 };
 use docs::{attach_doc, doc_tests};
-pub(crate) use manifest::{Comptime, Manifest};
+pub(crate) use manifest::Comptime;
+#[cfg(feature = "compiler")]
+pub(crate) use manifest::Manifest;
+#[cfg(feature = "compiler")]
 pub use manifest::library_entry;
+#[cfg(feature = "compiler")]
+use std::fs;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -59,8 +69,11 @@ fn module_error(pos: Position, message: impl Into<String>) -> Diagnostic {
 pub enum Item {
     ArenaNew(usize),
     Module(usize),
+    #[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "only the Rust loader creates these items"))]
     RustCrate(usize),
+    #[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "only the Rust loader creates these items"))]
     RustDeclaration(usize),
+    #[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "only the Rust loader creates these items"))]
     RustFunction(usize),
     Constant(usize, usize),
     Proof(usize, usize),
@@ -83,12 +96,14 @@ pub enum Item {
     Primitive(usize, usize),
 }
 
+#[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "the checker tracks proof availability; only native export reads the evidence"))]
 pub(crate) enum CheckedProof<'a> {
     Axiom,
     Local(airr_proof_ir::Proof<'a>),
     Solved(Box<airr_proof_ir::Solution>),
 }
 
+#[cfg(feature = "compiler")]
 impl CheckedProof<'_> {
     pub(crate) fn emit(&self) -> anyhow::Result<String> {
         match self {
@@ -106,6 +121,8 @@ pub struct Module<'a> {
     pub(crate) bindings_checked: Option<Rc<std::cell::Cell<bool>>>,
     pub(crate) source_text: &'a str,
     pub source: Rc<str>,
+    /// Portable name for generated code. Keep the original for local lookups and diagnostics.
+    pub(crate) artifact_source: Rc<str>,
     pub name: String,
     /// Declared package name on a library root, independent of import aliases.
     pub(crate) package_name: Option<String>,
@@ -147,16 +164,20 @@ pub struct Project<'a> {
     pub(crate) closures: RefCell<HashMap<ClosureKey, ClosureSource<'a>>>,
     pub modules: Vec<Module<'a>>,
     arena: &'a Arena<String>,
+    #[cfg(feature = "compiler")]
     pub(crate) workspace: Option<&'a Inputs<'a>>,
+    #[cfg(feature = "compiler")]
     session_files: Option<&'a dyn session::ParseFile>,
     testing: bool,
     pub cfg: &'a crate::cfg::Cfg,
+    #[cfg(feature = "compiler")]
     packages: features::Packages,
     pub(crate) proof_policy: airr_proof_ir::Authority,
     pub(crate) proof_budget: airr_proof_ir::LibraryBudget,
     proof_config: airr_proof_ir::ProofConfig,
     proof_libraries: proof::Libraries,
     active: Vec<PathBuf>,
+    #[cfg(feature = "compiler")]
     libraries: HashMap<PathBuf, usize>,
     layouts: RefCell<HashMap<LayoutKey, RecordType>>,
     implementations: RefCell<implementations::TraitIndex<Rc<Implementation>>>,
@@ -168,36 +189,90 @@ pub struct Project<'a> {
     pub(crate) callable: Option<TraitId>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Script,
+    Bundled,
+    #[cfg(feature = "compiler")]
+    File,
+}
+
+#[derive(Clone)]
+pub(crate) struct Parsed<'a> {
+    file: Rc<SourceFile<'a>>,
+    bindings_checked: Option<Rc<std::cell::Cell<bool>>>,
+}
+
+impl<'a> From<SourceFile<'a>> for Parsed<'a> {
+    fn from(file: SourceFile<'a>) -> Self {
+        Self {
+            file: Rc::new(file),
+            bindings_checked: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Place<'p> {
     path: &'p Path,
+    #[cfg(feature = "compiler")]
+    source_root: &'p Path,
     child_dir: &'p Path,
+    #[cfg(feature = "compiler")]
     manifest: &'p Manifest,
     parent: Option<usize>,
     owned: bool,
-    bundled: bool,
+    origin: Origin,
 }
 
 impl Place<'_> {
-    fn identity(self, synthetic: bool) -> std::io::Result<PathBuf> {
-        if self.bundled {
-            Ok(self.path.into())
-        } else if synthetic {
-            std::path::absolute(self.path)
-        } else {
-            fs::canonicalize(self.path)
+    #[cfg(feature = "compiler")]
+    fn artifact_source(self, id: usize, source: &Rc<str>) -> std::io::Result<Rc<str>> {
+        if self.origin != Origin::File {
+            return Ok(source.clone());
+        }
+        if self.owned {
+            let path = std::path::absolute(self.path)?;
+            if let Ok(relative) = path.strip_prefix(self.source_root)
+                && relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                let relative = relative.to_string_lossy();
+                #[cfg(windows)]
+                let relative = relative.replace('\\', "/");
+                return Ok(Rc::from(&*relative));
+            }
+        }
+        // Imports may point anywhere, including outside the workspace. An
+        // ordinal distinguishes equal leaf names without exposing the parent.
+        let leaf = self.path.file_name().unwrap_or_default().to_string_lossy();
+        Ok(format!("<file-{id}>/{leaf}").into())
+    }
+
+    fn identity(self, _project: &Project<'_>, _synthetic: bool) -> std::io::Result<PathBuf> {
+        match self.origin {
+            Origin::Bundled | Origin::Script => Ok(self.path.into()),
+            #[cfg(feature = "compiler")]
+            Origin::File => match _project.workspace {
+                Some(w) => w.identity(self.path),
+                None if _synthetic => std::path::absolute(self.path),
+                None => fs::canonicalize(self.path),
+            },
         }
     }
 
-    fn has_file(self, path: &Path, workspace: Option<&Inputs<'_>>) -> bool {
-        if self.bundled {
-            bundled::source(path).is_some()
-        } else {
-            workspace.map_or_else(|| path.is_file(), |w| w.is_file(path))
+    fn has_file(self, path: &Path, _project: &Project<'_>) -> bool {
+        match self.origin {
+            Origin::Bundled => bundled::source(path).is_some(),
+            Origin::Script => false,
+            #[cfg(feature = "compiler")]
+            Origin::File => _project.workspace.map_or_else(|| path.is_file(), |w| w.is_file(path)),
         }
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) enum RustInputs<'s, 'a> {
     Manifest,
     Workspace { inputs: &'a Inputs<'a>, module: bool },
@@ -211,6 +286,7 @@ pub(crate) enum RustInputs<'s, 'a> {
     },
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn session_crates(
     dir: &Path,
     packages: &toml::Table,
@@ -222,6 +298,125 @@ impl<'a> Project<'a> {
     pub fn keep_source(&self, source: String) -> &'a str {
         self.arena.alloc(source)
     }
+
+    fn new(
+        arena: &'a Arena<String>,
+        cfg: &'a crate::cfg::Cfg,
+        testing: bool,
+        options: manifest::BuildOptions,
+        proof_config: airr_proof_ir::ProofConfig,
+        proof_policy: airr_proof_ir::Authority,
+        proof_budget: airr_proof_ir::LibraryBudget,
+    ) -> Result<Self, Diagnostic> {
+        let mut limits = options.comptime;
+        if cfg.editor || cfg.single_file {
+            limits.max_steps = limits.max_steps.min(100_000);
+            limits.max_unroll = limits.max_unroll.min(1024);
+            limits.max_value_bytes = limits.max_value_bytes.min(4 * 1024 * 1024);
+        }
+        if cfg.single_file {
+            limits.max_depth = 64;
+            limits.max_dependencies = 64;
+            limits.max_nesting = 32;
+        }
+        Ok(Self {
+            contracts: RefCell::new(crate::check::ContractSession::new(cfg)?),
+            constants: crate::check::Constants::new(limits, cfg),
+            unchecked_access: options.unchecked_access,
+            compact: cfg.compact.unwrap_or(options.compact),
+            record_native_calls: false,
+            #[cfg(feature = "analysis")]
+            hints: cfg.collect_hints().then(Default::default),
+            record_dependency_sites: false,
+            rust: Default::default(),
+            modules: vec![],
+            warned_results: RefCell::default(),
+            closures: RefCell::default(),
+            arena,
+            #[cfg(feature = "compiler")]
+            workspace: None,
+            #[cfg(feature = "compiler")]
+            session_files: None,
+            testing,
+            cfg,
+            #[cfg(feature = "compiler")]
+            packages: Default::default(),
+            proof_policy,
+            proof_budget,
+            proof_config,
+            proof_libraries: proof::Libraries::default(),
+            active: vec![],
+            #[cfg(feature = "compiler")]
+            libraries: HashMap::new(),
+            layouts: RefCell::default(),
+            implementations: RefCell::default(),
+            patterns: Default::default(),
+            blanket_traits: Default::default(),
+            inherent: HashMap::new(),
+            resolving: RefCell::default(),
+            standard: None,
+            callable: None,
+        })
+    }
+
+    /// Only inline modules and the bundled standard and math libraries are available.
+    pub(crate) fn single_file(
+        source: &'a str,
+        arena: &'a Arena<String>,
+        cfg: &'a crate::cfg::Cfg,
+        testing: bool,
+    ) -> Result<Self, Diagnostic> {
+        assert!(cfg.single_file);
+        let mut project = Self::new(
+            arena,
+            cfg,
+            testing,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            // Quotient and gcd lemmas can exceed the kernel's default 32
+            // dependency levels. Keep a smaller stack budget than the CLI.
+            airr_proof_ir::LibraryBudget {
+                depth: 64,
+                arena_bytes: 64 << 20,
+                ..Default::default()
+            },
+        )?;
+        let name = crate::frontend::ENTRY;
+        project.load(
+            Place {
+                path: Path::new(name),
+                #[cfg(feature = "compiler")]
+                source_root: Path::new(""),
+                child_dir: Path::new(""),
+                #[cfg(feature = "compiler")]
+                manifest: &Manifest::default(),
+                parent: None,
+                owned: true,
+                origin: Origin::Script,
+            },
+            Some(source),
+            name.into(),
+        )?;
+        // Keep ordinary scripts independent of the cost of loading mathematics.
+        // Resolve package names through the same module table as a local dependency.
+        let math = "airr_math";
+        let clients = project.modules.iter().enumerate()
+            .filter(|(_, module)| module.owned && module.child(math).is_none())
+            .filter(|(_, module)| module.file.imports.iter().any(|i| i.path.first() == Some(&math)))
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        if !clients.is_empty() {
+            let root = project.load_bundled(math)?;
+            project.modules[root].package_name = Some(math.into());
+            for id in clients {
+                project.modules[id].libraries.insert(math.into(), Item::Module(root));
+            }
+        }
+        project.validate(&[], false)?.validate_proofs(false)
+    }
+
+    #[cfg(feature = "compiler")]
     pub fn open(
         path: &Path,
         input: Option<String>,
@@ -233,6 +428,7 @@ impl<'a> Project<'a> {
         Self::open_with_cargo(path, input, name, arena, testing, cfg, RustInputs::Manifest)
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn open_with_cargo(
         path: &Path,
         input: Option<String>,
@@ -243,9 +439,14 @@ impl<'a> Project<'a> {
         inputs: RustInputs<'_, 'a>,
     ) -> Result<Self, Diagnostic> {
         let exporting = matches!(inputs, RustInputs::Module(_) | RustInputs::Workspace { module: true, .. });
-        let mut project =
-            Self::prepare_sources(path, input, name, arena, testing, cfg, inputs, false)?;
-        if let Some(request) = &cfg.proof_request
+        Self::prepare_sources(path, input, name, arena, testing, cfg, inputs, false)?
+            .validate_proofs(exporting)
+    }
+
+    fn validate_proofs(self, exporting: bool) -> Result<Self, Diagnostic> {
+        let mut project = self;
+        #[cfg(feature = "compiler")]
+        if let Some(request) = &project.cfg.proof_request
             && !project.modules[0]
                 .file
                 .proofs
@@ -264,7 +465,8 @@ impl<'a> Project<'a> {
             }
             return Err(error);
         }
-        if let Some(request) = &cfg.proof_request
+        #[cfg(feature = "compiler")]
+        if let Some(request) = &project.cfg.proof_request
             && project.proof_libraries.assistance.get().is_none()
         {
             return Err(Diagnostic::new(
@@ -276,6 +478,7 @@ impl<'a> Project<'a> {
         Ok(project)
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn prepare_sources(
         path: &Path,
         input: Option<String>,
@@ -292,7 +495,7 @@ impl<'a> Project<'a> {
             RustInputs::Workspace { inputs, .. } => Some(*inputs),
             _ => None,
         };
-        let (manifest, options) = Manifest::for_source_in(dir, workspace)?;
+        let (manifest, options, source_root) = Manifest::for_source_in(dir, workspace)?;
         // Freeze authority at the entry point, before following any import.
         let root = manifest.unwrap_or_default();
         if root.table.contains_key("proof") && let Some(w) = workspace {
@@ -314,52 +517,15 @@ impl<'a> Project<'a> {
                     .in_file(&root.dir.join("AirR.toml").to_string_lossy())
             })?
         };
-        let mut packages = features::Packages::default();
-        let manifest = packages.resolve(root, testing, workspace)?;
+        let mut project = Self::new(
+            arena, cfg, testing, options, proof_config, proof_policy, proof_budget,
+        )?;
+        project.workspace = workspace;
+        let manifest = project.packages.resolve(root, testing, workspace)?;
         let name = if absolute == manifest.library() {
             manifest.name().unwrap_or(name)
         } else {
             name
-        };
-        let mut limits = options.comptime;
-        if cfg.editor {
-            limits.max_steps = limits.max_steps.min(100_000);
-            limits.max_unroll = limits.max_unroll.min(1024);
-            limits.max_value_bytes = limits.max_value_bytes.min(4 * 1024 * 1024);
-        }
-        let mut project = Self {
-            contracts: RefCell::new(crate::check::ContractSession::new(cfg)?),
-            constants: crate::check::Constants::new(limits, cfg),
-            unchecked_access: options.unchecked_access,
-            compact: cfg.compact.unwrap_or(options.compact),
-            record_native_calls: false,
-            #[cfg(feature = "analysis")]
-            hints: cfg.collect_hints().then(Default::default),
-            record_dependency_sites: false,
-            rust: Default::default(),
-            modules: vec![],
-            warned_results: RefCell::default(),
-            closures: RefCell::default(),
-            arena,
-            workspace,
-            session_files: None,
-            testing,
-            cfg,
-            packages,
-            proof_policy,
-            proof_budget,
-            proof_config,
-            proof_libraries: proof::Libraries::default(),
-            active: vec![],
-            libraries: HashMap::new(),
-            layouts: RefCell::default(),
-            implementations: RefCell::default(),
-            patterns: Default::default(),
-            blanket_traits: Default::default(),
-            inherent: HashMap::new(),
-            resolving: RefCell::default(),
-            standard: None,
-            callable: None,
         };
         let exporting_module = matches!(inputs, RustInputs::Module(_) | RustInputs::Workspace { module: true, .. });
         let (session, dropped) = match inputs {
@@ -381,13 +547,14 @@ impl<'a> Project<'a> {
         project.load(
             Place {
                 path,
+                source_root,
                 child_dir: dir,
                 manifest: &manifest,
                 parent: None,
                 owned: true,
-                bundled: false,
+                origin: Origin::File,
             },
-            input,
+            input.map(|text| project.keep_source(text)),
             name,
         )?;
         let session = if let Some((signatures, worker)) = session {
@@ -435,6 +602,11 @@ impl<'a> Project<'a> {
             let rust = project.rust.standard_library(dir, cfg.release(), cfg.resident);
             project.modules[std].exports.insert("rust", rust);
         }
+        project.validate(dropped, exporting_module)
+    }
+
+    fn validate(self, dropped: &[(usize, String)], exporting_module: bool) -> Result<Self, Diagnostic> {
+        let mut project = self;
         project.collect_exports()?;
         for id in 0..project.modules.len() {
             project.validate_imports(id)?;
@@ -455,7 +627,7 @@ impl<'a> Project<'a> {
             // Return the error normally. The editor can still display earlier
             // observations, but module ordinals cannot outlive this project.
             #[cfg(feature = "analysis")]
-            if let (Some(hints), Some(inputs)) = (&project.hints, workspace) {
+            if let (Some(hints), Some(inputs)) = (&project.hints, project.workspace) {
                 let mut facts = hints.take();
                 facts.imported.clear();
                 inputs.partial_hints.replace(Some(Box::new(facts)));
@@ -470,26 +642,47 @@ impl<'a> Project<'a> {
         Ok(project)
     }
 
+    fn load_bundled(&mut self, package: &str) -> Result<usize, Diagnostic> {
+        let root = Path::new(package).join("src");
+        self.load(
+            Place {
+                path: &root.join("lib.airr"),
+                #[cfg(feature = "compiler")]
+                source_root: Path::new(""),
+                child_dir: &root,
+                #[cfg(feature = "compiler")]
+                manifest: &Manifest::default(),
+                parent: None,
+                owned: false,
+                origin: Origin::Bundled,
+            },
+            None,
+            package.into(),
+        )
+    }
+
     fn load(
         &mut self,
         place: Place<'_>,
-        input: Option<String>,
+        input: Option<&'a str>,
         name: String,
     ) -> Result<usize, Diagnostic> {
         let path = place.path;
         let source = path.to_string_lossy();
-        let identity = match self.workspace {
-            Some(w) if !place.bundled => w.identity(path),
-            _ => place.identity(input.is_some()),
-        }.map_err(|e| Diagnostic::from(e).in_file(&source))?;
+        let identity = place.identity(self, input.is_some())
+            .map_err(|e| Diagnostic::from(e).in_file(&source))?;
         if self.active.contains(&identity) {
             return Err(
                 module_error(Position::START, "cyclic local module or dependency").in_file(&source),
             );
         }
         self.active.push(identity);
+        #[cfg(feature = "compiler")]
         let cfg = self.cfg.with_features(&place.manifest.features.enabled);
-        if place.bundled && let Some(w) = self.workspace {
+        #[cfg(not(feature = "compiler"))]
+        let cfg = self.cfg;
+        #[cfg(feature = "compiler")]
+        if place.origin == Origin::Bundled && let Some(w) = self.workspace {
             let text = bundled::source(path).ok_or_else(|| {
                 module_error(Position::START, format!("missing bundled source {source}"))
             })?;
@@ -498,16 +691,20 @@ impl<'a> Project<'a> {
             self.active.pop();
             return Ok(id);
         }
-        let input: &str = match input {
-            Some(text) => self.arena.alloc(text),
-            None if place.bundled => bundled::source(path).ok_or_else(|| {
+        let input = match place.origin {
+            Origin::Script => input.expect("in-memory script"),
+            Origin::Bundled => bundled::source(path).ok_or_else(|| {
                 module_error(Position::START, format!("missing bundled source {source}"))
             })?,
-            None => {
+            #[cfg(feature = "compiler")]
+            Origin::File if input.is_some() => input.unwrap(),
+            #[cfg(feature = "compiler")]
+            Origin::File => {
                 let text = self.workspace.map_or_else(|| fs::read_to_string(path), |w| w.read(path));
                 self.arena.alloc(text.map_err(|e| Diagnostic::from(e).in_file(&source))?)
             }
         };
+        #[cfg(feature = "compiler")]
         if !place.owned && let Some(cache) = self.session_files {
             let parsed = cache.parse(path, input, &cfg).map_err(|e| e.in_file(&source))?;
             let id = self.add_module(place, name, parsed, input)?;
@@ -544,6 +741,9 @@ impl<'a> Project<'a> {
                 )
                 .in_file(&source));
             }
+        }
+        #[cfg(feature = "compiler")]
+        if self.modules.is_empty() && place.origin == Origin::File {
             let package = &place.manifest.dir;
             let referenced = if package.as_os_str().is_empty() {
                 let mut names = parser::qualified_names(input);
@@ -563,7 +763,8 @@ impl<'a> Project<'a> {
                     })?;
             }
         }
-        if place.owned {
+        #[cfg(feature = "compiler")]
+        if place.owned && place.origin == Origin::File {
             self.rust.reference_cargo(input, &file.imports);
         }
         if self.testing && place.owned {
@@ -582,17 +783,17 @@ impl<'a> Project<'a> {
         &mut self,
         place: Place<'_>,
         name: String,
-        parsed: session::Parsed<'a>,
+        parsed: Parsed<'a>,
         source_text: &'a str,
     ) -> Result<usize, Diagnostic> {
         let source = place.path.to_string_lossy();
         #[cfg(windows)]
-        let source = if place.bundled {
+        let source = if place.origin == Origin::Bundled {
             std::borrow::Cow::Owned(source.replace('\\', "/"))
         } else {
             source
         };
-        let session::Parsed { mut file, bindings_checked } = parsed;
+        let Parsed { mut file, bindings_checked } = parsed;
         // Shared leaves have no module declarations or derives to consume.
         let declarations = if let Some(file) = Rc::get_mut(&mut file) {
             self.expand_derives(file).map_err(|e| e.in_file(&source))?;
@@ -603,7 +804,8 @@ impl<'a> Project<'a> {
         };
         let id = self.modules.len();
         let mut items = HashMap::new();
-        if place.parent.is_none()
+        #[cfg(feature = "compiler")]
+        if place.origin == Origin::File && place.parent.is_none()
             && let Some(declared) = file.declared_name
             && let Some(name) = place.manifest.name()
             && std::path::absolute(place.path)? == place.manifest.library()
@@ -694,39 +896,38 @@ impl<'a> Project<'a> {
                 return Err(module_error(pos, format!("duplicate item {name}")).in_file(&source));
             }
         }
-        let identity = match place.parent.map(|p| &self.modules[p]) {
-            Some(parent) if parent.source.as_ref() == source.as_ref() => {
-                format!("{}::{}", parent.identity, name.rsplit('.').next().unwrap())
-            }
-            _ => self
-                .active
-                .last()
-                .expect("loading module source")
-                .to_string_lossy()
-                .into_owned(),
+        let source = Rc::<str>::from(source.as_ref());
+        let (identity, artifact_source) = match place.parent.map(|p| &self.modules[p]) {
+            Some(parent) if parent.source == source => (
+                format!("{}::{}", parent.identity, name.rsplit('.').next().unwrap()),
+                parent.artifact_source.clone(),
+            ),
+            _ => (
+                self.active
+                    .last()
+                    .expect("loading module source")
+                    .to_string_lossy()
+                    .into_owned(),
+                #[cfg(feature = "compiler")]
+                place.artifact_source(id, &source)?,
+                #[cfg(not(feature = "compiler"))]
+                source.clone(),
+            ),
         };
+        #[cfg(feature = "compiler")]
+        let (package_name, axiom_origin) = if place.origin == Origin::File && place.parent.is_none() {
+            (place.manifest.name(), place.manifest.axiom_origin())
+        } else {
+            (None, None)
+        };
+        #[cfg(not(feature = "compiler"))]
+        let (package_name, axiom_origin) = (None, None);
         self.modules.push(Module {
             checked_proofs: vec![],
-            source: Rc::from(source.as_ref()),
-            axiom_origin: if place.parent.is_none() {
-                let table = &place.manifest.table;
-                table
-                    .get("package")
-                    .and_then(|t| t.get("name"))
-                    .and_then(|n| n.as_str())
-                    .and_then(|n| {
-                        airr_proof_ir::package_source(&place.manifest.dir, table)
-                            .ok()
-                            .map(|s| (n.replace('-', "_"), s))
-                    })
-            } else {
-                None
-            },
-            package_name: if place.parent.is_none() {
-                place.manifest.name()
-            } else {
-                None
-            },
+            source: source.clone(),
+            artifact_source,
+            axiom_origin,
+            package_name,
             name,
             identity,
             file,
@@ -738,35 +939,33 @@ impl<'a> Project<'a> {
             libraries: HashMap::new(),
             exports: Default::default(),
         });
-        if place.parent.is_none()
-            && (place.bundled
-                || (id == 0
-                    && place.manifest.name().as_deref() == Some("std")
-                    && std::path::absolute(place.path)? == place.manifest.library()))
-        {
+        let standard = match place.origin {
+            Origin::Bundled => place.parent.is_none() && place.path == Path::new("std/src/lib.airr"),
+            Origin::Script => false,
+            #[cfg(feature = "compiler")]
+            Origin::File => id == 0
+                && place.manifest.name().as_deref() == Some("std")
+                && std::path::absolute(place.path)? == place.manifest.library(),
+        };
+        if standard {
             self.standard = Some(id);
         } else if id == 0 {
-            self.load(
-                Place {
-                    path: Path::new("std/src/lib.airr"),
-                    child_dir: Path::new("std/src"),
-                    manifest: &Manifest::default(),
-                    parent: None,
-                    owned: false,
-                    bundled: true,
-                },
-                None,
-                "std".into(),
-            )?;
+            self.load_bundled("std")?;
         }
         for declaration in declarations {
             let child = declaration.name;
             let pos = declaration.pos;
-            let mut base = place.child_dir.to_path_buf();
+            if place.origin == Origin::Script && declaration.inline.is_none() {
+                return Err(module_error(pos, "single-file scripts require inline modules").in_file(&source));
+            }
+            let base = place.child_dir.to_path_buf();
+            #[cfg(feature = "compiler")]
+            let mut base = base;
             // A standalone chapter can also be loaded as a child module. Keep
             // sibling modules at the entry root, then try the module's own directory.
+            #[cfg(feature = "compiler")]
             if id == 0
-                && !place.bundled
+                && place.origin == Origin::File
                 && let Some(stem) = place.path.file_stem()
             {
                 let folder = base.join(stem);
@@ -774,8 +973,8 @@ impl<'a> Project<'a> {
                     if declaration.inline.is_some() {
                         self.workspace.map_or_else(|| dir.join(child).is_dir(), |w| w.is_dir(&dir.join(child)))
                     } else {
-                        place.has_file(&dir.join(format!("{child}.airr")), self.workspace)
-                            || place.has_file(&dir.join(child).join("mod.airr"), self.workspace)
+                        place.has_file(&dir.join(format!("{child}.airr")), self)
+                            || place.has_file(&dir.join(child).join("mod.airr"), self)
                     }
                 };
                 if !exists(&base) && exists(&folder) {
@@ -794,7 +993,7 @@ impl<'a> Project<'a> {
             } else {
                 let flat = base.join(format!("{child}.airr"));
                 let folder = nested.join("mod.airr");
-                let location = match (place.has_file(&flat, self.workspace), place.has_file(&folder, self.workspace)) {
+                let location = match (place.has_file(&flat, self), place.has_file(&folder, self)) {
                     (true, false) => flat,
                     (false, true) => folder,
                     (true, true) => {
@@ -868,10 +1067,20 @@ impl<'a> Project<'a> {
                     .insert(t.name, (Item::Template(id, i), t.public));
             }
         }
-        self.link_import_sources(id, place.path, place.manifest)?;
+        if self.cfg.single_file
+            && let Some(import) = module.file.imports.iter().find(|i| i.source.is_some())
+        {
+            return Err(module_error(import.pos, "single-file scripts cannot import external sources")
+                .in_file(&source));
+        }
+        #[cfg(feature = "compiler")]
+        if !self.cfg.single_file {
+            self.link_import_sources(id, place.path, place.manifest)?;
+        }
         Ok(id)
     }
 
+    #[cfg(feature = "compiler")]
     fn link_import_sources(
         &mut self,
         id: usize,
@@ -1092,11 +1301,12 @@ impl<'a> Project<'a> {
                 let target = self.load(
                     Place {
                         path: &entry,
+                        source_root: &package.dir,
                         child_dir: entry.parent().unwrap_or(Path::new(".")),
                         manifest: &package,
                         parent: None,
                         owned: false,
-                        bundled: false,
+                        origin: Origin::File,
                     },
                     None,
                     first.into(),
@@ -1301,6 +1511,7 @@ impl<'a> Project<'a> {
             }
             item = target;
         }
+        #[cfg(feature = "compiler")]
         if let Some(path) = self.rust.core_variant(item) && let Some(std) = self.standard {
             return self.path(std, path, false);
         }
@@ -1464,6 +1675,12 @@ impl<'a> Project<'a> {
         path.join(".")
     }
 
+    pub(crate) fn is_bundled_math(&self, module: usize) -> bool {
+        self.cfg.single_file
+            && !self.modules[module].owned
+            && self.modules[self.package(module)].package_name.as_deref() == Some("airr_math")
+    }
+
     pub(crate) fn is_standard(&self, module: usize) -> bool {
         self.standard == Some(self.package(module))
     }
@@ -1472,6 +1689,7 @@ impl<'a> Project<'a> {
         self.modules[self.standard?].child("prelude")
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn prelude_names(&self) -> impl Iterator<Item = &str> {
         self.prelude()
             .into_iter()
@@ -1480,6 +1698,7 @@ impl<'a> Project<'a> {
 
     /// Enumerate checked AirR imports, including feature-gated re-exports.
     /// Resolve candidates again so ambiguous glob imports stay out of completion.
+    #[cfg(feature = "compiler")]
     pub(crate) fn wildcard_names(&self, from: usize) -> impl Iterator<Item = &str> {
         self.modules[from]
             .file

@@ -5,6 +5,7 @@ mod calls;
 mod contracts;
 mod cursors;
 mod expression;
+#[cfg(feature = "compiler")]
 mod integer;
 mod airr {
     airr_embed::compiler_modules!();
@@ -16,6 +17,7 @@ mod projections;
 mod refinements;
 mod python;
 mod repl;
+#[cfg(feature = "compiler")]
 pub(crate) use repl::{repl_cell, package_cell};
 
 use super::columns::scalar_vector;
@@ -719,6 +721,7 @@ impl Usage<'_> {
 pub(super) struct Source {
     name: String,
     rust: String,
+    #[cfg(feature = "compiler")]
     standalone: bool,
     // These impls apply to the module-wide exported types across all entry points.
     shared_impls: Vec<(String, String)>,
@@ -735,6 +738,7 @@ impl Source {
         )
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn module_export(
         mut self,
         index: usize,
@@ -769,6 +773,7 @@ impl Source {
     }
     // Helpers use private names scoped to one entry and runtime diagnostics need
     // an adapter. A self-contained infallible function can be exported directly.
+    #[cfg(feature = "compiler")]
     pub(super) fn public_function(self) -> Option<String> {
         if self.fallible || !self.standalone {
             return None;
@@ -832,6 +837,7 @@ pub(super) fn source(
     Some(source)
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn module_function(
     project: &Project<'_>,
     checked: &Checked,
@@ -888,6 +894,7 @@ fn source_with_types(
         definitions.items.borrow_mut().insert(name.to_string(), None);
         let mut emit = Emitter::new(project, checked, module, &definitions, &diagnostics, body);
         emit.module_types = types;
+        #[cfg(feature = "compiler")]
         if module == 0
             && let Some(f) = function
         {
@@ -945,6 +952,7 @@ fn source_with_types(
         }
     }
     let diagnostics = diagnostics.messages.into_inner();
+    #[cfg(feature = "compiler")]
     let standalone = rust.is_empty() && diagnostics.is_empty() && shared_impls.is_empty();
     if entry.is_none()
         && let Some(f) = project.modules[module]
@@ -971,6 +979,7 @@ fn source_with_types(
     Some(Source {
         name: name.into(),
         rust,
+        #[cfg(feature = "compiler")]
         standalone,
         shared_impls,
         fallible,
@@ -1312,11 +1321,11 @@ impl<'p, 'a> Emitter<'p, 'a> {
     }
 
     fn diagnostic(&self, step: &Step, kind: &'static str, text: &str) -> String {
-        self.diagnostic_at(step.pos, &step.source, kind, text)
+        self.diagnostic_at(step.pos, &step.artifact_source, kind, text)
     }
 
     fn bounds_location(&self, step: &Step) -> String {
-        let (source, pos) = self.diagnostics.location(&step.source, step.pos);
+        let (source, pos) = self.diagnostics.location(&step.artifact_source, step.pos);
         let (file, _) = self.diagnostics.files.0.borrow_mut().insert_full(source);
         format!(
             "&const {{ __airr_source_files::file_{file}({}, {}) }}",
@@ -1327,7 +1336,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
     fn slice_shape_error(&self, pos: Position) -> String {
         self.diagnostic_at(
             pos,
-            &self.project.modules[self.module].source,
+            &self.project.modules[self.module].artifact_source,
             "ShapeError",
             "replacement must have the same length as the borrowed slice",
         )

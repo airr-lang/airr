@@ -25,7 +25,7 @@ A **verification condition** is one statement the checker needs to establish. Re
 
 ### Z3
 
-[Z3](https://github.com/Z3Prover/z3) is an external solver for logical formulas. The default `--vc=auto` tries AirR's native checker first and can trust Z3 for remaining goals. `trusted_z3` counts those decisions. A zero count means no VC depended on a trusted Z3 answer. Use `--vc=native` to require local checking. [Read a report](../agent-doc.md#check-a-contract).
+[Z3](https://github.com/Z3Prover/z3) is an external solver for logical formulas. The default `--vc=z3_without_native` tries AirR's native checker first and can trust Z3 for remaining goals. `trusted_z3` counts those decisions. A zero count means no VC depended on a trusted Z3 answer. Use `--vc=native` to require local checking. [Read a report](../agent-doc.md#check-a-contract).
 
 ### Counterexample
 

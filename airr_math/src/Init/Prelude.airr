@@ -1,0 +1,383 @@
+use crate::Init::Core::succ::inj
+use crate::Init::Data::Nat::Basic::{
+    add_one, le_dest, le_intro, lt_of_succ_le, not_le_of_gt, not_lt_of_ge, succ_add,
+    succ_le_of_lt, succ_ne_zero
+}
+use crate::Init::Data::Nat::Div::Basic::zero_mod
+
+pub trait Zero {
+    fn zero() -> Self
+}
+
+pub trait One {
+    fn one() -> Self
+}
+
+pub trait Add {
+    fn add(x: Self, y: Self) -> Self
+}
+
+pub trait Mul {
+    fn mul(x: Self, y: Self) -> Self
+}
+
+pub mod Eq {
+    pub proof fn subst<A: Sort(_)>(implicit a: A, implicit b: A, p: fn(A) -> Prop)
+        requires h: a == b
+        requires ha: p(a)
+        ensures p(b)
+    by { rw(h.symm()) exact(ha) }
+
+    pub proof fn symm<α: Sort(_)>(implicit a: α, implicit b: α)
+        requires h: a == b
+        ensures b == a
+    by { rw(h) }
+
+    pub proof fn trans<α: Sort(_)>(implicit a: α, implicit b: α, implicit c: α)
+        requires h₁: a == b
+        requires h₂: b == c
+        ensures a == c
+    by { rw(h₁, h₂) }
+}
+
+pub proof fn congrArg<α: Sort(_), β: Sort(_)>(
+    implicit a₁: α, implicit a₂: α, f: fn(α) -> β
+)
+    requires h: a₁ == a₂
+    ensures f(a₁) == f(a₂)
+by { rw(h) }
+
+# The constructors take their endpoints implicitly and use Nat.le directly.
+# mk_app also checks the conversion between Nat.le and the overloaded ≤.
+const fn explicit(mut ctx: ProofContext, args: Vec<Expr>) -> Result<Null, ProofError> {
+    term := args[0]
+    for (i in 1..length(args)) {
+        term = ctx.mk_app(term, args[i])?
+    }
+    ctx.close_main_goal(term)
+}
+
+# Abstract the upper endpoint and the evidence together. The two subgoals
+# are exactly the reflexive case and the successor step of Nat.le.rec.
+const fn split_le(mut meta: ProofMeta, g: MVarId, rec: Expr, n: Expr, m: Expr, h: Expr)
+    -> Result<Vec<MVarId>, ProofError> {
+    motive := meta.mk_lambda(m, meta.mk_lambda(h, meta.get_target(g)?)?)?
+    elim := meta.mk_app(meta.mk_app(rec, n)?, motive)?
+    base := meta.new_goal(meta.forall_domain(meta.infer_type(elim)?)?)?
+    first := meta.mk_app(elim, meta.mk_mvar(base)?)?
+    step := meta.new_goal(meta.forall_domain(meta.infer_type(first)?)?)?
+    second := meta.mk_app(first, meta.mk_mvar(step)?)?
+    meta.finish(meta.mk_app(meta.mk_app(second, m)?, h)?)
+}
+
+pub const fn induction_le(mut ctx: ProofContext, rec: Expr, n: Expr, m: Expr, h: Expr)
+    -> Result<Null, ProofError> {
+    ctx.lift_meta_tactic(split_le, rec, n, m, h)
+}
+
+pub proof fn le_refl(n: Nat) ensures n <= n
+by { explicit(Nat::le::refl, n) }
+
+pub proof fn le_succ_of_le(implicit n: Nat, implicit m: Nat)
+    requires h: n <= m
+    ensures n <= Nat::succ(m)
+by { explicit(Nat::le::step, n, m, h) }
+
+pub proof fn le_succ(n: Nat) ensures n <= Nat::succ(n)
+by { exact(le_succ_of_le(le_refl(n))) }
+
+pub proof fn zero_le(n: Nat) ensures 0 <= n
+by {
+    induction(n) {
+        zero => { exact(le_refl(0)) },
+        succ(k, ih) => { exact(le_succ_of_le(ih)) },
+    }
+}
+
+pub proof fn succ_le_succ(implicit n: Nat, implicit m: Nat)
+    ensures n <= m -> Nat::succ(n) <= Nat::succ(m)
+by {
+    intro(h)
+    induction_le(Nat::le::rec, n, m, h)
+    exact(le_refl(Nat::succ(n)))
+    intro(i, bound, ih)
+    exact(le_succ_of_le(ih))
+}
+
+pub proof fn zero_lt_succ(n: Nat) ensures 0 < Nat::succ(n)
+by { exact(lt_of_succ_le(succ_le_succ(zero_le(n)))) }
+
+pub proof fn succ_pos(n: Nat) ensures 0 < Nat::succ(n)
+by { exact(zero_lt_succ(n)) }
+
+pub proof fn lt_succ_of_le(implicit n: Nat, implicit m: Nat)
+    ensures n <= m -> n < Nat::succ(m)
+by { intro(h) exact(lt_of_succ_le(succ_le_succ(h))) }
+
+pub proof fn lt_succ_self(n: Nat) ensures n < Nat::succ(n)
+by { exact(lt_of_succ_le(le_refl(Nat::succ(n)))) }
+
+pub proof fn lt_add_one(n: Nat) ensures n < n + 1
+by { rw(add_one(n)) exact(lt_succ_self(n)) }
+
+pub proof fn le_trans(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    ensures n <= m -> m <= k -> n <= k
+by {
+    intro(h₁, h₂)
+    induction_le(Nat::le::rec, m, k, h₂)
+    exact(h₁)
+    intro(i, bound, ih)
+    exact(le_succ_of_le(ih))
+}
+
+pub proof fn lt_of_lt_of_le(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    ensures n < m -> m <= k -> n < k
+by {
+    intro(h₁, h₂)
+    exact(lt_of_succ_le(le_trans(succ_le_of_lt(h₁), h₂)))
+}
+
+pub proof fn lt_of_le_of_lt(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    requires h₁: n <= m
+    requires h₂: m < k
+    ensures n < k
+by {
+    exact(lt_of_succ_le(le_trans(succ_le_succ(h₁), succ_le_of_lt(h₂))))
+}
+
+pub proof fn lt_trans(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    requires h₁: n < m
+    ensures m < k -> n < k
+by {
+    intro(h₂)
+    apply(lt_of_lt_of_le, h₁)
+    exact(le_trans(le_succ_of_le(le_refl(m)), succ_le_of_lt(h₂)))
+}
+
+# In the successor case both alternatives at i give n < succ(i).
+pub proof fn eq_or_lt_of_le(implicit n: Nat, implicit m: Nat)
+    ensures n <= m -> n == m || n < m
+by {
+    intro(h)
+    induction_le(Nat::le::rec, n, m, h)
+    exact(Or::inl(Eq::refl(n)))
+    intro(i, bound, ih)
+    apply(Or::inr)
+    apply(Or::elim, ih)
+    intro(same)
+    rw(same)
+    exact(lt_of_succ_le(le_refl(Nat::succ(i))))
+    intro(less)
+    exact(lt_of_succ_le(le_succ_of_le(succ_le_of_lt(less))))
+}
+
+pub proof fn lt_of_le_of_ne(implicit n: Nat, implicit m: Nat)
+    requires h₁: n <= m
+    requires h₂: !(n == m)
+    ensures n < m
+by {
+    apply(Or::elim, eq_or_lt_of_le(h₁))
+    intro(eq)
+    exact(False::elim(h₂(eq)))
+    intro(lt)
+    exact(lt)
+}
+
+pub proof fn not_succ_le_zero(n: Nat)
+    ensures Nat::succ(n) <= 0 -> False
+by {
+    intro(h)
+    apply(Exists::elim, le_dest(h))
+    intro(k, same)
+    apply(succ_ne_zero, n + k)
+    rw(succ_add(n, k).symm())
+    exact(same)
+}
+
+pub proof fn not_lt_zero(n: Nat) ensures !(n < 0)
+by {
+    intro(h)
+    exact(not_succ_le_zero(n, succ_le_of_lt(h)))
+}
+
+pub proof fn le_of_succ_le_succ(implicit n: Nat, implicit m: Nat)
+    ensures Nat::succ(n) <= Nat::succ(m) -> n <= m
+by {
+    intro(h)
+    apply(Exists::elim, le_dest(h))
+    intro(k, same)
+    apply(le_intro(k = k))
+    apply(inj)
+    rw(succ_add(n, k).symm())
+    exact(same)
+}
+
+pub proof fn le_of_lt_succ(implicit m: Nat, implicit n: Nat)
+    ensures m < Nat::succ(n) -> m <= n
+by {
+    intro(h)
+    exact(le_of_succ_le_succ(succ_le_of_lt(h)))
+}
+
+pub proof fn lt_irrefl(n: Nat)
+    ensures n < n -> False
+by {
+    induction(n) {
+        zero => { exact(not_lt_zero(0)) },
+        succ(k, ih) => {
+            intro(smaller)
+            exact(ih(lt_of_succ_le(le_of_lt_succ(smaller))))
+        },
+    }
+}
+
+pub proof fn not_succ_le_self(n: Nat) ensures !(Nat::succ(n) <= n)
+by { intro(h) exact(lt_irrefl(n, lt_of_succ_le(h))) }
+
+pub proof fn le_antisymm(implicit n: Nat, implicit m: Nat)
+    requires h₁: n <= m
+    requires h₂: m <= n
+    ensures n == m
+by {
+    apply(Or::elim, eq_or_lt_of_le(h₁))
+    intro(same)
+    exact(same)
+    intro(less)
+    exact(False::elim(not_lt_of_ge(h₂, less)))
+}
+
+pub proof fn lt_or_ge(n: Nat, m: Nat)
+    ensures n < m || m <= n
+by {
+    induction(m) {
+        zero => { exact(Or::inr(zero_le(n))) },
+        succ(k, ih) => {
+            apply(Or::elim, ih)
+            intro(less)
+            exact(Or::inl(lt_of_succ_le(le_succ_of_le(succ_le_of_lt(less)))))
+            intro(ordered)
+            apply(Or::elim, eq_or_lt_of_le(ordered))
+            intro(same)
+            rw(same)
+            exact(Or::inl(lt_of_succ_le(le_refl(Nat::succ(n)))))
+            intro(more)
+            exact(Or::inr(succ_le_of_lt(more)))
+        },
+    }
+}
+
+pub proof fn lt_of_not_le(implicit a: Nat, implicit b: Nat)
+    requires h: !(a <= b)
+    ensures b < a
+by {
+    apply(Or::elim, lt_or_ge(b, a))
+    intro(less)
+    exact(less)
+    intro(ordered)
+    exact(False::elim(h(ordered)))
+}
+
+# Eliminate into the current goal. The branch receives both fields of the constructor.
+pub const fn fields(mut meta: ProofMeta, g: MVarId, rec: Expr, a: Expr, b: Expr, h: Expr)
+    -> Result<Vec<MVarId>, ProofError> {
+    motive := meta.mk_lambda(h, meta.get_target(g)?)?
+    rule := meta.mk_app(meta.mk_app(meta.mk_app(rec, a)?, b)?, motive)?
+    branch := meta.new_goal(meta.forall_domain(meta.infer_type(rule)?)?)?
+    step := meta.mk_app(rule, meta.mk_mvar(branch)?)?
+    meta.finish(meta.mk_app(step, h)?)
+}
+
+pub mod And {
+    const fn split(mut ctx: ProofContext, a: Expr, b: Expr, h: Expr) -> Result<Null, ProofError> {
+        rec := ctx.mk_const("And::rec", c(ctx.get_main_target()?))?
+        ctx.lift_meta_tactic(super::fields, rec, a, b, h)
+    }
+
+    pub proof fn left(implicit a: Prop, implicit b: Prop) requires h: a && b ensures a
+    by { split(a, b, h) intro(x, y) exact(x) }
+
+    pub proof fn right(implicit a: Prop, implicit b: Prop) requires h: a && b ensures b
+    by { split(a, b, h) intro(x, y) exact(y) }
+}
+
+pub mod Or {
+    const fn split(mut ctx: ProofContext, a: Expr, b: Expr, h: Expr, x: Expr, y: Expr)
+        -> Result<Null, ProofError> {
+        rec := ctx.mk_const("Or::rec")?
+        motive := ctx.mk_lambda(h, ctx.get_main_target()?)?
+        rule := ctx.mk_app(ctx.mk_app(ctx.mk_app(rec, a)?, b)?, motive)?
+        ctx.close_main_goal(ctx.mk_app(ctx.mk_app(ctx.mk_app(rule, x)?, y)?, h)?)
+    }
+
+    pub proof fn elim(implicit a: Prop, implicit b: Prop, implicit c: Prop)
+        requires h: a || b
+        requires left: a -> c
+        requires right: b -> c
+        ensures c
+    by { split(a, b, h, left, right) }
+}
+
+pub proof fn congrFun<α: Sort(_), β: fn(α) -> Sort(_)>(
+    implicit f: fn(x: α) -> β(x), implicit g: fn(x: α) -> β(x)
+)
+    requires h: f == g
+    ensures forall |x: α| f(x) == g(x)
+by { intro(x) rw(h) }
+
+pub mod Subtype {
+    pub const fn split(mut ctx: ProofContext, carrier: Expr, p: Expr, x: Expr) -> Result<Null, ProofError> {
+        rec := ctx.mk_const("Subtype::rec", c(ctx.get_main_target()?, carrier))?
+        ctx.lift_meta_tactic(super::fields, rec, carrier, p, x)
+    }
+
+    pub proof fn property<α: Sort(_)>(implicit p: fn(α) -> Prop, a: Subtype<p>)
+        ensures p(a.val)
+    by { split(α, p, a) intro(x, hx) exact(hx) }
+}
+
+# The decision supplies the proposition. The kernel checks that this
+# conditional unfolds to the left side of the current goal.
+pub const fn if_pos(mut ctx: ProofContext, d: Expr, h: Expr, t: Expr, e: Expr) -> Result<Null, ProofError> {
+    let (_, condition) = ctx.as_app(ctx.infer_type(d)?)?
+    carrier := ctx.infer_type(t)?
+    rule := ctx.mk_const("ite_eq_left", c(carrier))?
+    first := ctx.mk_app(ctx.mk_app(ctx.mk_app(rule, condition)?, d)?, h)?
+    ctx.close_main_goal(ctx.mk_app(ctx.mk_app(ctx.mk_app(first, carrier)?, t)?, e)?)
+}
+
+pub const fn if_neg(mut ctx: ProofContext, d: Expr, h: Expr, t: Expr, e: Expr) -> Result<Null, ProofError> {
+    let (_, condition) = ctx.as_app(ctx.infer_type(d)?)?
+    carrier := ctx.infer_type(t)?
+    rule := ctx.mk_const("ite_eq_right", c(carrier))?
+    first := ctx.mk_app(ctx.mk_app(ctx.mk_app(rule, condition)?, d)?, h)?
+    ctx.close_main_goal(ctx.mk_app(ctx.mk_app(ctx.mk_app(first, carrier)?, t)?, e)?)
+}
+
+# A positive dividend uses modCore only when the divisor fits.
+proof fn small_remainder(implicit n: Nat, implicit y: Nat)
+    requires h: Nat::succ(n) < y
+    ensures Nat::succ(n) % y == Nat::succ(n)
+by { if_neg(Nat::decLe(y, Nat::succ(n)), not_le_of_gt(h), Nat::modCore(Nat::succ(n), y), Nat::succ(n)) }
+
+proof fn core_remainder(implicit n: Nat, implicit y: Nat)
+    requires h: y <= Nat::succ(n)
+    ensures Nat::succ(n) % y == Nat::modCore(Nat::succ(n), y)
+by { if_pos(Nat::decLe(y, Nat::succ(n)), h, Nat::modCore(Nat::succ(n), y), Nat::succ(n)) }
+
+pub proof fn mod_lt(x: Nat, implicit y: Nat)
+    requires hy: 0 < y
+    ensures x % y < y
+by {
+    cases(x) {
+        zero => { rw(zero_mod(y)) exact(hy) },
+        succ(n) => {
+            apply(Or::elim, lt_or_ge(Nat::succ(n), y))
+            intro(less)
+            rw(small_remainder(less))
+            exact(less)
+            intro(ge)
+            rw(core_remainder(ge))
+            exact(Nat::modCore_lt(hy))
+        },
+    }
+}

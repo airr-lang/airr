@@ -3,7 +3,7 @@
 use super::columns::scalar_vector;
 use crate::{
     check::{Checked, Instruction, Terminator},
-    dialect::Rewrites,
+    rewrites::Rewrites,
     value::{Field, Operator, Ty},
 };
 use std::collections::{HashMap, HashSet};

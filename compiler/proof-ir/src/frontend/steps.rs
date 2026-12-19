@@ -9,27 +9,55 @@ pub enum StepKind {
     /// Assigned by the host after resolving a writable strategy signature.
     Context {
         optional: bool,
-        /// Literal lemma references resolved in the tactic's defining module.
+        /// Defining module, literal lookup key and fully resolved lemma.
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        lemmas: Vec<(String, String)>,
+        lemmas: Vec<(String, String, String)>,
+        /// Ordered telescope slots of the local instance law proofs.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        instances: Vec<usize>,
+        /// A host primitive emits arithmetic lemma applications even
+        /// when no argument names these lemmas explicitly.
+        #[serde(skip)]
+        polynomial: bool,
     },
     Refl,
-    Split(Box<NatSplit>),
-    Intro(String),
+    Split(Box<ProofSplit>),
+    /// One source step, with a diagnostic location for each binder.
+    Intro(Vec<(String, usize)>),
     Let(String, Vec<ProofPath>),
 }
 
 #[derive(Clone, serde::Serialize)]
-pub struct NatSplit {
+pub struct ProofSplit {
     pub subject: String,
-    pub predecessor: String,
-    pub hypothesis: Option<String>,
-    pub zero: (ProofPath, Vec<ProofCall>),
-    pub succ: (ProofPath, Vec<ProofCall>),
+    pub induction: bool,
+    pub branches: Vec<ProofBranch>,
+}
+
+impl ProofSplit {
+    pub(crate) fn nat_branches(&self) -> Result<(&ProofBranch, &ProofBranch)> {
+        let [zero, succ] = self.branches.as_slice() else {
+            anyhow::bail!("expected zero and succ branches");
+        };
+        ensure!(zero.label.text == "zero", "expected zero branch");
+        ensure!(succ.label.text == "succ", "expected succ branch");
+        ensure!(zero.params.is_empty(), "zero branch takes no arguments");
+        let arity = 1 + usize::from(self.induction);
+        ensure!(
+            succ.params.len() == arity,
+            "expected {arity} succ branch arguments"
+        );
+        Ok((zero, succ))
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct ProofBranch {
+    pub label: ProofPath,
+    pub params: Vec<String>,
+    pub steps: Vec<ProofCall>,
     #[serde(skip)]
-    pub zero_end: usize,
-    #[serde(skip)]
-    pub succ_end: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -111,49 +139,55 @@ impl Tokens<'_, '_> {
         );
         self.expect(")")?;
         self.expect("{")?;
-        let zero = self.path()?;
-        ensure!(zero.text == "zero", "expected zero branch");
-        self.expect("=>")?;
-        self.expect("{")?;
-        let base = self.proof_steps(depth + 1, size)?;
-        let zero_end = self.next - 1;
+        // The subject's recursor determines the branch names and arities.
+        let mut branches = Vec::new();
+        loop {
+            let label = self.path()?;
+            let outer = self.bound.len();
+            let mut params = Vec::new();
+            if self.take("(") {
+                loop {
+                    let param = self.name()?;
+                    ensure!(self.bound.insert(param), "duplicate proof binding {param}");
+                    params.push(param.to_owned());
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+            }
+            *size += params.len() + 1;
+            ensure!(
+                *size < crate::kernel::TERM_LIMIT,
+                "proof term limit exceeded"
+            );
+            self.expect("=>")?;
+            self.expect("{")?;
+            let steps = self.proof_steps(depth + 1, size)?;
+            let end = self.next - 1;
+            self.bound.truncate(outer);
+            self.expect("}")?;
+            branches.push(ProofBranch {
+                label,
+                params,
+                steps,
+                end,
+            });
+            if !self.take(",") || self.text == "}" {
+                break;
+            }
+        }
         self.expect("}")?;
-        self.expect(",")?;
-        let succ = self.path()?;
-        ensure!(succ.text == "succ", "expected succ branch");
-        self.expect("(")?;
-        let outer = self.bound.len();
-        let predecessor = self.name()?;
-        ensure!(
-            self.bound.insert(predecessor),
-            "duplicate proof binding {predecessor}"
-        );
-        let hypothesis = if induction {
-            self.expect(",")?;
-            let name = self.name()?;
-            ensure!(self.bound.insert(name), "duplicate proof binding {name}");
-            Some(name.to_string())
-        } else {
-            None
-        };
-        self.expect(")")?;
-        self.expect("=>")?;
-        self.expect("{")?;
-        let step = self.proof_steps(depth + 1, size)?;
-        let succ_end = self.next - 1;
-        self.bound.truncate(outer);
-        self.expect("}")?;
-        self.take(",");
-        self.expect("}")?;
-        Ok(StepKind::Split(Box::new(NatSplit {
+        let split = ProofSplit {
             subject,
-            predecessor: predecessor.into(),
-            hypothesis,
-            zero: (zero, base),
-            succ: (succ, step),
-            zero_end,
-            succ_end,
-        })))
+            induction,
+            branches,
+        };
+        // Diagnose a malformed Nat split before resolving names in its branches.
+        if split.branches[0].label.text == "zero" {
+            split.nat_branches()?;
+        }
+        Ok(StepKind::Split(Box::new(split)))
     }
 
     fn proof_step(&mut self, depth: usize, size: &mut usize) -> Result<ProofCall> {
@@ -181,10 +215,23 @@ impl Tokens<'_, '_> {
         let kind = if matches!(action.text.as_str(), "induction" | "cases") {
             self.split(action.text == "induction", depth, size)?
         } else if action.text == "intro" {
-            let name = self.name()?;
-            ensure!(self.bound.insert(name), "duplicate proof binding {name}");
+            let mut names = Vec::new();
+            loop {
+                let name = self.name()?;
+                ensure!(self.bound.insert(name), "duplicate proof binding {name}");
+                names.push((name.to_owned(), self.marked));
+                if !self.take(",") {
+                    break;
+                }
+                // proof_steps already counts the first binder as one step.
+                *size += 1;
+                ensure!(
+                    *size < crate::kernel::TERM_LIMIT,
+                    "proof term limit exceeded"
+                );
+            }
             self.expect(")")?;
-            StepKind::Intro(name.into())
+            StepKind::Intro(names)
         } else {
             let optional = action.text == "try";
             if optional {

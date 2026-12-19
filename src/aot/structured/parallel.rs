@@ -136,10 +136,11 @@ fn emit_program<'p, 'a>(
     };
     let fails = program.function(main, None)?;
     let mut rust: String = program.definitions.into_values().collect();
-    program.checks.emit(&mut rust, &project.modules[0].source);
+    program.checks.emit(&mut rust, &project.modules[0].artifact_source);
     Some(super::Source {
         name: "main".into(),
         rust,
+        #[cfg(feature = "compiler")]
         standalone: false,
         shared_impls: vec![],
         fallible: fails,

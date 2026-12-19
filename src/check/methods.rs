@@ -251,9 +251,11 @@ impl Compiler<'_, '_> {
             self.source_site(module, call.pos, id, Some(Target::Item(method)));
             return Ok(id);
         }
+        #[cfg(feature = "compiler")]
         if self.steps[receiver].ty.cute_kind().is_some() {
             return self.cute_method(module, receiver, call, ids);
         }
+        #[cfg(feature = "compiler")]
         if self.steps[receiver].ty.is_mbarrier() {
             return self.mbarrier_method(module, receiver, call, ids);
         }
@@ -333,6 +335,7 @@ impl Compiler<'_, '_> {
             self.source_site(module, call.pos, result, None);
             return Ok(result);
         }
+        #[cfg(feature = "compiler")]
         if self.steps[receiver].ty.tensor_parts().is_some()
             && ids.is_empty() && call.types.is_empty()
             && let Some(op) = match call.name {
@@ -1264,8 +1267,10 @@ impl Compiler<'_, '_> {
         let parent = self.inline_site.take();
         self.inline_site = Some(std::rc::Rc::new(super::InlineSite {
             file: self.project.modules[module].source.clone(),
+            artifact_file: self.project.modules[module].artifact_source.clone(),
             pos: call.pos,
-            device_function: self.simt.device().then(|| f.name.into()),
+            #[cfg(feature = "compiler")]
+            device_function: self.on_device().then(|| f.name.into()),
             parent: parent.clone(),
         }));
         let diagnostic_inputs = (self.project.cfg.jsonl && (module != owner || call.pos != f.pos))
@@ -1398,7 +1403,11 @@ impl Compiler<'_, '_> {
         {
             return Ok(result);
         }
-        if function.tile && !(self.tile.is_some() && self.calls.is_empty()) {
+        #[cfg(feature = "compiler")]
+        let tile_entry = self.tile.is_some() && self.calls.is_empty();
+        #[cfg(not(feature = "compiler"))]
+        let tile_entry = false;
+        if function.tile && !tile_entry {
             return Err(Diagnostic::new(
                 "TypeError",
                 pos,
@@ -2065,6 +2074,9 @@ impl Compiler<'_, '_> {
                 Ok(self
                     .block(owner, std::iter::once(last), &mut locals)?
                     .or(prior))
+            } else if let Some(tail) = super::inductive::measured(project, owner, function) {
+                let body = super::inductive::tail_statements(project, function, tail);
+                self.block(owner, body.iter(), &mut locals)
             } else if let [input] = ids.as_slice()
                 && self.steps[*input].ty == Ty::Nat
                 && let Some(rec) = super::inductive::recursion(project, definition)

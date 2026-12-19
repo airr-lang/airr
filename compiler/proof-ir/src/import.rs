@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use std::io::BufRead;
 
+#[cfg(feature = "files")]
 pub(crate) mod binary;
 
 type Id = usize;

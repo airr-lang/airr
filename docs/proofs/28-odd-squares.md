@@ -118,12 +118,12 @@ by {
 ```
 
 ```sh
-airr check --offline --proof-axioms=lean-compatible --proof-report work/odd.airr
+airr check --offline --proof-axioms=airr-strict --proof-report work/odd.airr
 airr query goal work/odd.airr:83:13 --json
 ```
 
 At line 83 look for the repeated factor `2 * Nat::succ(k) + 1`. The smaller sum has disappeared. Try swapping the last two arguments to `finishOdd`. The product in the goal will no longer match. Restore a first and b second.
 
-The first seven proofs need no axioms. The last two use `propext` through Lean's arithmetic lemmas.
+All nine proofs pass the strict check with empty axiom lists.
 
 Next, [reason about exact real numbers](29-real-numbers.md).

@@ -1,4 +1,7 @@
-use super::{Json, RustType, Signature, Ty, containers, read_signature, text};
+use super::Ty;
+#[cfg(feature = "compiler")]
+use super::{Json, RustType, Signature, containers, read_signature, text};
+#[cfg(feature = "compiler")]
 use std::collections::BTreeMap;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -42,6 +45,7 @@ impl RustTrait {
         }
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn read(doc: &Json, reference: &Json, writable: bool) -> Option<Self> {
         let object = &reference["type"]["dyn_trait"];
         let [bound] = object["traits"].as_array()?.as_slice() else {
@@ -102,6 +106,7 @@ impl RustTrait {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(in crate::rust_crates) fn trait_method(
     doc: &Json,
     function: &Json,
@@ -174,6 +179,7 @@ pub(in crate::rust_crates) fn trait_method(
     Ok(sig)
 }
 
+#[cfg(feature = "compiler")]
 pub(in crate::rust_crates) fn concrete_receiver(doc: &Json, ty: &Json) -> Option<Ty> {
     match RustType::read(doc, ty, true, 0, None).ok()? {
         RustType::Object(o) => Some(Ty::RustObject(o)),

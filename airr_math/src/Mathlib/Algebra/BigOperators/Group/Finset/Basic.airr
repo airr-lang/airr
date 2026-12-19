@@ -1,0 +1,85 @@
+use super::Defs::sum_range_unique
+use crate::Init::Core::add_zero as nat_add_zero
+use crate::Init::Data::Nat::Basic::add_succ
+use crate::Mathlib::Algebra::Group::Basic::add_add_add_comm
+use crate::Mathlib::Algebra::Group::Monoid::AddCommMonoid
+
+mod proof_instances {
+    pub use super::sum_range_add_of_add_comm_monoid as sum_range_add
+}
+
+# Adding c once per index costs c times the length, expressed in A.
+pub proof fn sum_const<A: Type>(
+    zero: A, one: A, add: fn(A, A) -> A, mul: fn(A, A) -> A,
+    sum: fn(fn(Nat) -> A, Nat) -> A, of_nat: fn(Nat) -> A, c: A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires cast_zero: of_nat(0) == zero
+    requires cast_succ: forall |k: Nat| of_nat(Nat::succ(k)) == add(of_nat(k), one)
+    requires mul_zero: mul(c, zero) == zero
+    requires mul_one: mul(c, one) == c
+    requires mul_add: forall |x: A, y: A| mul(c, add(x, y)) == add(mul(c, x), mul(c, y))
+    ensures forall |n: Nat| sum(|i| c, n) == mul(c, of_nat(n))
+by {
+    apply(sum_range_unique, A, zero, add, |i| c, |n| sum(|i| c, n), |n| mul(c, of_nat(n)))
+    exact(base(|i| c))
+    rw(cast_zero, mul_zero)
+    intro(j)
+    exact(step(|i| c, j))
+    intro(k)
+    rw(cast_succ(k), mul_add(of_nat(k), one), mul_one)
+}
+
+# Split the range at m, preserving the original index of the second part.
+pub proof fn sum_range_add<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A, f: fn(Nat) -> A, m: Nat
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    ensures forall |n: Nat| sum(f, m + n) == add(sum(f, m), sum(|i| f(m + i), n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(nat_add_zero(m), base(|i| f(m + i)), add_zero(sum(f, m))) },
+        succ(k, ih) => {
+            rw(add_succ(m, k), step(f, m + k), ih, step(|i| f(m + i), k),
+                assoc(sum(f, m), sum(|i| f(m + i), k), f(m + k)))
+        },
+    }
+}
+
+# The first three arguments match Finset.sum_range_add. The last three
+# supply the prefix operation and its two equations.
+pub proof fn sum_range_add_of_add_comm_monoid<M: AddCommMonoid>(
+    f: fn(Nat) -> M, n: Nat, m: Nat, sum: fn(fn(Nat) -> M, Nat) -> M
+)
+    requires empty: forall |g: fn(Nat) -> M| sum(g, 0) == 0
+    requires push: forall |g: fn(Nat) -> M, k: Nat| sum(g, Nat::succ(k)) == sum(g, k) + g(k)
+    ensures sum(f, n + m) == sum(f, n) + sum(|i| f(n + i), m)
+by {
+    exact(sum_range_add(M, 0, M::add, sum, f, n, empty, push, M::add_zero, M::add_assoc, m))
+}
+
+pub proof fn sum_add_distrib<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A,
+    f: fn(Nat) -> A, g: fn(Nat) -> A
+)
+    requires base: forall |h: fn(Nat) -> A| sum(h, 0) == zero
+    requires step: forall |h: fn(Nat) -> A, k: Nat| sum(h, Nat::succ(k)) == add(sum(h, k), h(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    requires assoc: forall |x: A, y: A, z: A| add(add(x, y), z) == add(x, add(y, z))
+    requires comm: forall |x: A, y: A| add(x, y) == add(y, x)
+    ensures forall |n: Nat| sum(|i| add(f(i), g(i)), n) == add(sum(f, n), sum(g, n))
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(base(|i| add(f(i), g(i))), base(f), base(g), add_zero(zero)) },
+        succ(k, ih) => {
+            rw(step(|i| add(f(i), g(i)), k), step(f, k), step(g, k),
+                ih, add_add_add_comm(A, add, sum(f, k), sum(g, k), f(k), g(k), assoc, comm))
+        },
+    }
+}

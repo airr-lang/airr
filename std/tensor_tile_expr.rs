@@ -251,7 +251,7 @@ impl TileMath {
                 }
                 F32
             }
-            (Keep(n), [F32]) if shape == block && n <= 1 << 32 => Mask,
+            (Keep(n), [F32]) if shape == block && n as u64 <= 1u64 << 32 => Mask,
             // A preceding keepdims reduction can collapse the other axis.
             (Scan(axis, _), [F32])
                 if axis < 2

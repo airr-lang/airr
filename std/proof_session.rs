@@ -1,6 +1,6 @@
-//! Linux client for the scalar worker ABI. A session owns its subprocess
+//! Linux client for proof workers. A session owns its subprocess
 //! and permits only one outstanding request. No listener or shared files.
-use super::{FRAME, invalid, request};
+use super::{FRAME, MAX_MESSAGE_BYTES, SearchReply, bytes, invalid, request, vector};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     io::{self, Read, Write},
@@ -61,64 +61,91 @@ impl Worker {
         Ok(Self { child, stream })
     }
 
-    fn exchange(&mut self, id: u64, arg: i64, deadline: &Deadline<'_>) -> io::Result<i64> {
-        // A single, small request on an otherwise empty connection. Treat
-        // backpressure as a failed exchange instead of blocking on a write.
-        deadline.remaining()?;
-        self.stream.write_all(format!("{id} {arg}\n").as_bytes())?;
-        let mut frame = [0; FRAME];
-        let mut len = 0;
+    // Retry interrupted syscalls, but always propagate cancellation from the
+    // deadline. Both directions can block for a multi-frame request.
+    fn transfer(
+        &mut self,
+        direction: PollFlags,
+        deadline: &Deadline<'_>,
+        mut attempt: impl FnMut(&mut UnixStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
         loop {
+            deadline.remaining()?;
+            match attempt(&mut self.stream) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "proof worker disconnected",
+                    ));
+                }
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
             let left = deadline.remaining()?.min(Duration::from_millis(5));
             let timeout = Timespec::try_from(left).unwrap();
-            let mut fds = [PollFd::new(&self.stream, PollFlags::IN)];
+            let mut fds = [PollFd::new(&self.stream, direction)];
             match poll(&mut fds, Some(&timeout)) {
                 Ok(0) | Err(rustix::io::Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
                 Ok(_) => {}
             }
-            let n = match self.stream.read(&mut frame[len..]) {
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    continue;
-                }
-                other => other?,
-            };
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "proof worker disconnected",
-                ));
-            }
-            len += n;
-            if frame[len - 1] == b'\n' {
-                break;
-            }
-            if len == FRAME {
-                return Err(invalid());
-            }
         }
+    }
+
+    fn send(&mut self, mut data: &[u8], deadline: &Deadline<'_>) -> io::Result<()> {
+        while !data.is_empty() {
+            let n = self.transfer(PollFlags::OUT, deadline, |s| s.write(data))?;
+            data = &data[n..];
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, mut data: &mut [u8], deadline: &Deadline<'_>) -> io::Result<()> {
+        while !data.is_empty() {
+            let n = self.transfer(PollFlags::IN, deadline, |s| s.read(data))?;
+            data = &mut data[n..];
+        }
+        Ok(())
+    }
+
+    fn idle(&mut self, deadline: &Deadline<'_>) -> io::Result<()> {
         deadline.remaining()?;
-        let line = std::str::from_utf8(&frame[..len - 1]).map_err(|_| invalid())?;
-        let (header, code) = line.rsplit_once(' ').ok_or_else(invalid)?;
-        if request(header)? != (id, arg) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "mismatched proof search response",
-            ));
-        }
         if let Some(status) = self.child.try_wait()? {
             return Err(io::Error::other(format!("proof worker exited: {status}")));
         }
-        code.parse().map_err(|_| invalid())
+        // Only one request may be outstanding. Reject queued trailing data.
+        match self.stream.read(&mut [0]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(invalid()),
+        }
+    }
+
+    fn exchange<'a>(
+        &mut self,
+        message: &str,
+        frame: &'a mut [u8],
+        deadline: &Deadline<'_>,
+    ) -> io::Result<&'a str> {
+        self.send(message.as_bytes(), deadline)?;
+        let mut len = 0;
+        loop {
+            len += self.transfer(PollFlags::IN, deadline, |s| s.read(&mut frame[len..]))?;
+            if frame[len - 1] == b'\n' {
+                break;
+            }
+            if len == frame.len() {
+                return Err(invalid());
+            }
+        }
+        self.idle(deadline)?;
+        std::str::from_utf8(&frame[..len - 1]).map_err(|_| invalid())
     }
 }
 
-/// A lazily started executable produced by `airr build --emit=proof-worker`.
+/// A lazily started proof worker executable.
 /// The program must be explicitly trusted to run as the current user.
 /// Responses are untrusted data and the caller supplies the CPU checker.
 pub struct Session {
@@ -169,6 +196,97 @@ impl Session {
         cancelled: &AtomicBool,
         check: impl FnOnce(i64, i64) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.with_worker(timeout, cancelled, |worker, id, deadline| {
+            let mut frame = [0; FRAME];
+            let line = worker.exchange(&format!("{id} {arg}\n"), &mut frame, deadline)?;
+            let (header, code) = line.rsplit_once(' ').ok_or_else(invalid)?;
+            if request(header)? != (id, arg) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "mismatched proof search response",
+                ));
+            }
+            check(arg, code.parse().map_err(|_| invalid())?)
+        })
+    }
+
+    /// Return untrusted integers bound to this request. The caller must
+    /// reconstruct and verify a proof against the original goal.
+    pub fn search_vector(
+        &mut self,
+        input: &[i64],
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Vec<i64>> {
+        self.with_worker(timeout, cancelled, |worker, id, deadline| {
+            let mut frame = [0; vector::FRAME];
+            let line = worker.exchange(&vector::encode(id, input)?, &mut frame, deadline)?;
+            let (reply_id, values) = vector::decode(line)?;
+            if reply_id != id {
+                return Err(invalid());
+            }
+            Ok(values)
+        })
+    }
+
+    /// Exchange opaque v2 bytes. The local reply limit can only tighten the
+    /// wire limit. A miss or unsupported format leaves a healthy session open.
+    pub fn search_bytes(
+        &mut self,
+        format: u32,
+        input: &[u8],
+        max_reply_bytes: usize,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> io::Result<SearchReply> {
+        self.search_decoded(format, input, max_reply_bytes, timeout, cancelled, |r| {
+            r.read_remaining()
+        })
+    }
+
+    /// Decode one candidate incrementally. The decoder only runs on a
+    /// candidate. A short read, trailing bytes, decoder error or expired
+    /// deadline discards both the result and the worker.
+    pub fn search_decoded<T>(
+        &mut self,
+        format: u32,
+        input: &[u8],
+        max_reply_bytes: usize,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+        decode: impl FnOnce(&mut super::CandidateReader<'_>) -> io::Result<T>,
+    ) -> io::Result<SearchReply<T>> {
+        if format == 0 || input.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid proof search format or request size",
+            ));
+        }
+        self.with_worker(timeout, cancelled, |worker, id, deadline| {
+            let request = bytes::Message {
+                id,
+                format,
+                kind: bytes::REQUEST,
+            };
+            worker.idle(deadline)?;
+            request.send(input, |buf| worker.send(buf, deadline))?;
+            let reply = bytes::reply(
+                request,
+                max_reply_bytes,
+                |buf| worker.receive(buf, deadline),
+                decode,
+            )?;
+            worker.idle(deadline)?;
+            Ok(reply)
+        })
+    }
+
+    fn with_worker<T>(
+        &mut self,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+        action: impl FnOnce(&mut Worker, u64, &Deadline<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
         let deadline = Deadline {
             start: Instant::now(),
             timeout,
@@ -183,9 +301,7 @@ impl Session {
             Some(worker) => worker,
             None => Worker::spawn(&self.program)?,
         };
-        let candidate = worker.exchange(self.last_id, arg, &deadline)?;
-        deadline.remaining()?;
-        let checked = check(arg, candidate)?;
+        let checked = action(&mut worker, self.last_id, &deadline)?;
         deadline.remaining()?;
         self.worker = Some(worker);
         Ok(checked)

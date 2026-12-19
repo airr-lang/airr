@@ -150,6 +150,8 @@ fn statement() -> Result<Pending> {
     let claim = Claim {
         name: "readA",
         generics: vec![],
+        param_sort: crate::ParameterSort::Fixed,
+        implicit: vec![],
         binders: vec![
             ("i", vec![path("Nat", 0)]),
             ("n", vec![path("Nat", 0)]),
@@ -159,6 +161,7 @@ fn statement() -> Result<Pending> {
         ],
         conclusion: rel("<", "i", "lenA"),
         evidence: ClaimEvidence::Strategy(String::new()),
+        operators: Default::default(),
         script_ends: vec![],
     };
     Pending::claims(&[("readA".into(), claim)])

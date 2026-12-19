@@ -17,17 +17,16 @@ pub const fn my_rfl(mut ctx: ProofContext) -> Result<Null, ProofError> {
     ctx.close_main_goal(proof)
 }
 
-# Each call to from_local closes one goal. Stop before reaching a sibling
-# that was already present when this strategy started.
+const fn apply_and_solve(mut ctx: ProofContext, step: Expr) -> Result<Null, ProofError> {
+    ctx.apply(step)?
+    ctx.all_goals(from_local)
+}
+
+# Keep earlier siblings outside the callback. Every new premise must close.
 pub const fn apply_then_assumption(mut ctx: ProofContext, step: Expr)
     -> Result<Null, ProofError>
 {
-    before := length(ctx.get_goals()?)
-    ctx.apply(step)?
-    while length(ctx.get_goals()?) >= before {
-        from_local(mut ctx)?
-    }
-    Ok(NULL)
+    ctx.focus_and_done(apply_and_solve, step)
 }
 
 pub proof fn read_a(i: Nat, n: Nat, len_a: Nat)
@@ -48,3 +47,27 @@ pub proof fn keep(P: Prop, Q: Prop)
 by { from_local() }
 
 pub proof fn equal_sum() ensures 2 + 3 == 5 by { my_rfl() }
+
+# Build And.intro P Q ?p ?q. Each fresh proof becomes a separate goal.
+const fn build_pair(mut meta: ProofMeta, g: MVarId, intro: Expr)
+    -> Result<Vec<MVarId>, ProofError>
+{
+    let (partial, q) = meta.as_app(meta.get_target(g)?)?
+    let (head, p) = meta.as_app(partial)?
+    if meta.const_name(head)? != "And" { return meta.fail("expected a conjunction") }
+    constructor := meta.mk_app(meta.mk_app(intro, p)?, q)?
+    left := meta.mk_fresh_expr_mvar(p)?
+    right := meta.mk_fresh_expr_mvar(q)?
+    term := meta.mk_app(meta.mk_app(constructor, left)?, right)?
+    meta.finish(term)
+}
+
+pub const fn split_pair(mut ctx: ProofContext, intro: Expr) -> Result<Null, ProofError> {
+    ctx.lift_meta_tactic(build_pair, intro)
+}
+
+pub proof fn pair(P: Prop, Q: Prop)
+    requires p: P
+    requires q: Q
+    ensures P && Q
+by { split_pair(And::intro) exact(p) exact(q) }

@@ -6,28 +6,26 @@ use super::{Conditions, Node, Proof, Sort, V, digest};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-const FRAME: &[u8] = include_bytes!("prefix.ndjson");
+pub(super) const ROOTS: [&str; 6] = [
+    "Sequence.permute",
+    "Sequence.outside",
+    "Sequence.frame",
+    "Sequence.compare",
+    "Sequence.swapSame",
+    "Sequence.reborrow",
+];
 
-pub fn frame_digest() -> String {
-    digest(FRAME)
+pub fn frame_digest() -> Result<String> {
+    static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(value) = DIGEST.get() {
+        return Ok(value.clone());
+    }
+    let value = super::contracts::fingerprint(super::contracts::frame()?, &ROOTS)?;
+    Ok(DIGEST.get_or_init(|| value).clone())
 }
 
 pub fn check_frame() -> Result<()> {
-    let env = crate::Pending::read(FRAME)?;
-    let mut lib = env.library(Default::default());
-    for name in [
-        "Sequence.permute",
-        "Sequence.outside",
-        "Sequence.frame",
-        "Sequence.compare",
-        "Sequence.swapSame",
-        "Sequence.reborrow",
-    ] {
-        let checked = lib.check_named(name, true)?;
-        let report = checked.axiom_report();
-        ensure!(report.allowed.is_empty() && report.used.is_some_and(|a| a.is_empty()));
-    }
-    Ok(())
+    super::contracts::check(super::contracts::frame()?, &ROOTS)
 }
 
 #[derive(Clone, Serialize)]
@@ -65,6 +63,7 @@ pub struct Target {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
+    pub binding: String,
     pub caller: Vec<Proof>,
     pub callee: Vec<Proof>,
 }
@@ -101,6 +100,15 @@ fn range_guard(vc: &Conditions, p: &Loop, upper: Option<&V>) -> Result<V> {
 }
 
 impl Target {
+    fn binding(&self, caller: &Conditions, callee: &Conditions) -> Result<String> {
+        Ok(digest(&serde_json::to_vec(&(
+            frame_digest()?,
+            self,
+            &caller.bindings,
+            &callee.bindings,
+        ))?))
+    }
+
     fn obligations(&self, caller: &Conditions, callee: &Conditions) -> Result<[Conditions; 2]> {
         let context = |vc: &Conditions| Conditions {
             bindings: vc.bindings.clone(),
@@ -204,6 +212,7 @@ impl Target {
         let result = Certificate {
             caller: prove(&a)?,
             callee: prove(&b)?,
+            binding: self.binding(caller, callee)?,
         };
         check_frame()?;
         Ok(result)
@@ -227,6 +236,10 @@ impl Target {
                 checked.verify(id, step)?;
             }
         }
+        ensure!(
+            proof.binding == self.binding(caller, callee)?,
+            "stale prefix certificate"
+        );
         check_frame()
     }
 }

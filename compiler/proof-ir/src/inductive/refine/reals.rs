@@ -57,20 +57,8 @@ impl Builder {
         // Choose the carrier from data, never from the first digit. Both
         // 1 + x and x + 1 have type Real when x does.
         let result_type = |p: &ProofPath| {
-            let mut ty = scope
-                .iter()
-                .rev()
-                .flatten()
-                .find(|(s, _)| *s == p.text)
-                .map(|(_, ty)| *ty)
-                .or_else(|| locals.get(&p.text).map(|&i| telescope[i].1))?;
-            for _ in 0..p.arity {
-                let Expr::Forall(binder) = &self.exprs[ty.0] else {
-                    return None;
-                };
-                ty = binder.body;
-            }
-            Some(ty)
+            self.local_result(p, locals, telescope, scope)
+                .map(|(_, ty)| ty)
         };
         // In pow(x, m + n) the function determines the result type. Reopen
         // a generic carrier in the current telescope so outer quantifiers
@@ -83,7 +71,9 @@ impl Builder {
             && result_type(lhs).is_some_and(|ty| matches!(self.exprs[ty.0], Expr::BVar(_)))
             && (real
                 || atom[1..].iter().any(|p| {
-                    p.is_arithmetic_term() || p.uses_arithmetic_library() || p.nat_fold().is_some()
+                    p.is_arithmetic_term()
+                        || p.uses_arithmetic_library()
+                        || p.nat_definition().is_some()
                 }));
         let carrier = if generic {
             None
@@ -95,14 +85,14 @@ impl Builder {
             let mut rest = &atom[1..];
             let mut signed = false;
             while let Some(p) = rest.first() {
-                if p.is_integer_literal_head()
+                if p.is_integer_term()
                     || p.text == "Int::pow"
                     || result_type(p).is_some_and(|ty| self.is_int(ty))
                 {
                     signed = true;
                     break;
                 }
-                rest = if matches!(p.text.as_str(), "+" | "*") {
+                rest = if matches!(p.text.as_str(), "+" | "-" | "*" | "/" | "%") {
                     &rest[1..]
                 } else {
                     &rest[ProofPath::term_len(rest)?..]
@@ -111,6 +101,13 @@ impl Builder {
             if signed {
                 let name = self.path("Int")?;
                 Some(self.node(Expr::Const(name, Box::new([]))))
+            } else if atom[1..].iter().any(|p| {
+                matches!(
+                    p.text.as_str(),
+                    "List::length" | "List::sum" | "Int::natAbs" | "Int::toNat"
+                )
+            }) {
+                Some(nat)
             } else if strict.is_none() && atom[1..].iter().any(|p| p.closure_parameter().is_some())
             {
                 // Elaborate the closure against the function argument's domain.
@@ -120,20 +117,7 @@ impl Builder {
             }
         };
         let mut fuel = kernel::TERM_LIMIT;
-        let mut a = Attempt {
-            b: self,
-            annotation: None,
-            locals: locals.clone(),
-            telescope: telescope.to_vec(),
-            opening: None,
-            nat,
-            parts: vec![],
-            goals: vec![],
-            active: None,
-            fuel: &mut fuel,
-            step: None,
-            insertion: None,
-        };
+        let mut a = Attempt::new(self, locals, telescope, nat, &mut fuel);
         let mut slots = (0..locals.len())
             .map(|i| a.push(Part::Local(i)))
             .collect::<Result<Vec<_>>>()?;
@@ -158,6 +142,15 @@ impl Builder {
         let rel = if let Some(strict) = strict {
             a.b.order_relation(carrier, strict)?
         } else {
+            // Arithmetic may occur only in the arguments of a function
+            // returning a value in an arbitrary universe.
+            let eq = if generic {
+                let level = a.carrier_level(ty)?;
+                let name = a.global("Eq")?;
+                a.b.node(Expr::Const(name, Box::new([level])))
+            } else {
+                eq
+            };
             a.b.apply(eq, &[carrier])
         };
         Ok(Some(a.b.apply(rel, &sides)))

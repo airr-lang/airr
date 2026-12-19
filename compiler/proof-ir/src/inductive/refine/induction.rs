@@ -1,5 +1,4 @@
-//! Both forms eliminate a Nat with Nat.rec. Only induction makes the
-//! recursive result available to the successor proof.
+//! Split an inductive subject. Only induction exposes recursive results.
 use super::*;
 
 impl Attempt<'_> {
@@ -7,9 +6,9 @@ impl Attempt<'_> {
         self.push(Part::Lambda(domain, body))
     }
 
-    pub(super) fn nat_split(
+    pub(super) fn split(
         &mut self,
-        split: &NatSplit,
+        split: &ProofSplit,
         want: Id,
         slots: &mut Vec<Id>,
         script: &mut Script<'_, '_>,
@@ -18,11 +17,20 @@ impl Attempt<'_> {
             .locals
             .get(&split.subject)
             .context("unknown split variable")?;
-        ensure!(
-            self.same_leaf(self.telescope[i].1, self.nat),
-            "expected a Nat variable, got {}",
-            split.subject
-        );
+        if self.b.is_int(self.telescope[i].1) {
+            return self.int_split(split, i, want, slots, script);
+        }
+        if !self.same_leaf(self.telescope[i].1, self.nat) {
+            if split
+                .branches
+                .first()
+                .is_some_and(|b| b.label.text == "zero")
+            {
+                bail!("expected a Nat variable, got {}", split.subject);
+            }
+            return self.list_split(split, i, want, slots, script);
+        }
+        let (zero_branch, succ_branch) = split.nat_branches()?;
         // An implicit argument shared with a sibling goal cannot be solved
         // with a predecessor or a hypothesis local to one constructor.
         let checkpoint = self.b.exprs.len();
@@ -41,27 +49,28 @@ impl Attempt<'_> {
         let (at_next, _) = self.replace(want, n, next, k, 0)?;
         let initial = self.block(
             base,
-            &split.zero.1,
-            Some(&split.zero.0),
-            Some(split.zero_end),
+            &zero_branch.steps,
+            Some(&zero_branch.label),
+            Some(zero_branch.end),
             slots,
             script,
         )?;
-        self.bind(&split.predecessor, self.nat, slots)?;
-        if let Some(ih) = &split.hypothesis {
+        let k_name = succ_branch.params.first().context("missing predecessor")?;
+        self.bind(k_name, self.nat, slots)?;
+        if let Some(ih) = succ_branch.params.get(1) {
             let ty = self.emit(at_k, 0)?;
             self.bind(ih, ty, slots)?;
         }
         let value = self.block(
             at_next,
-            &split.succ.1,
-            Some(&split.succ.0),
-            Some(split.succ_end),
+            &succ_branch.steps,
+            Some(&succ_branch.label),
+            Some(succ_branch.end),
             slots,
             script,
         )?;
         self.truncate_scope(outer, slots);
-        let step = if split.hypothesis.is_some() {
+        let step = if split.induction {
             self.lambda(at_k, value)?
         } else {
             // Insert the ignored argument *after* elaborating the branch.
@@ -75,5 +84,55 @@ impl Attempt<'_> {
         let motive = self.lambda(nat, at_k)?;
         let rec = self.leaf(Expr::Const(self.global("Nat.rec")?, Box::new([LevelId(0)])))?;
         self.applications(rec, &[motive, initial, step, n])
+    }
+    fn int_split(
+        &mut self,
+        split: &ProofSplit,
+        i: usize,
+        want: Id,
+        slots: &mut Vec<Id>,
+        script: &mut Script<'_, '_>,
+    ) -> Result<Id> {
+        ensure!(
+            !split.induction && split.branches.len() == 2,
+            "expected cases with ofNat and negSucc branches"
+        );
+        let checkpoint = self.b.exprs.len();
+        self.emit(want, 0)?;
+        self.b.exprs.truncate(checkpoint);
+        let outer = slots.len();
+        let value = slots[i];
+        let var = self.push(Part::Local(outer))?;
+        let int = self.push(Part::Leaf(self.telescope[i].1))?;
+        let nat = self.push(Part::Leaf(self.nat))?;
+        let (_, body) = self.replace(want, value, value, var, 0)?;
+        let motive = self.lambda(int, body)?;
+        let rec = self.leaf(Expr::Const(self.global("Int.rec")?, Box::new([LevelId(0)])))?;
+        let mut args = vec![motive];
+        for (branch, ctor) in split.branches.iter().zip(["ofNat", "negSucc"]) {
+            ensure!(
+                branch.label.text == ctor && branch.params.len() == 1,
+                "expected {ctor} branch with one Nat argument"
+            );
+            let op = self.leaf(Expr::Const(
+                self.global(&format!("Int.{ctor}"))?,
+                Box::new([]),
+            ))?;
+            let term = self.push(Part::App(op, var))?;
+            let (goal, _) = self.replace(want, value, term, var, 0)?;
+            self.bind(&branch.params[0], self.nat, slots)?;
+            let proof = self.block(
+                goal,
+                &branch.steps,
+                Some(&branch.label),
+                Some(branch.end),
+                slots,
+                script,
+            )?;
+            self.truncate_scope(outer, slots);
+            args.push(self.lambda(nat, proof)?);
+        }
+        args.push(value);
+        self.applications(rec, &args)
     }
 }

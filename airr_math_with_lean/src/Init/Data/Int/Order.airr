@@ -1,0 +1,196 @@
+use airr_math::Int::{natCast_add, add_comm, mul_comm}
+use airr_math::Nat::eq_zero_of_add_eq_zero
+use airr_math::Init::Core::Subtype::revert
+use airr_math::Lean::Meta::Tactic::Assert::have_eq
+use super::Lemmas::{add_assoc, add_mul, add_zero, convert, mul_one, zero_add}
+use super::Pow::pow_one
+
+# Int.lt is defined by adding one to the lower endpoint.
+pub proof fn lt_iff_add_one_le(implicit a: Int, implicit b: Int)
+    ensures (a < b) <-> (a + 1 <= b)
+by {
+    apply(Iff::intro)
+    intro(lt)
+    convert(lt)
+    intro(plus)
+    convert(plus)
+}
+
+pub proof fn le_refl(a: Int) ensures a <= a
+by {
+    apply(Or::elim, Int::le_total(a, a))
+    intro(left)
+    exact(left)
+    intro(right)
+    exact(right)
+}
+
+pub proof fn le_add_of_nonneg_right(implicit a: Int, implicit b: Int)
+    requires h: 0 <= b
+    ensures a <= a + b
+by {
+    # Expand a on both sides, then simplify the zero on the right.
+    rw(add_zero(a).symm(), Int::add_assoc(a, 0, b), zero_add(b))
+    exact(Int::add_le_add_left(h, a))
+}
+
+pub proof fn mul_nonneg(implicit a: Int, implicit b: Int)
+    requires ha: 0 <= a
+    requires hb: 0 <= b
+    ensures 0 <= a * b
+by {
+    rw(Int::zero_mul(b).symm())
+    exact(Int::mul_le_mul_of_nonneg_right(ha, hb))
+}
+
+pub proof fn mul_nonneg_of_nonpos_of_nonpos(implicit a: Int, implicit b: Int)
+    requires ha: a <= 0
+    requires hb: b <= 0
+    ensures 0 <= a * b
+by {
+    have_eq(Iff::intro, Int::one_mul(-1 + 1), Int::ofNat(0))
+    simp_only()
+    intro(cancel)
+    # Add -a to a ≤ 0, and similarly for b. Multiply the two bounds.
+    apply(Int::le_trans)
+    apply(mul_nonneg(a = -1 * a, b = -1 * b))
+    rw(Int::zero_mul(a).symm(), cancel.symm(), add_mul(-1, 1, a), Int::one_mul(a))
+    apply(Int::le_trans, Int::add_le_add_left(ha, -1 * a))
+    rw(add_zero(-1 * a))
+    exact(le_refl(-1 * a))
+    rw(Int::zero_mul(b).symm(), cancel.symm(), add_mul(-1, 1, b), Int::one_mul(b))
+    apply(Int::le_trans, Int::add_le_add_left(hb, -1 * b))
+    rw(add_zero(-1 * b))
+    exact(le_refl(-1 * b))
+    # Collect the two factors of -1. Their product reduces to 1.
+    rw(Int::mul_assoc(-1, a, -1 * b), Int::mul_comm(a, -1 * b), Int::mul_assoc(-1, b, a),
+        Int::one_mul(a * b).symm(), Int::mul_comm(b, a), Int::mul_assoc(-1, -1, a * b).symm())
+    convert(le_refl(1 * (a * b)))
+}
+
+pub proof fn sq_nonneg(m: Int)
+    ensures 0 <= Int::pow(m, 2)
+by {
+    rw(Int::pow_succ(m, 1), pow_one(m))
+    apply(Or::elim, Int::le_total(0, m))
+    intro(pos)
+    exact(mul_nonneg(pos, pos))
+    intro(neg)
+    exact(mul_nonneg_of_nonpos_of_nonpos(neg, neg))
+}
+
+pub proof fn le_of_mul_le_mul_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires w: b * a <= c * a
+    requires h: 0 < a
+    ensures b <= c
+by {
+    apply(Or::elim, Int::le_total(b, c))
+    intro(ok)
+    exact(ok)
+    # In the reverse order the products coincide, so (c - b) * a = 0.
+    intro(rev)
+    same: b * a == c * a := Int::le_antisymm(w, Int::mul_le_mul_of_nonneg_right(rev, Int::le_of_lt(h)))
+    have_eq(Iff::intro, Int::one_mul(-1 + 1), Int::ofNat(0))
+    simp_only()
+    intro(cancel)
+    vanishes: (-1 * b + c) * a == 0 <-> -1 * b + c == 0 || a == 0 := Int::mul_eq_zero
+    apply(Or::elim)
+    apply(Iff::mp, vanishes)
+    rw(add_mul(-1 * b, c, a), Int::mul_assoc(-1, b, a), same, Int::zero_mul(c * a).symm(), cancel.symm(),
+        add_mul(-1, 1, c * a), Int::one_mul(c * a))
+    intro(gap)
+    rw(add_zero(b).symm(), gap.symm(), Int::add_assoc(b, -1 * b, c).symm(),
+        Int::add_comm(b, -1 * b), Int::one_mul(b).symm(), Int::mul_assoc(-1, 1, b).symm(),
+        mul_one(-1), add_mul(-1, 1, b).symm(), cancel, Int::zero_mul(b), zero_add(c))
+    exact(le_refl(c))
+    # If a = 0, positivity gives 1 ≤ 0. Then 1 = 0 and both sides vanish.
+    intro(empty)
+    have_eq(Iff::intro, Int::one_mul(1), Int::ofNat(0))
+    apply(Int::le_antisymm)
+    rw(empty.symm(), zero_add(1).symm())
+    exact(Iff::mp(lt_iff_add_one_le, h))
+    apply(Int::le_trans, sq_nonneg(1))
+    rw(Int::pow_succ(1, 1), pow_one(1), Int::one_mul(1))
+    exact(le_refl(1))
+    intro(eq)
+    rw(Int::one_mul(b).symm(), Int::one_mul(c).symm(), eq, Int::zero_mul(b), Int::zero_mul(c))
+    exact(le_refl(0))
+}
+
+pub proof fn le_of_lt(implicit a: Int, implicit b: Int)
+    requires h: a < b
+    ensures a <= b
+by {
+    apply(Exists::elim, Int::lt::dest(h))
+    intro(n, same)
+    exact(Int::le::intro(Nat::succ(n), same))
+}
+
+pub proof fn le_trans(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires t: b <= c
+    ensures a <= c
+by {
+    apply(Exists::elim, Int::le::dest(h))
+    intro(m, ab)
+    apply(Exists::elim, Int::le::dest(t))
+    intro(n, bc)
+    apply(Int::le::intro, m + n)
+    rw(natCast_add(m, n), add_assoc(a, Int::ofNat(m), Int::ofNat(n)).symm(), ab, bc)
+}
+
+pub proof fn add_le_add_left(implicit a: Int, implicit b: Int)
+    requires h: a <= b
+    ensures forall |c: Int| c + a <= c + b
+by {
+    intro(c)
+    apply(Exists::elim, Int::le::dest(h))
+    intro(n, same)
+    apply(Int::le::intro, n)
+    rw(add_assoc(c, a, Int::ofNat(n)), same)
+}
+
+pub proof fn le_antisymm(implicit a: Int, implicit b: Int)
+    requires h: a <= b
+    requires t: b <= a
+    ensures a == b
+by {
+    apply(Exists::elim, Int::le::dest(h))
+    intro(m, ab)
+    apply(Exists::elim, Int::le::dest(t))
+    intro(n, ba)
+    have_eq(Iff::intro, Nat::add_comm(n, m), 0)
+    apply(Int::ofNat::inj)
+    have_eq(Iff::intro, add_zero(Int::add(a, Int::ofNat(m + n))), Int::add(a, 0))
+    rw(natCast_add(m, n), add_assoc(a, Int::ofNat(m), Int::ofNat(n)).symm(), ab, ba, add_zero(a))
+    intro(cancel)
+    exact(Int::add_left_cancel(cancel))
+    intro(sum)
+    left: m == 0 := And::left(eq_zero_of_add_eq_zero(sum))
+    rw(ab.symm(), left, add_zero(a))
+}
+
+# The sign of b - a determines which endpoint is smaller.
+pub proof fn le_total(a: Int, b: Int) ensures a <= b || b <= a
+by {
+    apply(Or::elim, Int::nonneg_or_nonneg_neg(Int::add(b, Int::neg(a))))
+    intro(pos)
+    apply(Or::inl)
+    convert(pos)
+    intro(neg)
+    apply(Or::inr)
+    law: Int::neg(b + Int::neg(a)) == Int::neg(b) + Int::neg(Int::neg(a)) := Int::neg_add
+    revert(neg)
+    rw(law, Int::neg_neg(a), add_comm(Int::neg(b), a))
+    intro(rev)
+    convert(rev)
+}
+
+pub proof fn mul_le_mul_of_nonneg_right(implicit a: Int, implicit b: Int, implicit c: Int)
+    requires h: a <= b
+    requires pos: 0 <= c
+    ensures a * c <= b * c
+by {
+    rw(mul_comm(a, c), mul_comm(b, c))
+    exact(Int::mul_le_mul_of_nonneg_left(h, pos))
+}

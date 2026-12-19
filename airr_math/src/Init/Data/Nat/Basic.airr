@@ -1,0 +1,797 @@
+use crate::Init::Core::{add_zero, succ}
+use crate::Init::Data::Nat::Lemmas::{add_add_add_comm, exists_eq_add_of_le}
+use crate::Init::Prelude::{
+    eq_or_lt_of_le, if_neg, if_pos, induction_le, le_antisymm, le_of_lt_succ, le_of_succ_le_succ,
+    le_refl, le_succ, le_succ_of_le, le_trans, lt_irrefl, lt_of_le_of_ne, lt_of_lt_of_le,
+    lt_of_not_le, lt_or_ge, lt_succ_of_le, lt_succ_self, lt_trans, not_lt_zero, succ_le_succ,
+    zero_le, zero_lt_succ
+}
+use crate::tactic::trivial
+
+pub proof fn add_succ(n: Nat, m: Nat)
+    ensures n + Nat::succ(m) == Nat::succ(n + m)
+by { simp_only() }
+
+pub proof fn add_one(n: Nat) ensures n + 1 == Nat::succ(n)
+by { trivial() }
+
+pub proof fn succ_eq_add_one(n: Nat) ensures Nat::succ(n) == n + 1
+by { rw(add_one(n)) }
+
+# A successor compared with zero computes to false for any predecessor.
+const fn beq_false(mut ctx: ProofContext, ne: Expr, beq: Expr, n: Expr, h: Expr)
+    -> Result<Null, ProofError> {
+    # The prerequisite compiler loads beq with natural arithmetic.
+    ctx.lemma("pow_zero")?
+    zero := ctx.mk_nat(0)?
+    test := ctx.mk_app(ctx.mk_app(beq, n)?, zero)?
+    rule := ctx.mk_app(ctx.mk_app(ne, n)?, zero)?
+    ctx.close_main_goal(ctx.mk_app(ctx.mk_app(rule, ctx.mk_eq_refl(test)?)?, h)?)
+}
+
+pub proof fn succ_ne_zero(n: Nat) ensures !(Nat::succ(n) == 0)
+by {
+    intro(h)
+    beq_false(Nat::ne_of_beq_eq_false, Nat::beq, Nat::succ(n), h)
+}
+
+pub proof fn zero_add(n: Nat) ensures 0 + n == n
+by {
+    induction(n) {
+        zero => { simp_only() },
+        succ(i, ih) => { rw(add_succ(0, i), ih) },
+    }
+}
+
+pub proof fn succ_add(n: Nat, m: Nat)
+    ensures Nat::succ(n) + m == Nat::succ(n + m)
+by {
+    induction(m) {
+        zero => { simp_only() },
+        succ(i, ih) => { rw(add_succ(Nat::succ(n), i), ih, add_succ(n, i)) },
+    }
+}
+
+pub proof fn add_assoc(n: Nat, m: Nat, k: Nat)
+    ensures (n + m) + k == n + (m + k)
+by {
+    induction(k) {
+        zero => { simp_only() },
+        succ(i, ih) => {
+            rw(add_succ(n + m, i), ih, add_succ(m, i), add_succ(n, m + i))
+        },
+    }
+}
+
+pub proof fn add_comm(n: Nat, m: Nat) ensures n + m == m + n
+by {
+    induction(m) {
+        zero => { rw(add_zero(n), zero_add(n)) },
+        succ(i, ih) => { rw(add_succ(n, i), ih, succ_add(i, n)) },
+    }
+}
+
+pub proof fn add_left_comm(n: Nat, m: Nat, k: Nat)
+    ensures n + (m + k) == m + (n + k)
+by { rw(add_assoc(n, m, k).symm(), add_comm(n, m), add_assoc(m, n, k)) }
+
+pub proof fn add_right_comm(n: Nat, m: Nat, k: Nat)
+    ensures n + m + k == n + k + m
+by { rw(add_assoc(n, m, k), add_comm(m, k), add_assoc(n, k, m).symm()) }
+
+pub proof fn mul_zero(n: Nat) ensures n * 0 == 0
+by { simp_only() }
+
+pub proof fn mul_succ(n: Nat, m: Nat)
+    ensures n * Nat::succ(m) == n * m + n
+by { trivial() }
+
+pub proof fn succ_mul(n: Nat, m: Nat)
+    ensures Nat::succ(n) * m == n * m + m
+by {
+    induction(m) {
+        zero => { simp_only() },
+        succ(i, ih) => {
+            rw(mul_succ(Nat::succ(n), i), ih, mul_succ(n, i),
+                add_succ(n * i + i, n), add_succ(n * i + n, i), add_right_comm(n * i, i, n))
+        },
+    }
+}
+
+pub proof fn mul_one(n: Nat) ensures n * 1 == n
+by { rw(mul_succ(n, 0), mul_zero(n), zero_add(n)) }
+
+pub proof fn mul_two(n: Nat) ensures n * 2 == n + n
+by { rw(mul_succ(n, 1), mul_one(n)) }
+
+pub proof fn one_mul(n: Nat) ensures 1 * n == n
+by { rw(mul_comm(1, n), mul_one(n)) }
+
+pub proof fn two_mul(n: Nat) ensures 2 * n == n + n
+by { rw(mul_comm(2, n), mul_two(n)) }
+
+pub proof fn pow_zero(n: Nat) ensures Nat::pow(n, 0) == 1
+by { trivial() }
+
+pub proof fn pow_succ(n: Nat, m: Nat)
+    ensures Nat::pow(n, Nat::succ(m)) == Nat::pow(n, m) * n
+by { trivial() }
+
+pub proof fn succ_le_of_lt(implicit n: Nat, implicit m: Nat)
+    requires h: n < m
+    ensures Nat::succ(n) <= m
+by { trivial() }
+
+pub proof fn lt_of_succ_le(implicit n: Nat, implicit m: Nat)
+    requires h: Nat::succ(n) <= m
+    ensures n < m
+by { trivial() }
+
+pub proof fn le_of_eq(implicit n: Nat, implicit m: Nat)
+    requires p: n == m
+    ensures n <= m
+by { rw(p) exact(le_refl(m)) }
+
+pub proof fn le_of_lt(implicit n: Nat, implicit m: Nat)
+    ensures n < m -> n <= m
+by { intro(h) exact(le_trans(le_succ(n), succ_le_of_lt(h))) }
+
+pub proof fn le_of_lt_add_one(implicit n: Nat, implicit m: Nat)
+    ensures n < m + 1 -> n <= m
+by {
+    intro(h)
+    apply(le_of_lt_succ)
+    rw(add_one(m).symm())
+    exact(h)
+}
+
+pub proof fn lt_succ_of_lt(implicit a: Nat, implicit b: Nat)
+    requires h: a < b
+    ensures a < Nat::succ(b)
+by { exact(lt_of_succ_le(le_succ_of_le(succ_le_of_lt(h)))) }
+
+pub proof fn succ_lt_succ(implicit n: Nat, implicit m: Nat)
+    ensures n < m -> Nat::succ(n) < Nat::succ(m)
+by { intro(h) exact(lt_succ_of_le(succ_le_of_lt(h))) }
+
+pub proof fn lt_of_succ_lt_succ(implicit n: Nat, implicit m: Nat)
+    ensures Nat::succ(n) < Nat::succ(m) -> n < m
+by { intro(h) exact(lt_of_succ_le(le_of_lt_succ(h))) }
+
+pub proof fn not_lt_of_ge(implicit a: Nat, implicit b: Nat)
+    ensures a <= b -> !(b < a)
+by {
+    intro(backward, forward)
+    exact(lt_irrefl(b, lt_of_lt_of_le(forward, backward)))
+}
+
+pub proof fn ne_of_lt(implicit a: Nat, implicit b: Nat)
+    requires h: a < b
+    ensures !(a == b)
+by {
+    intro(same)
+    apply(not_lt_of_ge(a = b, b = a))
+    rw(same)
+    exact(le_refl(b))
+    exact(h)
+}
+
+pub proof fn ne_of_gt(implicit a: Nat, implicit b: Nat)
+    requires h: b < a
+    ensures !(a == b)
+by { intro(same) exact(not_lt_of_ge(le_of_eq(same), h)) }
+
+pub proof fn succ_ne_self(n: Nat) ensures !(Nat::succ(n) == n)
+by { exact(ne_of_gt(lt_succ_self(n))) }
+
+pub proof fn lt_or_eq_of_le(implicit n: Nat, implicit m: Nat)
+    requires h: n <= m
+    ensures n < m || n == m
+by {
+    apply(Or::elim, eq_or_lt_of_le(h))
+    intro(same)
+    exact(Or::inr(same))
+    intro(less)
+    exact(Or::inl(less))
+}
+
+pub proof fn eq_zero_of_le_zero(implicit n: Nat)
+    requires h: n <= 0
+    ensures n == 0
+by {
+    apply(Or::elim, eq_or_lt_of_le(h))
+    intro(same)
+    exact(same)
+    intro(less)
+    exact(False::elim(not_lt_zero(n, less)))
+}
+
+pub proof fn pos_of_ne_zero(implicit n: Nat) ensures !(n == 0) -> 0 < n
+by {
+    cases(n) {
+        zero => {
+            intro(ne)
+            exact(False::elim(ne(Eq::refl(0))))
+        },
+        succ(i) => {
+            intro(ne)
+            exact(zero_lt_succ(i))
+        },
+    }
+}
+
+pub proof fn eq_zero_or_pos(n: Nat) ensures n == 0 || 0 < n
+by {
+    cases(n) {
+        zero => { exact(Or::inl(Eq::refl(0))) },
+        succ(i) => { exact(Or::inr(zero_lt_succ(i))) },
+    }
+}
+
+pub proof fn pos_iff_ne_zero(implicit n: Nat) ensures 0 < n <-> !(n == 0)
+by { exact(Iff::intro(ne_of_gt, pos_of_ne_zero)) }
+
+# Nat.le.dest records the number of successor steps in a proof of n ≤ m.
+pub proof fn le_dest(implicit n: Nat, implicit m: Nat)
+    ensures n <= m -> exists |k: Nat| n + k == m
+by {
+    intro(h)
+    induction_le(Nat::le::rec, n, m, h)
+    apply(Exists::intro, 0)
+    rw(add_zero(n))
+    intro(i, bound, ih)
+    apply(Exists::elim, ih)
+    intro(k, same)
+    apply(Exists::intro, Nat::succ(k))
+    rw(add_succ(n, k), same)
+}
+
+pub proof fn le_add_right(n: Nat, k: Nat) ensures n <= n + k
+by {
+    induction(k) {
+        zero => {
+            rw(add_zero(n))
+            exact(le_refl(n))
+        },
+        succ(i, ih) => {
+            rw(add_succ(n, i))
+            exact(le_succ_of_le(ih))
+        },
+    }
+}
+
+pub proof fn le_add_left(n: Nat, m: Nat) ensures n <= m + n
+by { rw(add_comm(m, n)) exact(le_add_right(n, m)) }
+
+pub proof fn eq_zero_of_add_eq_zero(implicit n: Nat, implicit m: Nat)
+    ensures n + m == 0 -> n == 0 && m == 0
+by {
+    intro(same)
+    exact(And::intro(eq_zero_of_le_zero(le_trans(le_add_right(n, m), le_of_eq(same))),
+        eq_zero_of_le_zero(le_trans(le_add_left(m, n), le_of_eq(same)))))
+}
+
+pub proof fn le_intro(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    requires h: n + k == m
+    ensures n <= m
+by { rw(h.symm()) exact(le_add_right(n, k)) }
+
+pub proof fn lt_add_of_pos_right(implicit k: Nat, implicit n: Nat)
+    requires h: 0 < k
+    ensures n < n + k
+by {
+    apply(lt_of_succ_le)
+    rw(add_one(n).symm())
+    exact(add_le_add_left(succ_le_of_lt(h), n))
+}
+
+# An index remains valid when a suffix or a prefix is added to the length.
+pub proof fn lt_add_right(implicit a: Nat, implicit b: Nat, c: Nat)
+    requires h: a < b
+    ensures a < b + c
+by {
+    exact(lt_of_lt_of_le(h, le_add_right(b, c)))
+}
+
+pub proof fn lt_add_left(implicit a: Nat, implicit b: Nat, c: Nat)
+    requires h: a < b
+    ensures a < c + b
+by {
+    rw(add_comm(c, b))
+    exact(lt_add_right(c, h))
+}
+
+# Preserve the explicit endpoints of the original nat imports.
+pub proof fn lt_add_right_of_lt(i: Nat, n: Nat, extra: Nat)
+    requires inside: i < n
+    ensures i < n + extra
+by { exact(lt_add_right(extra, inside)) }
+
+pub proof fn lt_add_left_of_lt(i: Nat, n: Nat, extra: Nat)
+    requires inside: i < n
+    ensures i < extra + n
+by { exact(lt_add_left(extra, inside)) }
+
+# Reuse the package proof of left distributivity.
+pub proof fn mul_assoc(n: Nat, m: Nat, k: Nat)
+    ensures (n * m) * k == n * (m * k)
+by {
+    induction(k) {
+        zero => { simp_only() },
+        succ(i, ih) => {
+            rw(mul_succ(n * m, i), ih, mul_succ(m, i), mul_add(n, m * i, m))
+        },
+    }
+}
+
+# Prove left cancellation by induction, then commute the common summand.
+pub proof fn add_left_cancel(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    ensures n + m == n + k -> m == k
+by {
+    induction(n) {
+        zero => {
+            intro(h)
+            rw(zero_add(m).symm(), zero_add(k).symm())
+            exact(h)
+        },
+        succ(i, ih) => {
+            intro(h)
+            apply(ih)
+            apply(succ::inj)
+            rw(succ_add(i, m).symm(), succ_add(i, k).symm())
+            exact(h)
+        },
+    }
+}
+
+pub proof fn add_right_cancel(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    requires h: n + m == k + m
+    ensures n == k
+by {
+    apply(add_left_cancel(n = m))
+    rw(add_comm(m, n), add_comm(m, k))
+    exact(h)
+}
+
+pub proof fn add_le_add_right(implicit n: Nat, implicit m: Nat)
+    requires h: n <= m
+    ensures forall |k: Nat| n + k <= m + k
+by {
+    intro(k)
+    induction(k) {
+        zero => {
+            rw(add_zero(n), add_zero(m))
+            exact(h)
+        },
+        succ(i, ih) => {
+            rw(add_succ(n, i), add_succ(m, i))
+            exact(succ_le_succ(ih))
+        },
+    }
+}
+
+pub proof fn add_lt_add_right(implicit n: Nat, implicit m: Nat)
+    requires h: n < m
+    ensures forall |k: Nat| n + k < m + k
+by {
+    intro(k)
+    apply(lt_of_succ_le)
+    rw(succ_add(n, k).symm())
+    exact(add_le_add_right(succ_le_of_lt(h), k))
+}
+
+pub proof fn le_of_add_le_add_right(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    ensures a + b <= c + b -> a <= c
+by {
+    induction(b) {
+        zero => {
+            intro(h)
+            rw(add_zero(a).symm(), add_zero(c).symm())
+            exact(h)
+        },
+        succ(i, ih) => {
+            intro(h)
+            apply(ih)
+            apply(le_of_succ_le_succ)
+            rw(add_succ(a, i).symm(), add_succ(c, i).symm())
+            exact(h)
+        },
+    }
+}
+
+pub proof fn add_lt_add_left(implicit n: Nat, implicit m: Nat)
+    requires h: n < m
+    ensures forall |k: Nat| k + n < k + m
+by {
+    intro(k)
+    rw(add_comm(k, n), add_comm(k, m))
+    exact(add_lt_add_right(h, k))
+}
+
+pub proof fn add_le_add_left(implicit n: Nat, implicit m: Nat)
+    requires h: n <= m
+    ensures forall |k: Nat| k + n <= k + m
+by {
+    intro(k)
+    rw(add_comm(k, n), add_comm(k, m))
+    exact(add_le_add_right(h, k))
+}
+
+pub proof fn le_of_add_le_add_left(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires h: a + b <= a + c
+    ensures b <= c
+by {
+    apply(le_of_add_le_add_right(b = a))
+    rw(add_comm(b, a), add_comm(c, a))
+    exact(h)
+}
+
+pub proof fn add_le_add_iff_right(implicit m: Nat, implicit k: Nat, implicit n: Nat)
+    ensures m + n <= k + n <-> m <= k
+by {
+    apply(Iff::intro)
+    intro(both)
+    exact(le_of_add_le_add_right(both))
+    intro(h)
+    exact(add_le_add_right(h, n))
+}
+
+pub proof fn add_le_add(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h₁: a <= b
+    requires h₂: c <= d
+    ensures a + c <= b + d
+by {
+    exact(le_trans(add_le_add_right(h₁, c), add_le_add_left(h₂, b)))
+}
+
+pub proof fn add_lt_add(implicit a: Nat, implicit b: Nat, implicit c: Nat, implicit d: Nat)
+    requires h₁: a < b
+    requires h₂: c < d
+    ensures a + c < b + d
+by {
+    exact(lt_trans(add_lt_add_right(h₁, c), add_lt_add_left(h₂, b)))
+}
+
+# Each proof can be checked directly against its own Init statement.
+pub proof fn mul_add(n: Nat, m: Nat, k: Nat)
+    ensures n * (m + k) == n * m + n * k
+by {
+    induction(k) {
+        zero => { simp_only() },
+        succ(i, ih) => {
+            rw(add_succ(m, i), mul_succ(n, m + i), ih,
+                mul_succ(n, i), add_assoc(n * m, n * i, n))
+        },
+    }
+}
+
+pub proof fn mul_comm(n: Nat, m: Nat)
+    ensures n * m == m * n
+by {
+    induction(m) {
+        zero => {
+            rw(mul_zero(n))
+            induction(n) {
+                zero => { simp_only() },
+                succ(i, ih) => { rw(mul_succ(0, i), add_zero(0 * i), ih.symm()) },
+            }
+        },
+        succ(i, ih) => {
+            rw(mul_succ(n, i), ih, succ_mul(i, n))
+        },
+    }
+}
+
+pub proof fn zero_mul(n: Nat)
+    ensures 0 * n == 0
+by { rw(mul_comm(0, n), mul_zero(n)) }
+
+pub proof fn mul_le_mul_left(implicit n: Nat, implicit m: Nat, k: Nat)
+    requires h: n <= m
+    ensures k * n <= k * m
+by {
+    induction(k) {
+        zero => {
+            rw(zero_mul(n), zero_mul(m))
+            exact(le_refl(0))
+        },
+        succ(i, ih) => {
+            rw(succ_mul(i, n), succ_mul(i, m))
+            exact(le_trans(add_le_add_right(ih, n), add_le_add_left(h, i * m)))
+        },
+    }
+}
+
+pub proof fn mul_le_mul_right(implicit n: Nat, implicit m: Nat, k: Nat)
+    requires h: n <= m
+    ensures n * k <= m * k
+by {
+    rw(mul_comm(n, k), mul_comm(m, k))
+    exact(mul_le_mul_left(k, h))
+}
+
+pub proof fn mul_le_mul(implicit n₁: Nat, implicit m₁: Nat, implicit n₂: Nat, implicit m₂: Nat)
+    requires h₁: n₁ <= n₂
+    requires h₂: m₁ <= m₂
+    ensures n₁ * m₁ <= n₂ * m₂
+by {
+    exact(le_trans(mul_le_mul_right(m₁, h₁), mul_le_mul_left(n₂, h₂)))
+}
+
+pub proof fn mul_lt_mul_of_pos_left(implicit n: Nat, implicit m: Nat, implicit k: Nat)
+    requires h: n < m
+    requires hk: 0 < k
+    ensures k * n < k * m
+by {
+    step: k * n < k * n + k := lt_add_of_pos_right(hk)
+    apply(lt_of_lt_of_le, step)
+    rw(mul_succ(k, n).symm())
+    exact(mul_le_mul_left(k, succ_le_of_lt(h)))
+}
+
+pub proof fn add_mul(n: Nat, m: Nat, k: Nat)
+    ensures (n + m) * k == n * k + m * k
+by {
+    induction(k) {
+        zero => { simp_only() },
+        succ(i, ih) => {
+            rw(mul_succ(n + m, i), ih, mul_succ(n, i), mul_succ(m, i),
+                add_add_add_comm(n * i, m * i, n, m))
+        },
+    }
+}
+
+pub proof fn le_of_not_gt(implicit a: Nat, implicit b: Nat)
+    ensures !(a < b) -> b <= a
+by {
+    intro(no)
+    apply(Or::elim, lt_or_ge(a, b))
+    intro(less)
+    exact(False::elim(no(less)))
+    intro(ordered)
+    exact(ordered)
+}
+
+pub proof fn le_of_not_lt(implicit a: Nat, implicit b: Nat)
+    ensures (a < b -> False) -> b <= a
+by { intro(no) exact(le_of_not_gt(no)) }
+
+pub proof fn not_le_of_gt(implicit n: Nat, implicit m: Nat)
+    requires h: m < n
+    ensures !(n <= m)
+by { intro(le) exact(not_lt_of_ge(le, h)) }
+
+pub proof fn not_le(implicit a: Nat, implicit b: Nat)
+    ensures !(a <= b) <-> b < a
+by { exact(Iff::intro(lt_of_not_le, not_le_of_gt)) }
+
+pub proof fn not_lt(implicit a: Nat, implicit b: Nat)
+    ensures !(a < b) <-> b <= a
+by { exact(Iff::intro(le_of_not_gt, not_lt_of_ge)) }
+
+pub proof fn le_total(m: Nat, n: Nat)
+    ensures m <= n || n <= m
+by {
+    induction(m) {
+        zero => {
+            apply(Or::inl)
+            exact(zero_le(n))
+        },
+        succ(k, ih) => {
+            apply(Or::elim, ih)
+            intro(bound)
+            apply(Or::elim, lt_or_eq_of_le(bound))
+            intro(less)
+            exact(Or::inl(succ_le_of_lt(less)))
+            intro(same)
+            rw(same)
+            exact(Or::inr(le_succ_of_le(le_refl(n))))
+            intro(rev)
+            exact(Or::inr(le_succ_of_le(rev)))
+        },
+    }
+}
+
+pub proof fn pow_one(a: Nat) ensures Nat::pow(a, 1) == a
+by {
+    rw(pow_succ(a, 0), pow_zero(a), mul_comm(1, a), mul_one(a))
+}
+
+# Insert a hole at k. Values below k stay in place, the rest move up one.
+proof fn kept(implicit k: Nat, implicit i: Nat)
+    requires h: i < k
+    ensures Nat::skipAt(k, i) == i
+by { if_pos(Nat::decLt(i, k), h, i, Nat::succ(i)) }
+
+proof fn shifted(implicit k: Nat, implicit i: Nat)
+    requires h: k <= i
+    ensures Nat::skipAt(k, i) == Nat::succ(i)
+by { if_neg(Nat::decLt(i, k), not_lt_of_ge(h), i, Nat::succ(i)) }
+
+pub proof fn skipAt_lt(implicit k: Nat, implicit i: Nat, implicit n: Nat)
+    requires h: i < n
+    ensures Nat::skipAt(k, i) < Nat::succ(n)
+by {
+    apply(Or::elim, lt_or_ge(i, k))
+    intro(less)
+    rw(kept(less))
+    exact(lt_succ_of_lt(h))
+    intro(ge)
+    rw(shifted(ge))
+    exact(succ_lt_succ(h))
+}
+
+pub proof fn skipAt_ne(k: Nat, i: Nat) ensures !(Nat::skipAt(k, i) == k)
+by {
+    apply(Or::elim, lt_or_ge(i, k))
+    intro(less)
+    rw(kept(less))
+    exact(ne_of_lt(less))
+    intro(ge)
+    rw(shifted(ge))
+    exact(ne_of_gt(lt_succ_of_le(ge)))
+}
+
+pub proof fn skipAt_inj(implicit k: Nat, implicit i: Nat, implicit j: Nat)
+    ensures Nat::skipAt(k, i) == Nat::skipAt(k, j) -> i == j
+by {
+    apply(Or::elim, lt_or_ge(i, k))
+    intro(left)
+    rw(kept(left))
+    apply(Or::elim, lt_or_ge(j, k))
+    intro(right)
+    rw(kept(right))
+    intro(h)
+    exact(h)
+    intro(right2)
+    rw(shifted(right2))
+    intro(h2)
+    exact(False::elim(ne_of_lt(lt_trans(left, lt_succ_of_le(right2)), h2)))
+
+    intro(left2)
+    rw(shifted(left2))
+    apply(Or::elim, lt_or_ge(j, k))
+    intro(right3)
+    rw(kept(right3))
+    intro(h3)
+    exact(False::elim(ne_of_gt(lt_trans(right3, lt_succ_of_le(left2)), h3)))
+    intro(right4)
+    rw(shifted(right4))
+    intro(h4)
+    exact(succ::inj(h4))
+}
+
+pub proof fn skipAt_preimage(implicit k: Nat, implicit j: Nat, implicit n: Nat)
+    requires hk: k < Nat::succ(n)
+    ensures j < Nat::succ(n) -> !(j == k) -> exists |i: Nat| i < n && Nat::skipAt(k, i) == j
+by {
+    cases(j) {
+        zero => {
+            intro(hj, ne)
+            apply(Or::elim, lt_or_ge(0, k))
+            intro(less)
+            exact(Exists::intro(0, And::intro(lt_of_lt_of_le(less, le_of_lt_succ(hk)), kept(less))))
+            intro(ge)
+            apply(False::elim)
+            apply(not_lt_zero(k))
+            apply(lt_of_le_of_ne, ge)
+            intro(same)
+            exact(ne(Eq::symm(same)))
+        },
+        succ(m) => {
+            intro(hj2, ne2)
+            apply(Or::elim, lt_or_ge(Nat::succ(m), k))
+            intro(less2)
+            exact(Exists::intro(Nat::succ(m), And::intro(lt_of_lt_of_le(less2, le_of_lt_succ(hk)), kept(less2))))
+            intro(ge2)
+            apply(Exists::intro, m)
+            apply(And::intro)
+            exact(lt_of_succ_lt_succ(hj2))
+            apply(Or::elim, lt_or_ge(m, k))
+            intro(less3)
+            apply(False::elim)
+            apply(ne2)
+            exact(le_antisymm(succ_le_of_lt(less3), ge2))
+            intro(back)
+            exact(shifted(back))
+        },
+    }
+}
+
+# Truncated subtraction. Adding the subtrahend back requires a bound.
+pub proof fn sub_zero(n: Nat) ensures n - 0 == n
+by { exact(Eq::refl(n)) }
+
+pub proof fn zero_sub(n: Nat) ensures 0 - n == 0
+by { exact(eq_zero_of_le_zero(Nat::sub_le(0, n))) }
+
+pub proof fn sub_le(n: Nat, k: Nat) ensures n - k <= n
+by { exact(Nat::sub_le(n, k)) }
+
+pub proof fn add_sub_cancel(n: Nat, k: Nat) ensures n + k - k == n
+by {
+    induction(k) {
+        zero => { exact(Eq::refl(n)) },
+        succ(i, ih) => {
+            rw(add_succ(n, i), Nat::succ_sub_succ_eq_sub(n + i, i))
+            exact(ih)
+        },
+    }
+}
+
+pub proof fn add_sub_cancel_left(n: Nat, k: Nat) ensures n + k - n == k
+by { rw(add_comm(n, k), add_sub_cancel(k, n)) }
+
+pub proof fn sub_add_cancel(implicit m: Nat, implicit n: Nat)
+    requires h: m <= n
+    ensures n - m + m == n
+by {
+    apply(Exists::elim, exists_eq_add_of_le(h))
+    intro(k, split)
+    rw(split, add_comm(m, k), add_sub_cancel(k, m))
+}
+
+pub proof fn add_sub_of_le(implicit m: Nat, implicit n: Nat)
+    requires h: m <= n
+    ensures m + (n - m) == n
+by { rw(add_comm(m, n - m), sub_add_cancel(h)) }
+
+proof fn sub_add_eq_zero(n: Nat, k: Nat) ensures n - (k + n) == 0
+by {
+    induction(n) {
+        zero => { exact(zero_sub(k + 0)) },
+        succ(i, ih) => { rw(add_succ(k, i), Nat::succ_sub_succ_eq_sub(i, k + i)) exact(ih) },
+    }
+}
+
+pub proof fn sub_eq_zero_of_le(implicit n: Nat, implicit m: Nat)
+    requires h: n <= m
+    ensures n - m == 0
+by {
+    apply(Exists::elim, exists_eq_add_of_le(h))
+    intro(k, split)
+    rw(split, add_comm(n, k), sub_add_eq_zero(n, k))
+}
+
+pub proof fn sub_self(n: Nat) ensures n - n == 0
+by { exact(sub_eq_zero_of_le(le_refl(n))) }
+
+pub proof fn le_sub_of_add_le(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires h: a + b <= c
+    ensures a <= c - b
+by {
+    bound: b <= c := le_trans(le_add_left(b, a), h)
+    apply(le_of_add_le_add_right(b = b))
+    rw(sub_add_cancel(bound))
+    exact(h)
+}
+
+pub proof fn mul_lt_mul_of_pos_right(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires h: a < b
+    requires hc: 0 < c
+    ensures a * c < b * c
+by {
+    rw(mul_comm(a, c), mul_comm(b, c))
+    exact(mul_lt_mul_of_pos_left(h, hc))
+}
+
+# A positive common factor is necessary for cancellation.
+pub proof fn le_of_mul_le_mul_left(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires h: c * a <= c * b
+    requires hc: 0 < c
+    ensures a <= b
+by {
+    apply(le_of_not_lt)
+    intro(back)
+    exact(not_lt_of_ge(h, mul_lt_mul_of_pos_left(back, hc)))
+}
+
+pub proof fn le_of_mul_le_mul_right(implicit a: Nat, implicit b: Nat, implicit c: Nat)
+    requires h: a * c <= b * c
+    requires hc: 0 < c
+    ensures a <= b
+by {
+    apply(le_of_not_lt)
+    intro(back)
+    exact(not_lt_of_ge(h, mul_lt_mul_of_pos_right(back, hc)))
+}

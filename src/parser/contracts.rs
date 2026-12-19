@@ -24,6 +24,7 @@ pub(crate) struct Contract<'a> {
     // Byte range between the parsed braces, excluding both delimiters.
     pub body_span: Option<std::ops::Range<usize>>,
     pub resources: Option<Box<resources::Resources<'a>>>,
+    pub decreases: Option<(&'a str, Position)>,
     pub requires: Vec<Clause<'a>>,
     pub ensures: Vec<Clause<'a>>,
     pub loops: HashMap<Position, (Vec<Clause<'a>>, Nodes<'a>)>,
@@ -34,6 +35,10 @@ pub(crate) struct Contract<'a> {
 
 impl Contract<'_> {
     pub fn active(&self) -> bool {
+        self.decreases.is_some() || self.has_conditions()
+    }
+
+    pub fn has_conditions(&self) -> bool {
         self.resources.is_some()
             || !self.requires.is_empty()
             || !self.ensures.is_empty()
@@ -218,6 +223,11 @@ impl<'a> Grammar<'_, 'a> {
 
     pub(super) fn contracted_body(&mut self, f: &mut Function<'a>) -> Result<(), ParseError> {
         let mut contract = self.specification(f)?;
+        if self.eat("decreases") {
+            let param = self.identifier()?;
+            contract.decreases = Some((param.text, param.pos));
+            self.newlines();
+        }
         if self.eat("resources") {
             if f.tile || f.is_async || f.const_only {
                 return Err(self.error("resources requires an ordinary host function"));

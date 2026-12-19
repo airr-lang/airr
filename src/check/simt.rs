@@ -708,7 +708,7 @@ impl Compiler<'_, '_> {
         let mut sig = SimtSignature {
             definition: format!(
                 "{}@{}:{}:{}",
-                f.name, self.project.modules[m].source, f.pos.line, f.pos.column
+                f.name, self.project.modules[m].artifact_source, f.pos.line, f.pos.column
             ),
             views: types[..count]
                 .iter()
@@ -800,7 +800,7 @@ impl Compiler<'_, '_> {
             || reference.is_some()
             || matches!(self.simt, Context::Capture { .. })
             || cfg.vc_report
-            || cfg.vc != crate::cfg::VcMode::Auto
+            || cfg.vc != crate::cfg::VcMode::Z3WithoutNative
             || cfg.vc_input.is_some()
             || cfg.vc_output.is_some()
         {

@@ -65,14 +65,23 @@ impl Catalog<'_> {
     fn local(&mut self, project: &Project<'_>, index: usize, doc: &Document, cwd: &Path) {
         let file = &project.modules[0].file;
         let target = project.proof_name(0, file.proofs[index].proof.name());
-        for (i, d) in file.proofs.iter().enumerate() {
-            if i == index {
+        let candidates = file
+            .proofs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (0, i, d.proof.name().to_owned()))
+            .chain(project.imported_proofs(0));
+        let mut seen = HashSet::new();
+        for (owner, i, spelling) in candidates {
+            if (owner, i) == (0, index) || !seen.insert((owner, i)) {
                 continue;
             }
-            if i >= MAX_ROOTS {
+            if seen.len() > MAX_ROOTS {
                 self.truncated = true;
                 break;
             }
+            let module = &project.modules[owner];
+            let d = &module.file.proofs[i];
             if let ProofSource::Claim(c) = &d.proof
                 && matches!(
                     c.evidence,
@@ -81,22 +90,25 @@ impl Catalog<'_> {
             {
                 continue;
             }
-            let Ok((env, name)) = project.claim_environment(0, i) else {
+            let Ok((env, name)) = project.claim_environment(owner, i) else {
                 continue;
             };
             // Exclude lemmas depending on the very proof being edited.
             if env.find(&target).is_some() {
                 continue;
             }
+            let path = if owner == 0 {
+                &doc.path
+            } else {
+                Path::new(module.source.as_ref())
+            };
             let src = format!(
                 "{}:{}:{}",
-                doc.path.strip_prefix(cwd).unwrap_or(&doc.path).display(),
+                path.strip_prefix(cwd).unwrap_or(path).display(),
                 d.pos.line,
                 d.pos.column
             );
-            // In a package entry file the kernel name includes the package,
-            // but another proof in this file refers to the declaration directly.
-            self.scan(&env, [name], |_| d.proof.name().to_owned(), &src);
+            self.scan(&env, [name], |_| spelling.clone(), &src);
         }
     }
 

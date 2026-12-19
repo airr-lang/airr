@@ -575,7 +575,7 @@ impl Compiler<'_, '_> {
                     graph.nodes.push(TensorNode {
                         op: TensorOp::Add,
                         inputs: vec![value(ids[0])?, value(ids[1])?],
-                        location: format!("{}:{}:{}", step.source, step.pos.line, step.pos.column),
+                        location: step.artifact_location(),
                     });
                     Some(id)
                 }
@@ -877,7 +877,7 @@ impl Compiler<'_, '_> {
                         let args = bind(&["x", "threshold"])?;
                         let n = self
                             .tile_size(args[1])
-                            .filter(|&n| n <= 1 << 32)
+                            .filter(|&n| n as u64 <= 1u64 << 32)
                             .ok_or_else(|| {
                                 error("tile.keep threshold must be a constant in [0,2^32]")
                             })?;

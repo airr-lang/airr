@@ -1,0 +1,103 @@
+use airr_math::Init::Data::Nat::Basic::add_le_add
+use airr_math::Init::Data::Nat::Lemmas::exists_eq_add_of_le
+use airr_math::tactic::ring
+
+# Clearing a positive denominator turns each row into a natural inequality.
+# Adding a nonnegative slack preserves both coordinates and the objective.
+pub proof fn lp_standard_form(a: Nat, s: Nat, b: Nat, t: Nat)
+    ensures (a <= s && b <= t) <->
+            (exists |i: Nat, j: Nat| a + i == s && b + j == t)
+by {
+    apply(Iff::intro)
+    intro(rows)
+    apply(Exists::elim, exists_eq_add_of_le(And::left(rows)))
+    intro(i)
+    intro(first)
+    apply(Exists::elim, exists_eq_add_of_le(And::right(rows)))
+    intro(j)
+    intro(second)
+    apply(Exists::intro, i)
+    apply(Exists::intro, j)
+    exact(And::intro(Eq::symm(first), Eq::symm(second)))
+    intro(slacks)
+    apply(Exists::elim, slacks)
+    intro(p)
+    intro(rest)
+    apply(Exists::elim, rest)
+    intro(q)
+    intro(eq)
+    rw(And::left(eq).symm(), And::right(eq).symm())
+    exact(And::intro(Nat::le_add_right(a, p), Nat::le_add_right(b, q)))
+}
+
+# Move the matrix from one side of the pairing to the other.
+proof fn lp_pair(a: Nat, b: Nat, c: Nat, d: Nat, x: Nat, y: Nat, m: Nat, n: Nat)
+    ensures (a*m + c*n)*x + (b*m + d*n)*y == (a*x + b*y)*m + (c*x + d*y)*n
+by { ring() }
+
+proof fn lp_scale(u: Nat, v: Nat, x: Nat, y: Nat, k: Nat)
+    ensures (u*x + v*y)*k == (u*k)*x + (v*k)*y
+by { ring() }
+
+# (x,y)/r and (m,n)/k may have different denominators.
+pub proof fn lp_weak_duality(a: Nat, b: Nat, s: Nat, c: Nat, d: Nat, t: Nat,
+                             u: Nat, v: Nat, x: Nat, y: Nat, r: Nat, m: Nat, n: Nat, k: Nat)
+    requires first: a*x + b*y <= s*r
+    requires second: c*x + d*y <= t*r
+    requires left: u*k <= a*m + c*n
+    requires right: v*k <= b*m + d*n
+    ensures (u*x + v*y)*k <= (s*m + t*n)*r
+by {
+    rw(lp_scale(u, v, x, y, k), lp_scale(s, t, m, n, r))
+    bound: (u*k)*x + (v*k)*y <= (a*m + c*n)*x + (b*m + d*n)*y :=
+        add_le_add(Nat::mul_le_mul(left, Nat::le_refl(x)), Nat::mul_le_mul(right, Nat::le_refl(y)))
+    apply(Nat::le_trans, bound)
+    rw(lp_pair(a, b, c, d, x, y, m, n))
+    exact(add_le_add(Nat::mul_le_mul(first, Nat::le_refl(m)), Nat::mul_le_mul(second, Nat::le_refl(n))))
+}
+
+# A feasible pair with equal objectives attains both optima. Every bound
+# below refers to the same four numerators and the same positive k.
+pub proof fn lp_certificate(a: Nat, b: Nat, s: Nat, c: Nat, d: Nat, t: Nat,
+                            u: Nat, v: Nat, k: Nat, x: Nat, y: Nat, m: Nat, n: Nat)
+    requires rows: exists |h: Nat, l: Nat| a*x + b*y + h == s*k && c*x + d*y + l == t*k
+    requires cols: exists |h: Nat, l: Nat| u*k + h == a*m + c*n && v*k + l == b*m + d*n
+    requires gap: u*x + v*y == s*m + t*n
+    requires pos: 0 < k
+    ensures 0 < k &&
+        ((a*x + b*y <= s*k && c*x + d*y <= t*k) &&
+         ((u*k <= a*m + c*n && v*k <= b*m + d*n) &&
+          (u*x + v*y == s*m + t*n &&
+           ((forall |i: Nat, j: Nat, r: Nat| 0 < r ->
+                a*i + b*j <= s*r -> c*i + d*j <= t*r -> (u*i + v*j)*k <= (u*x + v*y)*r) &&
+            (forall |i: Nat, j: Nat, r: Nat| 0 < r ->
+                u*r <= a*i + c*j -> v*r <= b*i + d*j -> (s*m + t*n)*r <= (s*i + t*j)*k)))))
+by {
+    primal: a*x + b*y <= s*k && c*x + d*y <= t*k :=
+        Iff::mpr(lp_standard_form(a*x + b*y, s*k, c*x + d*y, t*k), rows)
+    dual: u*k <= a*m + c*n && v*k <= b*m + d*n :=
+        Iff::mpr(lp_standard_form(u*k, a*m + c*n, v*k, b*m + d*n), cols)
+    apply(And::intro, pos)
+    apply(And::intro, primal)
+    apply(And::intro, dual)
+    apply(And::intro, gap)
+    apply(And::intro)
+    intro(i)
+    intro(j)
+    intro(r)
+    intro(primal_den)
+    intro(row1)
+    intro(row2)
+    rw(gap)
+    exact(lp_weak_duality(a, b, s, c, d, t, u, v, i, j, r, m, n, k,
+                          row1, row2, And::left(dual), And::right(dual)))
+    intro(p)
+    intro(q)
+    intro(z)
+    intro(dual_den)
+    intro(col1)
+    intro(col2)
+    rw(gap.symm())
+    exact(lp_weak_duality(a, b, s, c, d, t, u, v, x, y, k, p, q, z,
+                          And::left(primal), And::right(primal), col1, col2))
+}

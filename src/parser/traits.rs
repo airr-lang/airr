@@ -107,6 +107,15 @@ impl<'a> Grammar<'_, 'a> {
             }
             self.require(">", "expected '>' after trait parameters")?;
         }
+        let mut parents = Vec::new();
+        if self.eat(":") {
+            loop {
+                parents.push(self.path(false)?.join("::"));
+                if !self.eat("+") {
+                    break;
+                }
+            }
+        }
         self.newlines();
         self.require("{", "expected '{' before trait items")?;
         self.newlines();
@@ -167,6 +176,7 @@ impl<'a> Grammar<'_, 'a> {
             name: name.text,
             public,
             pos: name.pos,
+            parents,
             parameters,
             required_parameters,
             associated,

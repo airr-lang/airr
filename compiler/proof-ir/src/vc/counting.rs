@@ -67,13 +67,37 @@ pub struct Target {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Certificate {
+    pub binding: String,
     pub steps: Vec<Proof>,
+}
+
+impl Loop {
+    // Read only executable events, with costs obtained from the independently
+    // verified leaf procedures. No model or proposed total is in scope.
+    fn linear_rate(&self) -> Result<RangeCost> {
+        ensure!(!self.events.is_empty(), "missing linear charge");
+        let mut rates = RangeCost::default();
+        for event in &self.events {
+            let Action::Call(actual) = &event.action else {
+                anyhow::bail!("nonlinear range charge");
+            };
+            rates.exact = rates
+                .exact
+                .checked_add(actual.cost.exact)
+                .context("comparison count overflow")?;
+            rates.upper = rates
+                .upper
+                .checked_add(actual.cost.upper)
+                .context("swap count overflow")?;
+        }
+        Ok(rates)
+    }
 }
 
 impl Target {
     // Only the original SSA definitions are in scope. In particular the
     // proposed count, loop invariant, and exit facts are never premises.
-    fn obligations(&self, source: &Conditions) -> Result<Conditions> {
+    fn obligations(&self, source: &Conditions) -> Result<(Conditions, String)> {
         let p = &self.program;
         let m = &self.model;
         // The counter at the head must be arbitrary. Bounds may mention
@@ -155,7 +179,6 @@ impl Target {
         path.push(p.guard.clone());
         let mut direct = RangeCost::default();
         let mut calls = m.calls.iter();
-        let mut rates = RangeCost::default();
         for event in &p.events {
             ensure!(event.path.starts_with(&path), "event outside counted body");
             match &event.action {
@@ -181,14 +204,6 @@ impl Target {
                             active,
                             actual.high.minus(&actual.low).eqv(index),
                         );
-                        rates.exact = rates
-                            .exact
-                            .checked_add(actual.cost.exact)
-                            .context("comparison count overflow")?;
-                        rates.upper = rates
-                            .upper
-                            .checked_add(actual.cost.upper)
-                            .context("swap count overflow")?;
                     }
                 }
             }
@@ -197,11 +212,7 @@ impl Target {
             calls.next().is_none() && direct == m.direct,
             "unmatched operation count"
         );
-        if let Some(sum) = &m.sum {
-            ensure!(
-                !m.calls.is_empty() && direct == RangeCost::default(),
-                "nonlinear range charge"
-            );
+        let series = if let Some(sum) = &m.sum {
             ensure!(sum.subtract >= 0, "negative size shift");
             let (lo, hi) = if m.step == 1 {
                 (&m.initial, &m.limit)
@@ -216,13 +227,21 @@ impl Target {
             goal("summation limit", &[], hi.eqv(&sum.length));
             // Pad unvisited iterations with zero. This preserves the two
             // inequalities, but it never certifies an exact total.
-            rates.check_series(sum.coefficients, m.continue_if.is_some())?;
-        }
-        Ok(vc)
+            Some(
+                p.linear_rate()?
+                    .check_series(sum.coefficients, m.continue_if.is_some())?,
+            )
+        } else {
+            None
+        };
+        // The linear branch steps alone cannot distinguish two rates or a
+        // change from an exact induction to a padded upper bound.
+        let binding = super::digest(&serde_json::to_vec(&(&vc.bindings, self, series))?);
+        Ok((vc, binding))
     }
 
     pub fn prove(&self, source: &Conditions) -> Result<Certificate> {
-        let vc = self.obligations(source)?;
+        let (vc, binding) = self.obligations(source)?;
         let checked = vc.validated()?;
         let mut steps = Vec::new();
         for (i, g) in vc.goals.iter().enumerate() {
@@ -230,11 +249,12 @@ impl Target {
             checked.verify(i, &proof)?;
             steps.push(proof);
         }
-        Ok(Certificate { steps })
+        Ok(Certificate { binding, steps })
     }
 
     pub fn verify(&self, source: &Conditions, proof: &Certificate) -> Result<()> {
-        let vc = self.obligations(source)?;
+        let (vc, binding) = self.obligations(source)?;
+        ensure!(proof.binding == binding, "stale counting certificate");
         ensure!(
             vc.goals.len() == proof.steps.len(),
             "wrong counting proof length"

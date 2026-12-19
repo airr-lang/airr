@@ -301,6 +301,7 @@ fn match_index(i: usize, pattern: &V, target: &V) -> Option<V> {
     match (pattern.node(), target.node()) {
         (Var(j, Sort::Int), _) if *j == i && target.ty() == Sort::Int => Some(target.clone()),
         (Read(_, x), Read(_, y)) => match_index(i, x, y),
+        (Not(a), Not(x)) => match_index(i, a, x),
         (Le(a, b), Le(x, y)) | (Lt(a, b), Lt(x, y)) | (Eq(a, b), Eq(x, y)) => {
             match_index(i, a, x).or_else(|| match_index(i, b, y))
         }
@@ -533,9 +534,17 @@ impl Branch {
     // only selects an instance, never discards the original domain guard.
     fn read_instance(&self) -> Option<(usize, V)> {
         for (slot, (i, body)) in self.universal.iter().enumerate() {
-            let (data, index, other) = match consequent(body).node() {
+            let test = consequent(body).node();
+            // Polarity is irrelevant for finding candidate indices. Reduction
+            // still opens the original quantified formula with every guard.
+            let atom = match test {
+                Not(eq) => eq.node(),
+                _ => test,
+            };
+            let (data, index, other) = match atom {
                 And(lower, upper)
-                    if let (Le(_, x), Le(y, _)) = (lower.node(), upper.node())
+                    if let (Le(_, x) | Lt(_, x), Le(y, _) | Lt(y, _)) =
+                        (lower.node(), upper.node())
                         && x == y
                         && let Read(a, j) = x.node() =>
                 {
@@ -549,6 +558,13 @@ impl Branch {
                 {
                     (a, j, Some(b))
                 }
+                // A count limit or a search exclusion may apply to only
+                // one key. Match the count or key read against a scalar.
+                // Do not chase equalities that introduce shifted reads.
+                Lt(x, y) | Le(x, y) | Eq(x, y) => match (x.node(), y.node()) {
+                    (Read(a, j), Var(..) | Int(_)) | (Var(..) | Int(_), Read(a, j)) => (a, j, None),
+                    _ => continue,
+                },
                 _ => continue,
             };
             if !matches!(index.node(), Var(j, Sort::Int) if i == j) {
@@ -705,6 +721,15 @@ impl Branch {
             .rows
             .iter()
             .flat_map(Row::reads)
+            .map(|(a, i)| ((a, None), i))
+            // A product xs[i] * ys[i] is one atom. Only match the same
+            // two array snapshots, and keep ordinary reads first for replay.
+            .chain(
+                self.rows
+                    .iter()
+                    .flat_map(Row::read_products)
+                    .map(|(a, b, i)| ((a, Some(b)), i)),
+            )
             .filter(|pair| seen.insert(*pair))
             .collect::<Vec<_>>();
         let mut fork = None;
@@ -713,7 +738,11 @@ impl Branch {
                 if a != b {
                     continue;
                 }
-                let pair = (a.read(i), b.read(j));
+                let at = |k: &V| match a {
+                    (xs, None) => xs.read(k),
+                    (xs, Some(ys)) => xs.read(k).times(ys.read(k)),
+                };
+                let pair = (at(i), at(j));
                 if !self.congruence.insert(pair.clone()) {
                     continue;
                 }

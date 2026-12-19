@@ -1,5 +1,6 @@
 mod aggregates;
 mod elements;
+#[cfg(feature = "compiler")]
 pub(super) use aggregates::variant as enum_variant;
 mod airr {
     airr_embed::compiler_modules!();
@@ -16,7 +17,7 @@ use super::columns::{Columns, scalar_vector};
 use crate::{
     check::{Checked, Instruction, Step, Terminator},
     diagnostic::Diagnostic,
-    dialect::{Rewrites, WordAccess, WordOp},
+    rewrites::{Rewrites, WordAccess, WordOp},
     modules::Project,
     rust_crates::RustType,
     storage::{self, VectorStorage, live},
@@ -818,6 +819,7 @@ fn body(
     let lowering = storage::Lowering::analyze(program, &rewrites, &moves, &live, &outer, vector);
     let elements = &lowering.elements;
     lowering.check_borrows(project, None)?;
+    #[cfg(feature = "compiler")]
     if project.cfg.resource_report
         || project.cfg.vc_input.is_some()
         || project.cfg.vc_output.is_some()
@@ -920,7 +922,7 @@ fn body(
             for (id, ty, instruction, items) in &blocks[block_id] {
                 let id = *id;
                 let step = &steps[id];
-                let site = (&*step.source, step.pos);
+                let site = (&*step.artifact_source, step.pos);
                 // Line comments from the growing script would change the cache key.
                 if parameters.is_none() && last_site != Some(site) {
                     writeln!(rust, "{indent}{}", project.file_comment(site.0, site.1)).unwrap();
@@ -1060,8 +1062,7 @@ fn body(
                     && let Instruction::Apply(Operator::Index, args) = instruction
                 {
                     let (v, mask) = (args[0], args[1]);
-                    let loc =
-                        Diagnostic::new("ShapeError", steps[id].pos, "").at(&steps[id].source);
+                    let loc = steps[id].runtime_error("ShapeError", "");
                     format!(
                         "airr_std::vector_storage::mask_len(_value{v}.len(), &_value{mask}.as_slice(), {loc:?})?"
                     )
@@ -1158,12 +1159,10 @@ fn body(
                     && let Some(owner) = values.take(id, args[0])
                 {
                     let (lo, hi) = (args[1], args[2]);
-                    let loc = Diagnostic::new(
+                    let loc = steps[id].runtime_error(
                         "IndexError",
-                        steps[id].pos,
                         "slice requires 0 <= start <= end <= vector length",
-                    )
-                    .at(&steps[id].source);
+                    );
                     format!("{owner}.into_slice(_value{lo}, _value{hi}).ok_or({loc:?})?")
                 } else if matches!(steps[id].ty, Ty::Vector(_))
                     && (vector == VectorStorage::SharedView || !scalar_vector(&steps[id].ty))
@@ -1186,8 +1185,7 @@ fn body(
                         Operator::ExtendPrefix => format!("{owner}.extend_prefix({tail})"),
                         _ => {
                             let index = args[1];
-                            let loc = Diagnostic::new("IndexError", steps[id].pos, "")
-                                .at(&steps[id].source);
+                            let loc = steps[id].runtime_error("IndexError", "");
                             format!(
                                 "{owner}.store_element(_value{index}, {tail}).map_err(|e| format!(\"{{}}{{e}}\", {loc:?}))?"
                             )
@@ -1515,7 +1513,7 @@ fn expression(
 }
 
 fn checked_index(step: &Step, kind: &str, view: usize, at: usize, get: &str) -> String {
-    let prefix = Diagnostic::new("IndexError", step.pos, "").at(&step.source);
+    let prefix = step.runtime_error("IndexError", "");
     format!(
         r#"{get}
                     .ok_or_else(|| format!("{{}}index {{}} outside {kind} of length {{}}", {prefix:?}, _value{at}, _value{view}.len()))?"#
@@ -1698,7 +1696,7 @@ fn operation(
 ) -> Option<String> {
     let steps = values.0;
     let step = &steps[site];
-    let error = |kind, message| Diagnostic::new(kind, step.pos, message).at(&step.source);
+    let error = |kind, message| step.runtime_error(kind, message);
     if let Some(expr) = super::numeric::expression(
         op,
         step,
@@ -2123,7 +2121,7 @@ fn operation(
         )),
         (op @ (Operator::ParseIntParts | Operator::ParseUsizeParts), [text]) => {
             let ty = if *op == Operator::ParseIntParts { "i64" } else { "usize" };
-            Some(format!("match _value{text}.parse::<{ty}>() {{ Ok(n) => (n, 0i64), Err(e) => (0{ty}, match e.kind() {{ std::num::IntErrorKind::Empty => 1, std::num::IntErrorKind::PosOverflow => 3, std::num::IntErrorKind::NegOverflow => 4, _ => 2 }}) }}"))
+            Some(format!("airr_std::parse_integer_parts::<{ty}>(&_value{text})"))
         }
         (Operator::Io(IoOp::ArgsOs, _), []) => Some(
             "airr_std::SharedVector::from_vec(airr_std::entry_args::args_os().map(|arg| (airr_std::ScalarVector::from_vec(arg.into_encoded_bytes()),)).collect())".into()

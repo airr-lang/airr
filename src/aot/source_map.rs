@@ -1,10 +1,8 @@
 //! MLIR debug metadata for a Rust host build. Indices in each frame's
 //! locations array are the original checked value IDs, including elided values.
-use crate::{
-    check::Checked,
-    diagnostic::Diagnostic,
-    modules::Project,
-};
+use crate::modules::Project;
+#[cfg(feature = "compiler")]
+use crate::{check::Checked, diagnostic::Diagnostic};
 #[cfg(feature = "mlir")]
 use crate::check::{InlineSite, Step};
 #[cfg(feature = "mlir")]
@@ -50,7 +48,7 @@ fn marker<'a>(comment: &str, project: &'a Project<'_>) -> Option<(Cow<'a, str>, 
         .rsplit_once(':')?;
     let (file, line) = match site.rsplit_once(':') {
         Some((path, line)) => (Cow::Owned(serde_json::from_str::<String>(path).ok()?), line),
-        None => (Cow::Borrowed(project.modules[0].source.as_ref()), site),
+        None => (Cow::Borrowed(project.modules[0].artifact_source.as_ref()), site),
     };
     Some((file, line.parse().ok()?, column.parse().ok()?))
 }
@@ -105,6 +103,7 @@ pub(super) fn render<'s>(
     Cow::Owned(output)
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn finish(project: &Project<'_>, rust: &mut String) {
     if project.compact && let Cow::Owned(output) = render(project, rust, |_, _, _, _| {}) {
         *rust = output;
@@ -166,9 +165,16 @@ pub(super) fn emit(
         .filter(|m| m.owned || files.contains(m.source.as_ref()))
         .map(|m| (m.source.as_ref(), m.source_text))
         .collect();
+    // Only the explicit debug map joins portable markers back to local paths.
+    let originals: BTreeMap<_, _> = project
+        .modules
+        .iter()
+        .filter(|m| sources.contains_key(m.source.as_ref()))
+        .map(|m| (m.artifact_source.as_ref(), m.source.as_ref()))
+        .collect();
     let mut markers = Vec::new();
-    let rust = render(project, rust, |rust_line, file, row, col| {
-        if sources.contains_key(file) {
+    let rust = render(project, rust, |rust_line, label, row, col| {
+        if let Some(&file) = originals.get(label) {
             let origin = Location::new(&ctx, file, row, col).to_attribute();
             markers.push(
                 DictionaryAttribute::new(
@@ -205,7 +211,7 @@ pub(super) fn emit(
         .map_err(Diagnostic::compiler)
 }
 
-#[cfg(not(feature = "mlir"))]
+#[cfg(all(feature = "compiler", not(feature = "mlir")))]
 pub(super) fn emit(
     _: &Project<'_>,
     _: Option<&Checked>,

@@ -1,0 +1,137 @@
+use crate::Mathlib::Algebra::BigOperators::Group::List::Basic::sum_cons
+use crate::Init::Data::Nat::Basic::add_left_comm
+use super::Basic::{cons_append, length_cons, map_cons, map_nil, nil_append}
+pub use super::Basic::Perm::{count_trans, trans}
+
+pub proof fn refl<α: Type(_)>(l: List<α>)
+    ensures List::Perm(l, l)
+by {
+    induction(l) {
+        nil => { exact(List::Perm::nil) },
+        cons(x, xs, ih) => { exact(List::Perm::cons(x, ih)) },
+    }
+}
+
+pub proof fn rfl<α: Type(_)>(implicit l: List<α>)
+    ensures List::Perm(l, l)
+by { exact(refl(l)) }
+
+pub proof fn symm<α: Type(_)>(implicit l₁: List<α>, implicit l₂: List<α>)
+    requires h: List::Perm(l₁, l₂)
+    ensures List::Perm(l₂, l₁)
+by {
+    induction(h) {
+        nil => { exact(List::Perm::nil) },
+        cons(x, xs, ys, p, ih) => { exact(List::Perm::cons(x, ih)) },
+        swap(x, y, xs) => { exact(List::Perm::swap(y, x, xs)) },
+        trans(xs, ys, zs, p, q, ih₁, ih₂) => { exact(List::Perm::trans(ih₂, ih₁)) },
+    }
+}
+
+# Count occurrences of each complete element, as in List.perm_iff_count.
+pub proof fn count_symm<A: Type>(a: fn(A) -> Nat, b: fn(A) -> Nat)
+    requires same: forall |x: A| a(x) == b(x)
+    ensures forall |x: A| b(x) == a(x)
+by {
+    intro(x)
+    rw(same(x))
+}
+
+pub proof fn length_eq<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires h: List::Perm(xs, ys)
+    ensures List::length(xs) == List::length(ys)
+by {
+    induction(h) {
+        nil => { exact(Eq::refl(0)) },
+        cons(x, l, r, p, ih) => { rw(length_cons(x, l), length_cons(x, r), ih) },
+        swap(x, y, l) => {
+            rw(length_cons(y, List::cons(x, l)), length_cons(x, List::cons(y, l)),
+                length_cons(x, l), length_cons(y, l))
+        },
+        trans(l, m, r, p, q, ih₁, ih₂) => { rw(ih₁, ih₂) },
+    }
+}
+
+pub proof fn map<A: Type(_), B: Type(_)>(f: fn(A) -> B, implicit xs: List<A>, implicit ys: List<A>)
+    requires h: List::Perm(xs, ys)
+    ensures List::Perm(List::map(f, xs), List::map(f, ys))
+by {
+    induction(h) {
+        nil => {
+            rw(map_nil(f))
+            exact(List::Perm::nil)
+        },
+        cons(x, l, r, p, ih) => {
+            rw(map_cons(f, x, l), map_cons(f, x, r))
+            exact(List::Perm::cons(f(x), ih))
+        },
+        swap(x, y, l) => {
+            rw(map_cons(f, y, List::cons(x, l)), map_cons(f, x, List::cons(y, l)),
+                map_cons(f, x, l), map_cons(f, y, l))
+            exact(List::Perm::swap(f(x), f(y), List::map(f, l)))
+        },
+        trans(l, m, r, p, q, ih₁, ih₂) => { exact(List::Perm::trans(ih₁, ih₂)) },
+    }
+}
+
+pub proof fn append_left<A: Type(_)>(zs: List<A>, implicit xs: List<A>, implicit ys: List<A>)
+    requires h: List::Perm(xs, ys)
+    ensures List::Perm(List::append(zs, xs), List::append(zs, ys))
+by {
+    induction(zs) {
+        nil => {
+            rw(nil_append(xs), nil_append(ys))
+            exact(h)
+        },
+        cons(z, l, ih) => {
+            rw(cons_append(z, l, xs), cons_append(z, l, ys))
+            exact(List::Perm::cons(z, ih))
+        },
+    }
+}
+
+pub proof fn append_right<A: Type(_)>(zs: List<A>, implicit xs: List<A>, implicit ys: List<A>)
+    requires h: List::Perm(xs, ys)
+    ensures List::Perm(List::append(xs, zs), List::append(ys, zs))
+by {
+    induction(h) {
+        nil => {
+            rw(nil_append(zs))
+            exact(refl(zs))
+        },
+        cons(x, l, r, p, ih) => {
+            rw(cons_append(x, l, zs), cons_append(x, r, zs))
+            exact(List::Perm::cons(x, ih))
+        },
+        swap(x, y, l) => {
+            rw(cons_append(y, List::cons(x, l), zs), cons_append(x, List::cons(y, l), zs),
+                cons_append(x, l, zs), cons_append(y, l, zs))
+            exact(List::Perm::swap(x, y, List::append(l, zs)))
+        },
+        trans(l, m, r, p, q, ih₁, ih₂) => { exact(List::Perm::trans(ih₁, ih₂)) },
+    }
+}
+
+pub proof fn append<A: Type(_)>(
+    implicit xs: List<A>, implicit ys: List<A>, implicit us: List<A>, implicit vs: List<A>
+)
+    requires h: List::Perm(xs, ys)
+    requires k: List::Perm(us, vs)
+    ensures List::Perm(List::append(xs, us), List::append(ys, vs))
+by { exact(List::Perm::trans(append_right(us, h), append_left(ys, k))) }
+
+
+pub proof fn sum_eq(implicit xs: List<Nat>, implicit ys: List<Nat>)
+    requires h: List::Perm(xs, ys)
+    ensures List::sum(xs) == List::sum(ys)
+by {
+    induction(h) {
+        nil => { exact(Eq::refl(0)) },
+        cons(x, l, r, p, ih) => { rw(sum_cons(x, l), sum_cons(x, r), ih) },
+        swap(x, y, l) => {
+            rw(sum_cons(y, List::cons(x, l)), sum_cons(x, List::cons(y, l)), sum_cons(x, l),
+                sum_cons(y, l), add_left_comm(y, x, List::sum(l)))
+        },
+        trans(l, m, r, p, q, ih₁, ih₂) => { rw(ih₁, ih₂) },
+    }
+}

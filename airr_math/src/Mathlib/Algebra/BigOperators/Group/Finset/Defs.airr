@@ -1,0 +1,56 @@
+# The empty value and the next summand determine every prefix.
+pub proof fn sum_range_unique<A: Type>(
+    zero: A, add: fn(A, A) -> A, f: fn(Nat) -> A, s: fn(Nat) -> A, t: fn(Nat) -> A
+)
+    requires s0: s(0) == zero
+    requires t0: t(0) == zero
+    requires step_s: forall |k: Nat| s(Nat::succ(k)) == add(s(k), f(k))
+    requires step_t: forall |k: Nat| t(Nat::succ(k)) == add(t(k), f(k))
+    ensures forall |n: Nat| s(n) == t(n)
+by {
+    intro(n)
+    induction(n) {
+        zero => { rw(s0, t0) },
+        succ(k, ih) => { rw(step_s(k), step_t(k), ih) },
+    }
+}
+
+# sum(f, n) covers 0..n. Its recurrence fixes the order of addition.
+pub proof fn sum_const_zero<A: Type>(
+    zero: A, add: fn(A, A) -> A, sum: fn(fn(Nat) -> A, Nat) -> A
+)
+    requires base: forall |g: fn(Nat) -> A| sum(g, 0) == zero
+    requires step: forall |g: fn(Nat) -> A, k: Nat| sum(g, Nat::succ(k)) == add(sum(g, k), g(k))
+    requires add_zero: forall |x: A| add(x, zero) == x
+    ensures forall |n: Nat| sum(|i| zero, n) == zero
+by {
+    intro(n)
+    induction(n) {
+        zero => { exact(base(|i| zero)) },
+        succ(k, ih) => { rw(step(|i| zero, k), ih, add_zero(zero)) },
+    }
+}
+
+# A map preserving zero and addition commutes with the prefix sum.
+pub proof fn map_sum<A: Type, B: Type>(
+    zero_a: A, zero_b: B, add_a: fn(A, A) -> A, add_b: fn(B, B) -> B,
+    s: fn(fn(Nat) -> A, Nat) -> A, t: fn(fn(Nat) -> B, Nat) -> B,
+    map: fn(A) -> B, f: fn(Nat) -> A
+)
+    requires s0: forall |g: fn(Nat) -> A| s(g, 0) == zero_a
+    requires t0: forall |g: fn(Nat) -> B| t(g, 0) == zero_b
+    requires step_s: forall |g: fn(Nat) -> A, k: Nat| s(g, Nat::succ(k)) == add_a(s(g, k), g(k))
+    requires step_t: forall |g: fn(Nat) -> B, k: Nat| t(g, Nat::succ(k)) == add_b(t(g, k), g(k))
+    requires map_zero: map(zero_a) == zero_b
+    requires map_add: forall |x: A, y: A| map(add_a(x, y)) == add_b(map(x), map(y))
+    ensures forall |n: Nat| t(|i| map(f(i)), n) == map(s(f, n))
+by {
+    apply(sum_range_unique, B, zero_b, add_b, |i| map(f(i)),
+        |n| t(|i| map(f(i)), n), |n| map(s(f, n)))
+    exact(t0(|i| map(f(i))))
+    rw(s0(f), map_zero)
+    intro(j)
+    exact(step_t(|i| map(f(i)), j))
+    intro(k)
+    rw(step_s(f, k), map_add(s(f, k), f(k)))
+}

@@ -1,0 +1,222 @@
+use crate::Init::Core::add_zero
+use crate::Init::Data::Nat::Basic::{
+    add_comm, add_lt_add_left, add_succ, eq_zero_of_le_zero, eq_zero_or_pos, le_add_left,
+    le_add_right, le_of_eq, lt_or_eq_of_le, mul_comm, one_mul,
+    mul_lt_mul_of_pos_left, mul_one, mul_succ, mul_zero, succ_le_of_lt
+}
+use crate::Init::Data::Nat::Lemmas::{div_mod_unique, le_mul_of_pos_left}
+use crate::Init::Prelude::{
+    le_of_lt_succ, le_trans, lt_of_le_of_lt, lt_of_lt_of_le, zero_le, zero_lt_succ
+}
+
+pub proof fn div_zero(n: Nat) ensures n / 0 == 0
+by { exact(Eq::refl(0)) }
+
+pub proof fn zero_div(b: Nat) ensures 0 / b == 0
+by {
+    cases(b) {
+        zero => { exact(Eq::refl(0)) },
+        succ(i) => { exact(Eq::refl(0)) },
+    }
+}
+
+pub proof fn zero_mod(b: Nat) ensures 0 % b == 0
+by { exact(Eq::refl(0)) }
+
+pub proof fn mod_zero(a: Nat) ensures a % 0 == a
+by {
+    cases(a) {
+        zero => { exact(Eq::refl(0)) },
+        succ(i) => { exact(Eq::refl(Nat::succ(i))) },
+    }
+}
+
+# Division uses explicit witnesses n = d * q + r and r < d.
+# Each successor advances the remainder or starts the next block.
+pub proof fn exists_div_mod(n: Nat, d: Nat)
+    requires pos: 0 < d
+    ensures exists |q: Nat, r: Nat| n == d * q + r && r < d
+by {
+    induction(n) {
+        zero => {
+            apply(Exists::intro, 0)
+            apply(Exists::intro, 0)
+            apply(And::intro)
+            rw(mul_zero(d), add_zero(0))
+            exact(pos)
+        },
+        succ(k, ih) => {
+            apply(Exists::elim, ih)
+            intro(q)
+            intro(rest)
+            apply(Exists::elim, rest)
+            intro(r)
+            intro(pair)
+            prev: k == d * q + r := And::left(pair)
+            step: Nat::succ(r) <= d := succ_le_of_lt(And::right(pair))
+            apply(Or::elim, lt_or_eq_of_le(step))
+            intro(smaller)
+            apply(Exists::intro, q)
+            apply(Exists::intro, Nat::succ(r))
+            apply(And::intro)
+            rw(prev, add_succ(d * q, r))
+            exact(smaller)
+            intro(full)
+            apply(Exists::intro, Nat::succ(q))
+            apply(Exists::intro, 0)
+            apply(And::intro)
+            rw(prev, add_zero(d * Nat::succ(q)), mul_succ(d, q),
+                add_succ(d * q, r).symm(), full)
+            exact(pos)
+        },
+    }
+}
+
+# A valid split bounds the quotient and the end of the last full block.
+pub proof fn div_mod_bounds(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires pos: 0 < d
+    requires inside: r < d
+    requires split: n == d * q + r
+    ensures q <= n && (d * q <= n && n < d * Nat::succ(q))
+by {
+    rw(split)
+    apply(And::intro)
+    exact(le_trans(le_mul_of_pos_left(q, pos), le_add_right(d * q, r)))
+    apply(And::intro, le_add_right(d * q, r))
+    rw(mul_succ(d, q))
+    exact(add_lt_add_left(inside, d * q))
+}
+
+# A split by at least two strictly decreases a positive length.
+pub proof fn div_lt_self(n: Nat, d: Nat, q: Nat, r: Nat)
+    requires nonempty: 0 < n
+    requires shrinks: 1 < d
+    requires split: n == d * q + r
+    ensures q < n
+by {
+    apply(Or::elim, lt_or_eq_of_le(zero_le(q)))
+    intro(pos)
+    bigger: q * 1 < q * d := mul_lt_mul_of_pos_left(shrinks, pos)
+    rw(mul_one(q).symm(), split, mul_comm(d, q))
+    exact(lt_of_lt_of_le(bigger, le_add_right(q * d, r)))
+    intro(empty)
+    rw(empty.symm())
+    exact(nonempty)
+}
+
+pub proof fn div_add_mod(m: Nat, n: Nat) ensures n * (m / n) + m % n == m
+by { exact(Nat::div_add_mod(m, n)) }
+
+pub proof fn mod_add_div(m: Nat, n: Nat) ensures m % n + n * (m / n) == m
+by { rw(add_comm(m % n, n * (m / n)), div_add_mod(m, n)) }
+
+pub proof fn div_mul_le_self(m: Nat, n: Nat) ensures m / n * n <= m
+by {
+    rw(mul_comm(m / n, n))
+    exact(le_trans(le_add_right(n * (m / n), m % n), le_of_eq(div_add_mod(m, n))))
+}
+
+pub proof fn mod_le(m: Nat, n: Nat) ensures m % n <= m
+by { exact(le_trans(le_add_left(m % n, n * (m / n)), le_of_eq(div_add_mod(m, n)))) }
+
+pub proof fn div_le_self(m: Nat, n: Nat) ensures m / n <= m
+by {
+    apply(Or::elim, eq_zero_or_pos(n))
+    intro(z)
+    rw(z, div_zero(m))
+    exact(zero_le(m))
+    intro(pos)
+    apply(le_trans, le_mul_of_pos_left(m / n, pos))
+    rw(mul_comm(n, m / n))
+    exact(div_mul_le_self(m, n))
+}
+
+pub proof fn mod_eq_of_lt(implicit m: Nat, implicit n: Nat)
+    requires h: m < n
+    ensures m % n == m
+by { exact(Nat::mod_eq_of_lt(h)) }
+
+pub proof fn le_div_iff_mul_le(implicit k: Nat, implicit x: Nat, implicit y: Nat)
+    requires h: 0 < k
+    ensures (x <= y / k) <-> (x * k <= y)
+by { exact(Nat::le_div_iff_mul_le(h)) }
+
+pub proof fn div_lt_iff_lt_mul(implicit k: Nat, implicit x: Nat, implicit y: Nat)
+    requires h: 0 < k
+    ensures (x / k < y) <-> (x < y * k)
+by { exact(Nat::div_lt_iff_lt_mul(h)) }
+
+# Compare a proposed quotient and remainder with the actual division.
+pub proof fn div_mod_of_split(implicit m: Nat, implicit d: Nat, implicit q: Nat, implicit r: Nat)
+    requires split: d * q + r == m
+    requires bound: r < d
+    ensures m / d == q && m % d == r
+by {
+    pos: 0 < d := lt_of_le_of_lt(zero_le(r), bound)
+    apply(div_mod_unique, d, m / d, m % d, q, r, Nat::mod_lt(m, pos), bound)
+    rw(div_add_mod(m, d), split)
+}
+
+pub proof fn div_eq_of_lt(implicit m: Nat, implicit d: Nat)
+    requires h: m < d
+    ensures m / d == 0
+by {
+    apply(eq_zero_of_le_zero)
+    apply(le_of_lt_succ)
+    apply(Iff::mpr(div_lt_iff_lt_mul(lt_of_le_of_lt(zero_le(m), h))))
+    rw(one_mul(d))
+    exact(h)
+}
+
+proof fn divide_one(m: Nat) ensures m / 1 == m && m % 1 == 0
+by {
+    apply(div_mod_of_split)
+    rw(one_mul(m), add_zero(m))
+    exact(zero_lt_succ(0))
+}
+
+pub proof fn div_one(m: Nat) ensures m / 1 == m
+by { exact(And::left(divide_one(m))) }
+
+pub proof fn mod_one(m: Nat) ensures m % 1 == 0
+by { exact(And::right(divide_one(m))) }
+
+pub proof fn mul_div_cancel(m: Nat, implicit d: Nat)
+    requires h: 0 < d
+    ensures m * d / d == m
+by {
+    rw(mul_comm(m, d))
+    exact(And::left(div_mod_of_split(add_zero(d * m), h)))
+}
+
+pub proof fn mul_mod_left(d: Nat, m: Nat) ensures d * m % d == 0
+by {
+    apply(Or::elim, eq_zero_or_pos(d))
+    intro(z)
+    rw(z, mul_comm(0, m), mul_zero(m), mod_zero(0))
+    intro(pos)
+    exact(And::right(div_mod_of_split(add_zero(d * m), pos)))
+}
+
+proof fn divide_self(implicit n: Nat)
+    requires h: 0 < n
+    ensures n / n == 1 && n % n == 0
+by {
+    apply(div_mod_of_split)
+    rw(mul_one(n), add_zero(n))
+    exact(h)
+}
+
+pub proof fn div_self(implicit n: Nat)
+    requires h: 0 < n
+    ensures n / n == 1
+by { exact(And::left(divide_self(h))) }
+
+pub proof fn mod_self(n: Nat) ensures n % n == 0
+by {
+    apply(Or::elim, eq_zero_or_pos(n))
+    intro(z)
+    rw(z, mod_zero(0))
+    intro(pos)
+    exact(And::right(divide_self(pos)))
+}

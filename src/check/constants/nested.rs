@@ -1,7 +1,7 @@
 //! Read the enclosing constant at the point where a nested expression needs
 //! its value. Never borrow an outer place or specialize on a loop's first trip.
 use super::{
-    Budget, Checked, Compiler, ConstLiteral, Diagnostic, Instruction, Interpreter, Locals,
+    Budget, Checked, Compiler, ConstLiteral, Diagnostic, Execution, Instruction, Interpreter, Locals,
     Position, Statement, Step, Terminator, Ty, Value, assert_const, check_block, index_steps,
     materializable, named_constant, validate_from,
 };
@@ -122,8 +122,6 @@ impl<'a> Compiler<'_, 'a> {
         let source = &project.modules[owner].source;
         let value = project
             .constants
-            .compiled
-            .borrow_mut()
             .evaluate(job)
             .map_err(|e| e.in_file(source))?;
         if matches!(purpose, Purpose::Assert) {
@@ -151,9 +149,11 @@ impl<'a> Compiler<'_, 'a> {
                     &self.steps,
                     &self.blocks,
                     &prefix.blocks,
-                    pos,
-                    self.const_progress.open_loop,
-                    None,
+                    Execution::Constant {
+                        pos,
+                        open_loop: self.const_progress.open_loop,
+                        promote_at: None,
+                    },
                 )
                 .map_err(|e| e.in_file(&self.project.modules[owner].source))?;
         }

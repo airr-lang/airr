@@ -1,14 +1,18 @@
 //! Root-owned policy. Proof files, reports, and dependency manifests cannot
 //! extend it. A lock selects one exact declaration, never an entire namespace.
-use crate::{AxiomPolicy, Digest, Pending};
+#[cfg(feature = "files")]
+use crate::Pending;
+use crate::{AxiomPolicy, Digest};
+#[cfg(feature = "files")]
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest as _, Sha256};
+use std::{collections::BTreeMap, sync::Arc};
+#[cfg(feature = "files")]
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -101,13 +105,23 @@ impl Authority {
 
 #[derive(Default)]
 pub struct ProofConfig {
+    #[cfg(feature = "files")]
     root: PathBuf,
+    #[cfg(feature = "files")]
     cli: Option<AxiomPolicy>,
+    #[cfg(feature = "files")]
     standard: AxiomPolicy,
     // Keys here and in the kernel are segmented Proof IR paths.
     sources: BTreeMap<String, PackageSource>,
 }
 
+impl ProofConfig {
+    pub fn source_matches(&self, name: &str, source: &PackageSource) -> bool {
+        self.sources.get(name).is_some_and(|s| s == source)
+    }
+}
+
+#[cfg(feature = "files")]
 fn qualified(name: &str) -> Result<String> {
     let valid = |word: &str| {
         let mut s = word.chars();
@@ -128,6 +142,7 @@ fn qualified(name: &str) -> Result<String> {
     Ok(path)
 }
 
+#[cfg(feature = "files")]
 fn manifest(path: &Path) -> Result<toml::Table> {
     let file = path.join("AirR.toml");
     fs::read_to_string(&file)?
@@ -135,10 +150,12 @@ fn manifest(path: &Path) -> Result<toml::Table> {
         .with_context(|| file.display().to_string())
 }
 
+#[cfg(feature = "files")]
 fn package(table: &toml::Table) -> Option<&str> {
     table.get("package")?.get("name")?.as_str()
 }
 
+#[cfg(feature = "files")]
 pub fn package_source(dir: &Path, table: &toml::Table) -> Result<PackageSource> {
     let package = package(table).context("custom axioms require [package].name")?;
     let version = table["package"]
@@ -162,6 +179,7 @@ pub fn package_source(dir: &Path, table: &toml::Table) -> Result<PackageSource> 
     })
 }
 
+#[cfg(feature = "files")]
 impl ProofConfig {
     pub fn read(dir: &Path, cli: Option<AxiomPolicy>) -> Result<Self> {
         Self::from_manifest(dir, &manifest(dir)?, cli)
@@ -317,10 +335,6 @@ impl ProofConfig {
 
     pub fn is_root(&self, dir: &Path) -> bool {
         dir.canonicalize().is_ok_and(|d| d == self.root)
-    }
-
-    pub fn source_matches(&self, name: &str, source: &PackageSource) -> bool {
-        self.sources.get(name).is_some_and(|s| s == source)
     }
 
     fn lock(&self) -> Result<toml::Table> {
