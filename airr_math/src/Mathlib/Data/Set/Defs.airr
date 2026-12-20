@@ -1,0 +1,5 @@
+use std::proof::rfl
+
+pub proof fn mem_eq_mem<α: Type(_)>(implicit s: Set<α>, implicit a: α)
+    ensures Set::Mem(s, a) == member(a, s)
+by { rfl() }

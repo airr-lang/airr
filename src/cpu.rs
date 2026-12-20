@@ -504,7 +504,7 @@ impl<'c, 'r> Builder<'c, 'r> {
             CopyBorrowed => return self.field(inputs[0].value, 0, result),
             Hash(op) => Some(Kernel::Hash(
                 op.clone(),
-                inputs.get(1).map(|v| v.ty.clone()),
+                inputs.get(if matches!(op, crate::value::HashOp::Bytes) { 0 } else { 1 }).map(|v| v.ty.clone()),
             )),
             Length if matches!(inputs[0].ty, Ty::Hash(_)) => {
                 Some(Kernel::Hash(crate::value::HashOp::Len, None))
@@ -637,7 +637,7 @@ impl<'c, 'r> Builder<'c, 'r> {
         }
         let a = inputs[0];
         match op {
-            IntegerCast(_) | LeadingZeros | TrailingZeros | CheckedInteger(..)
+            ScalarCast(_) | LeadingZeros | TrailingZeros | CheckedInteger(..)
             | SaturatingInteger(_) | Await | Tensor(_) => {
                 unreachable!("lowered by the Rust host backend")
             }

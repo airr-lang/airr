@@ -43,7 +43,8 @@ pub(crate) fn format_spans(source: &str) -> impl Iterator<Item = TokenSpan> + '_
 
 fn scan(source: &str, first_line: usize) -> impl Iterator<Item = TokenSpan> + '_ {
     let mut remaining = Some(source);
-    let (mut after_unsafe, mut after_rust) = (false, false);
+    let mut after_unsafe = false;
+    let mut foreign: Option<fn(&str) -> Option<usize>> = None;
     let mut pos = Position {
         line: first_line,
         column: 1,
@@ -60,9 +61,9 @@ fn scan(source: &str, first_line: usize) -> impl Iterator<Item = TokenSpan> + '_
             });
         }
         let before = *input;
-        let block = after_rust && before.starts_with('{');
+        let block = foreign.is_some() && before.starts_with('{');
         let kind = if block {
-            let end = rust_block(before).unwrap_or(before.len());
+            let end = foreign.take().unwrap()(before).unwrap_or(before.len());
             *input = &before[end..];
             Kind::Symbol
         } else {
@@ -75,7 +76,6 @@ fn scan(source: &str, first_line: usize) -> impl Iterator<Item = TokenSpan> + '_
             pos,
         };
         if block {
-            after_rust = false;
             let mut chars = text.chars().peekable();
             while let Some(c) = chars.next() {
                 if c == '\n' || c == '\r' {
@@ -96,7 +96,11 @@ fn scan(source: &str, first_line: usize) -> impl Iterator<Item = TokenSpan> + '_
         }
         if !matches!(kind, Kind::Skip | Kind::Newline) {
             if after_unsafe && text == "rust" {
-                after_rust = true;
+                foreign = Some(rust_block);
+            }
+            #[cfg(feature = "ts")]
+            if after_unsafe && text == "ts" {
+                foreign = Some(airr_native::ts::expression_block_len);
             }
             after_unsafe = text == "unsafe";
         }

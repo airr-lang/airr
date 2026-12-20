@@ -1,0 +1,47 @@
+pub proof fn is_left_inl<A: Type(_), B: Type(_)>(a: A)
+    ensures Sum::is_left(Sum::inl(B, a)) == Bool::true
+by { exact(Eq::refl(Bool::true)) }
+
+pub proof fn is_left_inr<A: Type(_), B: Type(_)>(b: B)
+    ensures Sum::is_left(Sum::inr(A, b)) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+pub proof fn inl_ne_inr<A: Type(_), B: Type(_)>(a: A, b: B)
+    ensures !(Sum::inl(a) == Sum::inr(b))
+by {
+    intro(h)
+    apply(Bool::false_ne_true)
+    rw(is_left_inl(B = B, a).symm(), h, is_left_inr(A = A, b))
+}
+
+pub proof fn inr_ne_inl<A: Type(_), B: Type(_)>(a: A, b: B)
+    ensures !(Sum::inr(b) == Sum::inl(a))
+by {
+    intro(h)
+    exact(inl_ne_inr(a, b, Eq::symm(h)))
+}
+
+pub proof fn elim_inl<A: Type(_), B: Type(_), C: Type(_)>(f: fn(A) -> C, g: fn(B) -> C, x: A)
+    ensures Sum::elim(f, g, Sum::inl(x)) == f(x)
+by { exact(Eq::refl(f(x))) }
+
+pub proof fn elim_inr<A: Type(_), B: Type(_), C: Type(_)>(f: fn(A) -> C, g: fn(B) -> C, y: B)
+    ensures Sum::elim(f, g, Sum::inr(y)) == g(y)
+by { exact(Eq::refl(g(y))) }
+
+pub proof fn map_inl<A: Type(_), B: Type(_), C: Type(_), D: Type(_)>(f: fn(A) -> C, g: fn(B) -> D, x: A)
+    ensures Sum::map(f, g, Sum::inl(x)) == Sum::inl(f(x))
+by { exact(Eq::refl(Sum::inl(D, f(x)))) }
+
+pub proof fn map_inr<A: Type(_), B: Type(_), C: Type(_), D: Type(_)>(f: fn(A) -> C, g: fn(B) -> D, y: B)
+    ensures Sum::map(f, g, Sum::inr(y)) == Sum::inr(g(y))
+by { exact(Eq::refl(Sum::inr(C, g(y)))) }
+
+pub proof fn map_id<A: Type(_), B: Type(_)>(x: Sum<A, B>)
+    ensures Sum::map(|a| a, |b| b, x) == x
+by {
+    cases(x) {
+        inl(a) => { exact(Eq::refl(Sum::inl(B, a))) },
+        inr(b) => { exact(Eq::refl(Sum::inr(A, b))) },
+    }
+}

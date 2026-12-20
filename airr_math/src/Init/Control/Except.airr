@@ -1,0 +1,65 @@
+pub proof fn to_bool_error<E: Type(_), A: Type(_)>(e: E)
+    ensures Except::to_bool(Except::error(A, e)) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+pub proof fn to_bool_ok<E: Type(_), A: Type(_)>(a: A)
+    ensures Except::to_bool(Except::ok(E, a)) == Bool::true
+by { exact(Eq::refl(Bool::true)) }
+
+pub proof fn error_ne_ok<E: Type(_), A: Type(_)>(e: E, a: A)
+    ensures !(Except::error(e) == Except::ok(a))
+by {
+    intro(h)
+    apply(Bool::false_ne_true)
+    rw(to_bool_error(A = A, e).symm(), h, to_bool_ok(E = E, a))
+}
+
+pub proof fn to_option_error<E: Type(_), A: Type(_)>(e: E)
+    ensures Except::to_option(Except::error(A, e)) == Option::none(A)
+by { exact(Eq::refl(Option::none(A))) }
+
+pub proof fn to_option_ok<E: Type(_), A: Type(_)>(a: A)
+    ensures Except::to_option(Except::ok(E, a)) == Option::some(a)
+by { exact(Eq::refl(Option::some(a))) }
+
+pub proof fn map_on_error<E: Type(_), A: Type(_), B: Type(_)>(e: E, f: fn(A) -> B)
+    ensures Except::map(f, Except::error(A, e)) == Except::error(B, e)
+by { exact(Eq::refl(Except::error(B, e))) }
+
+pub proof fn map_on_ok<E: Type(_), A: Type(_), B: Type(_)>(a: A, f: fn(A) -> B)
+    ensures Except::map(f, Except::ok(E, a)) == Except::ok(E, f(a))
+by { exact(Eq::refl(Except::ok(E, f(a)))) }
+
+pub proof fn map_error_error<E: Type(_), F: Type(_), A: Type(_)>(f: fn(E) -> F, e: E)
+    ensures Except::map_error(f, Except::error(A, e)) == Except::error(f(e))
+by { exact(Eq::refl(Except::error(A, f(e)))) }
+
+pub proof fn map_error_ok<E: Type(_), F: Type(_), A: Type(_)>(f: fn(E) -> F, a: A)
+    ensures Except::map_error(f, Except::ok(E, a)) == Except::ok(F, a)
+by { exact(Eq::refl(Except::ok(F, a))) }
+
+pub proof fn bind_error<E: Type(_), A: Type(_), B: Type(_)>(e: E, f: fn(A) -> Except<E, B>)
+    ensures Except::bind(Except::error(A, e), f) == Except::error(B, e)
+by { exact(Eq::refl(Except::error(B, e))) }
+
+pub proof fn bind_ok<E: Type(_), A: Type(_), B: Type(_)>(a: A, f: fn(A) -> Except<E, B>)
+    ensures Except::bind(Except::ok(E, a), f) == f(a)
+by { exact(Eq::refl(f(a))) }
+
+pub proof fn map_id<E: Type(_), A: Type(_)>(x: Except<E, A>)
+    ensures Except::map(|a| a, x) == x
+by {
+    cases(x) {
+        error(e) => { exact(Eq::refl(Except::error(A, e))) },
+        ok(a) => { exact(Eq::refl(Except::ok(E, a))) },
+    }
+}
+
+pub proof fn bind_pure<E: Type(_), A: Type(_)>(x: Except<E, A>)
+    ensures Except::bind(x, |a| Except::ok(E, a)) == x
+by {
+    cases(x) {
+        error(e) => { exact(Eq::refl(Except::error(A, e))) },
+        ok(a) => { exact(Eq::refl(Except::ok(E, a))) },
+    }
+}

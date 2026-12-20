@@ -12,6 +12,15 @@ impl Builder {
         }
         let marker = self.name(NameId(0), crate::frontend::ProofPath::FUNCTION);
         let (parameters, ty, value) = match op {
+            "AirR.List.beq" => return self.comparison(name, "List"),
+            "AirR.List.tail" => self.with_terms(|m| {
+                let [v0, v1, v2] = m.vars();
+                let list = term!(m, ("List"[u]));
+                let ty = term!(m, (pi [(list v0)] (list v1)));
+                let value = term!(m, ("List.rec" [(succ u) u] v0 (fun [(list v0)] (list v1))
+                    ("List.nil" [u] v0) (fun [v0 (list v1) (list v2)] v1)));
+                (ONE_TYPE, ty, value)
+            }),
             "AirR.List.reverse" => {
                 self.list_append()?;
                 self.with_terms(|m| {
@@ -132,9 +141,9 @@ impl Builder {
                         v1 v0)));
                 (TWO_TYPES, ty, value)
             }),
-            _ => anyhow::bail!("unknown list operation {op}"),
+            _ => return self.stream_operation(name, op),
         };
-        self.list_definition(name, parameters, ty, value)
+        self.polymorphic_definition(name, parameters, ty, value)
     }
 
     pub(in crate::inductive) fn bool_dichotomy(&mut self) -> Result<()> {

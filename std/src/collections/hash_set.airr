@@ -15,16 +15,14 @@ impl<K> SetOps<K> for HashSet<K> {
     fn len(self) -> i64 { length(self) }
     fn contains<Q>(self, ref key: Q) -> bool { hash_contains(self, key) }
     fn insert(mut self, key: K) -> bool {
-        if (hash_contains(self, key)) { false } else {
-            self = hash_set_put(self, key)
-            true
-        }
+        let (added, updated) = hash_set_insert_result(self, key)
+        self = updated
+        added
     }
     fn remove<Q>(mut self, ref key: Q) -> bool {
-        if (hash_contains(self, key)) {
-            self = hash_set_remove(self, key)
-            true
-        } else { false }
+        let (removed, updated) = hash_set_remove_result(self, key)
+        self = updated
+        removed
     }
 }
 

@@ -203,17 +203,29 @@ impl Scope {
                     return Ok(Shape::Other);
                 }
                 let params = f.parameters.iter().map(|p| p.name).collect::<Vec<_>>();
-                let actual = if let Some((_, _, DefaultArgument::VectorLength(vector))) = f
-                    .omitted_defaults(arguments.iter().map(|a| a.label), false)
-                    .first()
+                let actual = if let Some((_, n, DefaultArgument::VectorLength { vector, offset })) =
+                    f.omitted_defaults(arguments.iter().map(|a| a.label), false)
+                        .first()
                 {
                     let Shape::Vector(_, len) = f.length_source(*vector, arguments, args, pos)?
                     else {
                         return Err(error(pos, "cannot infer the implicit vector length"));
                     };
+                    // A predecessor exists only if this branch establishes
+                    // the lower bound. Nat subtraction alone would truncate.
+                    let inferred = len.add(Length::literal(-offset), pos)?;
+                    let lower = inferred.symbol.map_or(0, |i| self.bounds[i].0);
+                    if inferred.offset < -lower {
+                        return Err(error(
+                            pos,
+                            &format!(
+                                "cannot infer {n}: cannot prove vector length is at least {offset}"
+                            ),
+                        ));
+                    }
                     let mut actual =
                         super::super::bind_arguments(name, &params[1..], arguments, args, pos)?;
-                    actual.insert(0, Shape::Nat(len));
+                    actual.insert(0, Shape::Nat(inferred));
                     actual
                 } else {
                     super::super::bind_arguments(name, &params, arguments, args, pos)?

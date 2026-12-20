@@ -462,13 +462,13 @@ impl<'p, 'a> Emitter<'p, 'a> {
         repeated: bool,
     ) -> Option<Operand<'p, 'a>> {
         let (module, f) = self.project.function(id);
-        if self.project.is_standard(module)
-            && self.project.modules[module].name == "std.python.random"
-        {
-            return self.python_random_method(f, step, receiver, args, labels);
-        }
-        if self.project.is_standard(module) && self.project.modules[module].name == "std.python.collections" {
-            return self.python_collection_method(f, step, receiver, args);
+        if self.project.is_standard(module) {
+            match self.project.modules[module].name.as_str() {
+                "std.compat.queues" => return compat_queues::method(f.name, step, receiver, args),
+                "std.python.random" => return self.python_random_method(f, step, receiver, args, labels),
+                "std.python.collections" => return self.python_collection_method(f, step, receiver, args),
+                _ => (),
+            }
         }
         let (first, rest) = f.parameters.split_first()?;
         if module == 0

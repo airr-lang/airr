@@ -134,8 +134,10 @@ impl<'a> Grammar<'_, 'a> {
                 });
             }
         }
-        if let Some(DefaultArgument::VectorLength(i)) =
-            f.parameters.first().and_then(|p| p.default.as_deref())
+        if let Some(DefaultArgument::VectorLength {
+            vector: i,
+            offset: 0,
+        }) = f.parameters.first().and_then(|p| p.default.as_deref())
             && c.slices.contains_key(f.parameters[*i].name)
         {
             c.implicit = Some((f.parameters[0].name, f.parameters[*i].name));

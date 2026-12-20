@@ -1,0 +1,170 @@
+use std::proof::rfl
+use crate::Init::Prelude::Function::const_fn
+use crate::Init::Prelude::Prod::{fst, snd}
+use crate::Init::Core::flip
+use crate::Init::Core::Prod::map
+use crate::Init::Data::Prod
+use crate::Init::Data::Function::uncurry
+
+pub proof fn flip_def<α: Sort(_), β: Sort(_), φ: Sort(_)>(implicit f: fn(α, β) -> φ)
+    ensures flip(f) == (|b| (|a| f(a, b)))
+by { rfl() }
+
+pub proof fn comp_assoc<α: Sort(_), β: Sort(_), φ: Sort(_), δ: Sort(_)>(
+    f: fn(φ) -> δ, g: fn(β) -> φ, h: fn(α) -> β,
+)
+    ensures comp(comp(f, g), h) == comp(f, comp(g, h))
+by { rfl() }
+
+pub fn prod<ι, α, β, F: Fn(ι) -> α, G: Fn(ι) -> β>(f: F, g: G, i: ι) -> (α, β) {
+    (f(i), g(i))
+}
+
+pub proof fn prod_def<ι: Sort(u_3), α: fn(ι) -> Type(u_1), β: fn(ι) -> Type(u_2)>(
+    f: fn(i: ι) -> α(i), g: fn(i: ι) -> β(i),
+)
+    ensures prod(f, g) == (|i| (f(i), g(i)))
+by { rfl() }
+
+pub proof fn prod_apply<ι: Sort(u_3), α: fn(ι) -> Type(u_1), β: fn(ι) -> Type(u_2)>(
+    f: fn(i: ι) -> α(i), g: fn(i: ι) -> β(i), i: ι,
+)
+    ensures prod(f, g, i) == (f(i), g(i))
+by { rfl() }
+
+pub proof fn prod_fst_snd<α: Type(_), β: Type(_)>()
+    ensures prod(fst(α = α, β = β), snd(α = α, β = β)) == Function::id((α, β))
+by { rfl() }
+
+pub proof fn prod_snd_fst<α: Type(_), β: Type(_)>()
+    ensures prod(snd(α = α, β = β), fst(α = α, β = β)) == Prod::swap(α = α, β = β)
+by { rfl() }
+
+pub proof fn fst_comp_prod<α: Type(_), β: Type(_), ι: Sort(_)>(f: fn(ι) -> α, g: fn(ι) -> β)
+    ensures comp(fst(α = α, β = β), prod(f, g)) == f
+by { rfl() }
+
+pub proof fn snd_comp_prod<α: Type(_), β: Type(_), ι: Sort(_)>(f: fn(ι) -> α, g: fn(ι) -> β)
+    ensures comp(snd(α = α, β = β), prod(f, g)) == g
+by { rfl() }
+
+pub proof fn prod_fst_comp_snd_comp<α: Type(_), β: Type(_), ι: Sort(_)>(h: fn(ι) -> (α, β))
+    ensures prod(comp(fst(α = α, β = β), h), comp(snd(α = α, β = β), h)) == h
+by { rfl() }
+
+pub proof fn const_prod<α: Type(_), β: Type(_), ι: Sort(_)>(p: (α, β))
+    ensures const_fn(β = ι, p) == prod(const_fn(β = ι, fst(p)), const_fn(β = ι, snd(p)))
+by { rfl() }
+
+pub proof fn prod_const_const<α: Type(_), β: Type(_), ι: Sort(_)>(a: α, b: β)
+    ensures prod(const_fn(β = ι, a), const_fn(β = ι, b)) == const_fn(β = ι, (a, b))
+by { rfl() }
+
+pub proof fn prod_comp<α: Type(_), β: Type(_), ι: Sort(_)>(
+    f: fn(ι) -> α, g: fn(ι) -> β, implicit κ: Sort(_), h: fn(κ) -> ι,
+)
+    ensures comp(prod(f, g), h) == prod(comp(f, h), comp(g, h))
+by { rfl() }
+
+pub proof fn prod_comp_fst_comp_snd<α₁: Type(_), α₂: Type(_), β₁: Type(_), β₂: Type(_)>(
+    f: fn(α₁) -> α₂, g: fn(β₁) -> β₂,
+)
+    ensures prod(comp(f, fst(α = α₁, β = β₁)), comp(g, snd(α = α₁, β = β₁))) == map(f, g)
+by { rfl() }
+
+pub proof fn map_comp_prod<α: Type(_), β: Type(_), ι: Sort(_)>(
+    f: fn(ι) -> α, g: fn(ι) -> β,
+    implicit γ: Type(_), implicit δ: Type(_), h: fn(α) -> γ, k: fn(β) -> δ,
+)
+    ensures comp(map(h, k), prod(f, g)) == prod(comp(h, f), comp(k, g))
+by { rfl() }
+
+pub proof fn prod_comp_prod<α: Type(_), β: Type(_), ι: Sort(_)>(
+    f: fn(ι) -> α, g: fn(ι) -> β,
+    implicit γ: Type(_), implicit δ: Type(_), h: fn((α, β)) -> γ, k: fn((α, β)) -> δ,
+)
+    ensures comp(prod(h, k), prod(f, g)) == prod(comp(h, prod(f, g)), comp(k, prod(f, g)))
+by { rfl() }
+
+pub proof fn swap_comp_prod<α: Type(_), β: Type(_), ι: Sort(_)>(f: fn(ι) -> α, g: fn(ι) -> β)
+    ensures comp(Prod::swap(α = α, β = β), prod(f, g)) == prod(g, f)
+by { rfl() }
+
+pub fn diag<α>(a: α) -> (α, α) { (a, a) }
+
+pub proof fn diag_def<α: Type(_)>()
+    ensures diag(α = α) == (|a| (a, a))
+by { rfl() }
+
+pub proof fn diag_apply<α: Type(_)>(a: α)
+    ensures diag(a) == (a, a)
+by { rfl() }
+
+pub proof fn prod_id_id<α: Type(_)>()
+    ensures prod(Function::id(α), Function::id(α)) == diag(α = α)
+by { rfl() }
+
+pub proof fn fst_comp_diag<α: Type(_)>()
+    ensures comp(fst(α = α, β = α), diag(α = α)) == Function::id(α)
+by { rfl() }
+
+pub proof fn snd_comp_diag<α: Type(_)>()
+    ensures comp(snd(α = α, β = α), diag(α = α)) == Function::id(α)
+by { rfl() }
+
+pub proof fn diag_comp<α: Type(_), β: Type(_)>(f: fn(α) -> β)
+    ensures comp(diag(α = β), f) == prod(f, f)
+by { rfl() }
+
+pub proof fn map_comp_diag<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α) -> β, g: fn(α) -> γ)
+    ensures comp(map(f, g), diag(α = α)) == prod(f, g)
+by { rfl() }
+
+pub proof fn swap_comp_diag<α: Type(_)>()
+    ensures comp(Prod::swap(α = α, β = α), diag(α = α)) == diag(α = α)
+by { rfl() }
+
+pub fn onFun<α, β, φ, F: Fn(β, β) -> φ, G: Fn(α) -> β>(
+    f: F, g: G, a: α, b: α,
+) -> φ { f(g(a), g(b)) }
+
+# For nondependent callbacks the two names have the same implementation.
+pub use crate::Init::Core::flip as swap
+
+pub proof fn onFun_swap_comm<α: Sort(_), β: Sort(_), φ: Sort(_)>(f: fn(β, β) -> φ, g: fn(α) -> β)
+    ensures onFun(swap(f), g) == swap(onFun(f, g))
+by { rfl() }
+
+pub fn bicompl<α, β, γ, δ, ε, F: Fn(γ, δ) -> ε, G: Fn(α) -> γ, H: Fn(β) -> δ>(
+    f: F, g: G, h: H, a: α, b: β,
+) -> ε { f(g(a), h(b)) }
+
+pub fn bicompr<α, β, γ, δ, F: Fn(γ) -> δ, G: Fn(α, β) -> γ>(
+    f: F, g: G, a: α, b: β,
+) -> δ { f(g(a, b)) }
+
+pub proof fn uncurry_bicompr<α: Type(_), β: Type(_), γ: Sort(_), δ: Sort(_)>(
+    f: fn(α, β) -> γ, g: fn(γ) -> δ,
+)
+    ensures uncurry(bicompr(g, f)) == comp(g, uncurry(f))
+by { rfl() }
+
+pub proof fn uncurry_bicompl<α: Type(_), β: Type(_), γ: Type(_), δ: Type(_), ε: Sort(_)>(
+    f: fn(γ, δ) -> ε, g: fn(α) -> γ, h: fn(β) -> δ,
+)
+    ensures uncurry(bicompl(f, g, h)) == comp(uncurry(f), map(g, h))
+by { rfl() }
+
+pub mod Pi {
+    use std::proof::rfl
+
+    pub fn map<ι, α, β, F: Fn(ι, α) -> β, G: Fn(ι) -> α>(f: F, a: G, i: ι) -> β {
+        f(i, a(i))
+    }
+
+    pub proof fn map_apply<ι: Sort(_), α: fn(ι) -> Sort(_), β: fn(ι) -> Sort(_)>(
+        f: fn(i: ι, arg: α(i)) -> β(i), a: fn(i: ι) -> α(i), i: ι,
+    )
+        ensures map(f, a, i) == f(i, a(i))
+    by { rfl() }
+}

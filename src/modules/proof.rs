@@ -500,6 +500,14 @@ impl Project<'_> {
         self.proof_libraries.files[file].load(name)
     }
 
+    pub(super) fn proof_module_loaded_together(
+        &self,
+        file: usize,
+        mut files: impl Iterator<Item = usize>,
+    ) -> bool {
+        self.proof_libraries.files[file].by_root.is_empty() && files.all(|id| id == file)
+    }
+
     pub(crate) fn proof_selection(
         &self,
         mut files: Vec<usize>,

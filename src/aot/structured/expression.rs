@@ -15,7 +15,7 @@ fn call_arguments<'p, 'a>(
     let defaults = f.omitted_defaults(labels.iter().copied(), implicit_self);
     for &(at, name, default) in &defaults {
         let arg = match default {
-            DefaultArgument::VectorLength(_) => return None,
+            DefaultArgument::VectorLength { .. } => return None,
             DefaultArgument::Integer(n) => Operand::Value(Value::new(format!("{n}_i64"), Ty::I64)),
             DefaultArgument::Float(n) => Operand::Value(Value::new(format!("{n:?}_f64"), Ty::F64)),
             DefaultArgument::Bool(b) => Operand::Value(Value::new(b.to_string(), Ty::Bool)),
@@ -255,6 +255,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
             };
             let fields = values.split_off(values.len().checked_sub(count)?);
             let code = match op {
+                Operator::Hash(_) if fields.is_empty() => {
+                    format!("<{}>::new()", self.rust_type(&step.ty)?)
+                }
                 Operator::Hash(_) => {
                     let ty = self.rust_type(&step.ty)?;
                     let entries = fields
@@ -1018,19 +1021,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         fallible: v.fallible,
                     }
                 }
-                Expr::U8(n) => Value::new(format!("{n}_u8"), Ty::U8),
-                Expr::U32(n) => Value::new(
-                    format!("{n}_u32"),
-                    Ty::RustNumber(crate::value::RustNumber::U32),
-                ),
-                Expr::U64(n) => Value::new(
-                    format!("{n}_u64"),
-                    Ty::RustNumber(crate::value::RustNumber::U64),
-                ),
-                Expr::I32(n) => Value::new(
-                    format!("{n}_i32"),
-                    Ty::RustNumber(crate::value::RustNumber::I32),
-                ),
+                Expr::TypedNumber(n) => Value::new(crate::aot::host::scalar_constant(n)?, n.ty()),
                 Expr::Const { .. } => {
                     let (_, step) = self.site(*pos)?;
                     if step.ty.owns_resources() {
@@ -1049,6 +1040,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         Literal::I32(n) => format!("{n}_i32"),
                         Literal::Usize(n) => format!("{n}_usize"),
                         Literal::String(s) => crate::aot::host::owned_text(s.as_str()),
+                        _ if matches!(step.ty, Ty::RustNumber(_) | Ty::Char | Ty::U8) => {
+                            crate::aot::host::scalar_constant(value)?
+                        }
                         _ => return None,
                     };
                     Value::new(code, step.ty.clone())
@@ -1060,7 +1054,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 Expr::Number { digits, negative } => {
                     if let Some((_, step)) = self.site(*pos)
                         && let Instruction::Literal(v) = &step.instruction
-                        && (step.ty == Ty::Nat || step.ty.unsigned_bits().is_some())
+                        && matches!(step.ty, Ty::Nat | Ty::U8 | Ty::Usize | Ty::RustNumber(_))
                     {
                         stack.push(Operand::Value(Value::new(
                             crate::aot::host::scalar_constant(v)?,
@@ -1090,7 +1084,22 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 }
                 Expr::OwnedText(s) => Value::new(crate::aot::host::owned_text(s), Ty::String),
                 Expr::Field(field) => {
-                    let value = stack.pop()?.value()?;
+                    let owner = stack.pop()?;
+                    if let Operand::Alias(place, ty) = owner {
+                        let field = self.field_value(place.read(ty), field, *pos, scope)?;
+                        let place = match place {
+                            Place::Element { base, index, .. } => {
+                                let fields = field.code
+                                    .strip_prefix(&format!("{base}[{index}]"))?
+                                    .to_owned();
+                                Place::Element { base, index, fields }
+                            }
+                            _ => Place::Fixed(field.code),
+                        };
+                        stack.push(Operand::Alias(place, field.ty));
+                        continue;
+                    }
+                    let value = owner.value()?;
                     if self.project.refinement(&value.ty).is_some() {
                         stack.push(Operand::Value(self.field_value(value, field, *pos, scope)?));
                         continue;
@@ -1140,7 +1149,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     None if s == "Inf" => Value::new("f64::INFINITY", Ty::F64),
                     None if s == "NaN" => Value::new("f64::NAN", Ty::F64),
                     None if let Some(value) = crate::check::named_constant(s)
-                        && value.ty().integer_bits().is_some() =>
+                        && value.ty().primitive_number() =>
                     {
                         Value::new(s, value.ty())
                     }
@@ -1202,6 +1211,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
                                         value.to_string()
                                     }
                                     Literal::Null => "()".into(),
+                                    _ if matches!(value.ty(), Ty::RustNumber(_) | Ty::Char | Ty::U8) => {
+                                        crate::aot::host::scalar_constant(&value)?
+                                    }
                                     _ => return None,
                                 };
                                 let name = ident(self.project.modules[m].file.constants[i].name)?;
@@ -1233,10 +1245,18 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     stack.push(Operand::Closure(f));
                     continue;
                 }
-                Expr::Callee { .. } => {
+                Expr::Callee { name, .. } => {
                     use crate::parser::DirectCall;
                     use crate::value::NatOp;
                     let Some((site, step)) = self.site(*pos) else { continue };
+                    if name.as_ref() == "debug_assert"
+                        && !self.project.cfg.debug_assertions()
+                        && matches!(site.target, Some(Target::Builtin(Operator::Assert)))
+                    {
+                        consumed = i + DirectCall::prefix(&nodes[i..])?.len;
+                        stack.push(Operand::Value(Value::new("()", Ty::Null)));
+                        continue;
+                    }
                     // Visit only the checked Nat operand. A proof or proposition
                     // has no Rust expression, even inside a constructor.
                     let field = match &site.target {
@@ -1381,7 +1401,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         return None;
                     }
                     match (op, &a.ty) {
-                        (Operator::IntegerCast(t), _) => {
+                        (Operator::ScalarCast(t), _) => {
                             a.code = format!("({} as {t:?})", a.code);
                             a.ty = t.clone();
                         }
@@ -1537,7 +1557,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                             return None;
                         }
                         let location = self.bounds_location(step);
-                        if matches!(scope.get(&slice.code), Some(Binding::SlicePlace { owner, .. }) if matches!(scope.get(owner), Some(Binding::Cursor { cursor, .. }) if cursor.lending)) {
+                        if matches!(scope.get(&slice.code), Some(Binding::SlicePlace { .. })) {
                             stack.push(Operand::Element {
                                 base: Value { code: format!("(*{})", slice.code), ..slice },
                                 at: end, location,
@@ -1550,7 +1570,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         }
                         continue;
                     }
-                    let base = base.value()?;
+                    let base = base.place_or_value()?;
                     if !base.local || !native_vector(&base.ty) {
                         return None;
                     }
@@ -1684,7 +1704,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                             {
                                 Some(value)
                             }
-                            other => other.value(),
+                            other => other.place_or_value(),
                         })
                         .collect::<Option<Vec<_>>>()?;
                     let (_, step) = self.site(*pos)?;

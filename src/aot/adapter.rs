@@ -50,7 +50,9 @@ pub(super) fn emit(
             writeln!(rust, "    {binding}{call};").unwrap();
         }
         if let Some(error) = error {
-            let report = if overflow_error {
+            let report = if overflow_error && direct.is_none() && matches!(error, Ty::Struct(s) if s.named_layout()) {
+                "eprintln!(\"{}\", error.message)".to_string()
+            } else if overflow_error {
                 "eprintln!(\"{}\", error.0)".to_string()
             } else {
                 format!("eprintln!({:?})", format!("uncaught {error:?}"))

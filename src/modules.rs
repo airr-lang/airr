@@ -3,6 +3,7 @@ mod axioms;
 #[cfg(feature = "compiler")]
 pub(crate) use axioms::update_axiom;
 mod derive;
+pub(crate) use derive::BorrowProjection;
 mod docs;
 mod exports;
 #[cfg(feature = "compiler")]
@@ -10,6 +11,7 @@ mod features;
 mod implementations;
 mod inherent;
 pub(crate) mod instances;
+mod list_predicate;
 mod manifest;
 mod proof;
 #[cfg(feature = "compiler")]
@@ -162,6 +164,10 @@ pub struct Project<'a> {
     pub(crate) rust: crate::rust_crates::RustCrates,
     pub(crate) warned_results: RefCell<HashSet<(usize, Position)>>,
     pub(crate) closures: RefCell<HashMap<ClosureKey, ClosureSource<'a>>>,
+    #[cfg(feature = "ts")]
+    pub(crate) borrowed_callbacks: RefCell<HashSet<crate::value::ClosureType>>,
+    #[cfg(all(feature = "compiler", feature = "ts"))]
+    pub(crate) ts_exports: crate::ts::policy::Exports,
     pub modules: Vec<Module<'a>>,
     arena: &'a Arena<String>,
     #[cfg(feature = "compiler")]
@@ -169,7 +175,7 @@ pub struct Project<'a> {
     #[cfg(feature = "compiler")]
     session_files: Option<&'a dyn session::ParseFile>,
     testing: bool,
-    pub cfg: &'a crate::cfg::Cfg,
+    pub cfg: std::borrow::Cow<'a, crate::cfg::Cfg>,
     #[cfg(feature = "compiler")]
     packages: features::Packages,
     pub(crate) proof_policy: airr_proof_ir::Authority,
@@ -280,8 +286,7 @@ pub(crate) enum RustInputs<'s, 'a> {
     Module(Option<Rc<crate::rust_crates::CargoProject>>),
     Session {
         files: &'a dyn session::ParseFile,
-        signatures: &'s mut crate::rust_crates::SessionSignatures,
-        worker: &'s mut rust_repl::Session,
+        rust: Option<(&'s mut crate::rust_crates::SessionSignatures, &'s mut rust_repl::Session)>,
         dropped: &'s [(usize, String)],
     },
 }
@@ -308,6 +313,9 @@ impl<'a> Project<'a> {
         proof_policy: airr_proof_ir::Authority,
         proof_budget: airr_proof_ir::LibraryBudget,
     ) -> Result<Self, Diagnostic> {
+        let cfg = std::borrow::Cow::Borrowed(cfg);
+        #[cfg(feature = "compiler")]
+        let cfg = options.profiles.apply(cfg);
         let mut limits = options.comptime;
         if cfg.editor || cfg.single_file {
             limits.max_steps = limits.max_steps.min(100_000);
@@ -320,8 +328,8 @@ impl<'a> Project<'a> {
             limits.max_nesting = 32;
         }
         Ok(Self {
-            contracts: RefCell::new(crate::check::ContractSession::new(cfg)?),
-            constants: crate::check::Constants::new(limits, cfg),
+            contracts: RefCell::new(crate::check::ContractSession::new(&cfg)?),
+            constants: crate::check::Constants::new(limits, &cfg),
             unchecked_access: options.unchecked_access,
             compact: cfg.compact.unwrap_or(options.compact),
             record_native_calls: false,
@@ -332,6 +340,10 @@ impl<'a> Project<'a> {
             modules: vec![],
             warned_results: RefCell::default(),
             closures: RefCell::default(),
+            #[cfg(feature = "ts")]
+            borrowed_callbacks: RefCell::default(),
+            #[cfg(all(feature = "compiler", feature = "ts"))]
+            ts_exports: Default::default(),
             arena,
             #[cfg(feature = "compiler")]
             workspace: None,
@@ -501,7 +513,7 @@ impl<'a> Project<'a> {
         if root.table.contains_key("proof") && let Some(w) = workspace {
             w.uncacheable();
         }
-        if cfg.resident && root.table.keys().any(|k| !matches!(k.as_str(), "package" | "lib" | "build" | "comptime" | "proof")) {
+        if cfg.resident && root.table.keys().any(|k| !matches!(k.as_str(), "package" | "lib" | "build" | "comptime" | "proof" | "profile")) {
             return Err(Diagnostic::compiler("package requires a local check"));
         }
         let proof_config = root.proof_config(cfg.proof_policy)?;
@@ -530,14 +542,9 @@ impl<'a> Project<'a> {
         let exporting_module = matches!(inputs, RustInputs::Module(_) | RustInputs::Workspace { module: true, .. });
         let (session, dropped) = match inputs {
             RustInputs::Manifest | RustInputs::Workspace { .. } | RustInputs::Module(None) => (None, &[][..]),
-            RustInputs::Session {
-                files,
-                signatures,
-                worker,
-                dropped,
-            } => {
+            RustInputs::Session { files, rust, dropped } => {
                 project.session_files = Some(files);
-                (Some((signatures, worker)), dropped)
+                (rust, dropped)
             }
             RustInputs::Module(Some(build)) => {
                 project.rust.use_cargo(build);
@@ -557,6 +564,10 @@ impl<'a> Project<'a> {
             input.map(|text| project.keep_source(text)),
             name,
         )?;
+        #[cfg(feature = "ts")]
+        if cfg.is_ts() && let Some(ts) = manifest.table.get("ts") {
+            project.ts_exports.select(&manifest.dir, ts)?;
+        }
         let session = if let Some((signatures, worker)) = session {
             signatures.prepare(&project.rust, worker).map_err(|why| {
                 Diagnostic::new("PackageError", Position::START, why)
@@ -566,6 +577,10 @@ impl<'a> Project<'a> {
         } else {
             None
         };
+        if cfg.is_ts() && project.rust.needs_cargo() {
+            return Err(Diagnostic::new("BackendError", Position::START,
+                "the TypeScript backend does not support Rust dependencies"));
+        }
         if cfg.resident && project.rust.local_source().is_some() {
             return Err(Diagnostic::compiler("Rust sources require a local check"));
         }
@@ -680,7 +695,7 @@ impl<'a> Project<'a> {
         #[cfg(feature = "compiler")]
         let cfg = self.cfg.with_features(&place.manifest.features.enabled);
         #[cfg(not(feature = "compiler"))]
-        let cfg = self.cfg;
+        let cfg = self.cfg.as_ref();
         #[cfg(feature = "compiler")]
         if place.origin == Origin::Bundled && let Some(w) = self.workspace {
             let text = bundled::source(path).ok_or_else(|| {
@@ -796,6 +811,10 @@ impl<'a> Project<'a> {
         let Parsed { mut file, bindings_checked } = parsed;
         // Shared leaves have no module declarations or derives to consume.
         let declarations = if let Some(file) = Rc::get_mut(&mut file) {
+            #[cfg(feature = "ts")]
+            if self.cfg.is_ts() && place.origin == Origin::Bundled && name == "std.compat.queues" {
+                crate::ts::js::queues::install(file);
+            }
             self.expand_derives(file).map_err(|e| e.in_file(&source))?;
             std::mem::take(&mut file.modules)
         } else {
@@ -914,6 +933,14 @@ impl<'a> Project<'a> {
                 source.clone(),
             ),
         };
+        // Bundled module names are portable virtual paths. Native path
+        // separators must not change the identity of standard-library types.
+        #[cfg(windows)]
+        let identity = if place.origin == Origin::Bundled {
+            identity.replace('\\', "/")
+        } else {
+            identity
+        };
         #[cfg(feature = "compiler")]
         let (package_name, axiom_origin) = if place.origin == Origin::File && place.parent.is_none() {
             (place.manifest.name(), place.manifest.axiom_origin())
@@ -949,6 +976,21 @@ impl<'a> Project<'a> {
         };
         if standard {
             self.standard = Some(id);
+            // This module is supplied by the backend, including in single-file
+            // builds with no manifest or filesystem-backed adapter.
+            #[cfg(feature = "ts")]
+            if self.cfg.is_ts() && place.origin == Origin::Bundled {
+                let path = Path::new("src/ts/js.airr");
+                let file = crate::ts::js::interface(self)
+                    .map_err(|e| e.in_file(&path.to_string_lossy()))?;
+                self.active.push(path.to_owned());
+                let index = self.add_module(
+                    Place { path, parent: Some(id), ..place },
+                    "std.js".into(), file.into(), crate::ts::js::API,
+                )?;
+                self.active.pop();
+                self.modules[id].items.insert("js", (Item::Module(index), true));
+            }
         } else if id == 0 {
             self.load_bundled("std")?;
         }
@@ -1141,6 +1183,49 @@ impl<'a> Project<'a> {
             .collect();
         for (first, explicit, pos) in imports {
             let own_library = manifest.name().as_deref() == Some(first);
+            #[cfg(feature = "ts")]
+            if self.cfg.is_ts()
+                && let Some(binding) = manifest.table.get("ts")
+                    .and_then(|v| v.get("bindings")).and_then(|v| v.get(first))
+            {
+                if explicit.is_some() || own_library || self.direct(id, first).is_some()
+                    || self.modules[id].child(first).is_some()
+                    || manifest.dependency(first, self.testing && self.modules[id].owned).is_some()
+                    || matches!(first, "std" | "self" | "super" | "crate")
+                {
+                    return Err(error(format!("conflicting TypeScript binding {first}")));
+                }
+                let (api, file, text) = crate::ts::bindings::load(self, &manifest.dir, first, binding)?;
+                let target = if let Some(&known) = self.libraries.get(&api) {
+                    known
+                } else {
+                    self.active.push(api.clone());
+                    let result = self.add_module(
+                        Place {
+                            path: &api,
+                            source_root: &manifest.dir,
+                            child_dir: api.parent().unwrap(),
+                            manifest: &Manifest::default(),
+                            // Local binding types belong to the adapter package.
+                            // Its AirR modules may define methods on their handles.
+                            parent: api.starts_with(&manifest.dir).then(|| self.package(id)),
+                            owned: self.modules[id].owned && api.starts_with(&manifest.dir),
+                            origin: Origin::File,
+                        },
+                        first.into(), file.into(), text,
+                    );
+                    self.active.pop();
+                    let index = result?;
+                    self.libraries.insert(api, index);
+                    index
+                };
+                if self.modules[id].libraries.insert(first.into(), Item::Module(target))
+                    .is_some_and(|prev| prev != Item::Module(target))
+                {
+                    return Err(error(format!("conflicting TypeScript binding {first}")));
+                }
+                continue;
+            }
             let mut expected_package = None;
             let location = if let Some(source) = explicit {
                 if self.direct(id, first).is_some()
@@ -1491,6 +1576,14 @@ impl<'a> Project<'a> {
             };
             let (target, public) = self.direct(owner, name).ok_or_else(|| {
                 let module = &self.modules[owner];
+                #[cfg(feature = "ts")]
+                if self.standard == Some(owner) && name == "js" && !self.cfg.is_ts() {
+                    return "std::js requires the TypeScript backend (try --backend=bun)".into();
+                }
+                #[cfg(not(feature = "ts"))]
+                if self.standard == Some(owner) && name == "js" {
+                    return "std::js requires a compiler built with the ts feature".into();
+                }
                 if let Some((_, condition)) = module
                     .file
                     .disabled_exports
@@ -1638,6 +1731,7 @@ impl<'a> Project<'a> {
         let module = match kind {
             "Nat" => "nat",
             "List" => "list",
+            "Option" => "option",
             _ => return false,
         };
         self.is_standard(owner)

@@ -52,7 +52,8 @@ impl<'a> Compiler<'_, 'a> {
                 };
                 if !self.project.modules[m].file.predicates[i]
                     .family
-                    .is_parity()
+                    .as_nat()
+                    .is_some_and(|p| p.is_parity())
                 {
                     return Err(error(
                         pos,
@@ -190,6 +191,7 @@ impl<'a> Compiler<'_, 'a> {
         let predicate = &project.modules[family.0].file.predicates[family.1];
         let invalid = |pos| error(pos, format!("expected a proof of {}({n})", predicate.name));
         let pos = term[0].1;
+        let nat = predicate.family.as_nat().ok_or_else(|| invalid(pos))?;
         let mut steps = vec![];
         loop {
             let at = term[0].1;
@@ -233,7 +235,7 @@ impl<'a> Compiler<'_, 'a> {
             if (m, i) != family {
                 return Err(invalid(at));
             }
-            match (predicate.family.constructors[tag], call) {
+            match (nat.constructors[tag], call) {
                 (PredicateConstructor::Base(..), None) => break,
                 (PredicateConstructor::Step { .. }, Some(call)) => {
                     let [(None, index), (None, inner)] = call.args.as_slice() else {
@@ -258,9 +260,7 @@ impl<'a> Compiler<'_, 'a> {
             }
         }
         let path = project.proof_name(family.0, predicate.name);
-        predicate
-            .family
-            .prove(&path, &format!("{path}.fieldEvidence"), n, &steps)
+        nat.prove(&path, &format!("{path}.fieldEvidence"), n, &steps)
             .map_err(|e| {
                 error(
                     pos,

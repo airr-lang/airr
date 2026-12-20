@@ -50,15 +50,10 @@ impl Verifier<'_, '_> {
                 {
                     Term::Word(x.ty(), V::from(i128::from(k)))
                 }
-                Expr::U8(n) => Term::Word(Ty::U8, V::from(i128::from(*n))),
-                Expr::U32(n) => Term::Word(
-                    Ty::RustNumber(crate::value::RustNumber::U32),
-                    V::from(i128::from(*n)),
-                ),
-                Expr::U64(n) => Term::Word(
-                    Ty::RustNumber(crate::value::RustNumber::U64),
-                    V::from(i128::from(*n)),
-                ),
+                Expr::TypedNumber(Value::I64(n)) => Term::Int(V::from(*n)),
+                Expr::TypedNumber(v) if let Some(n) = v.unsigned() => {
+                    Term::Word(v.ty(), V::from(i128::from(n)))
+                }
                 Expr::Usize(digits) => Term::Word(
                     Ty::Usize,
                     V::from(digits.parse::<usize>().map_err(|_| bad())?),
@@ -107,7 +102,10 @@ impl Verifier<'_, '_> {
                     let x = pop(&mut stack)?;
                     self.arithmetic(s, V::from(0).minus(x.int(pos)?), logic, pos)
                 }
-                Expr::Unary(Operator::IntegerCast(t)) => {
+                Expr::Unary(Operator::ScalarCast(t)) => {
+                    if t.integer_bits().is_none() {
+                        return Err(error(pos, "unsupported cast target in verified code"));
+                    }
                     let a = pop(&mut stack)?;
                     self.machine_cast(s, &a, t, pos)?
                 }

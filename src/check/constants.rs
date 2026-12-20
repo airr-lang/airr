@@ -421,7 +421,7 @@ fn check_block<'a>(
                 "const expression requires concrete arguments",
             ));
         }
-        prepare(program, pos, compiler.const_progress, project.cfg).map(Some)
+        prepare(program, pos, compiler.const_progress, &project.cfg).map(Some)
     };
     let result = with_stack(evaluate);
     active.borrow_mut().pop();
@@ -437,6 +437,8 @@ fn unsupported(step: &Step) -> Diagnostic {
     let name = match &step.instruction {
         Instruction::Apply(op, _) => format!("{op:?}"),
         Instruction::RustCall(f, _) => f.display.clone(),
+        #[cfg(feature = "ts")]
+        Instruction::TsCall(..) => "TypeScript call".into(),
         _ => format!("{:?}", step.ty),
     };
     let mut message = format!("{name} is not available in const evaluation");
@@ -505,7 +507,7 @@ fn scalar_operator(op: &Operator) -> bool {
     matches!(op,
         Add | Sub | Mul | Div | Rem | WrappingAdd | WrappingSub | WrappingMul
         | SaturatingInteger(_) | BitAnd | BitOr | BitXor | BitNot | ShiftLeft | ShiftRight
-        | LeadingZeros | TrailingZeros | IntegerCast(_) | Eq | Ne | Lt | Le | Gt | Ge
+        | LeadingZeros | TrailingZeros | ScalarCast(_) | Eq | Ne | Lt | Le | Gt | Ge
         | Not | Neg | Pos
     )
 }
@@ -813,9 +815,10 @@ impl Interpreter {
 
 fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
+        (Value::F32(x), Value::F32(y)) => f32::from_bits(*x) == f32::from_bits(*y),
         (Value::F64(x), Value::F64(y)) => f64::from_bits(*x) == f64::from_bits(*y),
         (Value::Variant(_, i, _), Value::Variant(_, j, _)) if i != j => false,
-        (Value::Hash(_, _, x), Value::Hash(_, _, y)) => containers::maps_equal(x, y),
+        (Value::Hash(t, _, x), Value::Hash(_, _, y)) => containers::maps_equal(x, y, t.0.len()),
         (Value::Struct(_, x), Value::Struct(_, y))
         | (Value::Vector(_, x), Value::Vector(_, y))
         | (Value::Variant(_, _, x), Value::Variant(_, _, y)) => {
@@ -932,6 +935,7 @@ fn apply(
         return Ok(value);
     }
     match op {
+        ScalarCast(t) => return values[args[0]].scalar_cast(t).ok_or_else(|| unsupported(step)),
         AsF64 | CheckedF64 => {
             let n = match values[args[0]] {
                 Value::F64(bits) => return Ok(Value::F64(bits)),
@@ -1061,7 +1065,7 @@ fn apply(
     if args.len() == 1 {
         if matches!(
             op,
-            LeadingZeros | TrailingZeros | IntegerCast(_) | BitNot | Not
+            LeadingZeros | TrailingZeros | BitNot | Not
         ) && let Some(width) = lhs.ty().integer_bits()
         {
             let n = match lhs {
@@ -1139,6 +1143,7 @@ fn apply(
         return Ok(Value::Bool(equal(lhs, rhs) == (*op == Eq)));
     }
     use crate::value::IntOp;
+    let comparison = |result: Option<bool>| result.map(Value::Bool).ok_or_else(|| unsupported(step));
     macro_rules! integer {
         ($a:expr, $b:expr, $ctor:path) => {
             match op {
@@ -1170,7 +1175,7 @@ fn apply(
                 Div | Rem if $b == 0 => return Err(zero_divisor(step.pos)),
                 Div => $a.checked_div($b),
                 Rem => $a.checked_rem($b),
-                _ => return Ok(Value::Bool(compare(op, $a, $b).ok_or_else(|| unsupported(step))?)),
+                _ => return comparison(compare(op, $a, $b)),
             }
             .ok_or_else(overflow)?
         };
@@ -1183,11 +1188,20 @@ fn apply(
     Ok(match (lhs, rhs) {
         (Value::I64(a), Value::I64(b)) => Value::I64(integer!(*a, *b, Value::I64)),
         (Value::Usize(a), Value::Usize(b)) => Value::Usize(integer!(*a, *b, Value::Usize)),
-        (Value::I32(a), Value::I32(b)) => Value::Bool(compare(op, a, b).ok_or_else(|| unsupported(step))?),
+        (Value::I8(a), Value::I8(b)) => comparison(compare(op, a, b))?,
+        (Value::I16(a), Value::I16(b)) => comparison(compare(op, a, b))?,
+        (Value::I32(a), Value::I32(b)) => comparison(compare(op, a, b))?,
+        (Value::Isize(a), Value::Isize(b)) => comparison(compare(op, a, b))?,
+        (Value::I128(a), Value::I128(b)) => comparison(compare(op, a.signed(), b.signed()))?,
+        (Value::U16(a), Value::U16(b)) => comparison(compare(op, a, b))?,
+        (Value::U128(a), Value::U128(b)) => comparison(compare(op, a.bits(), b.bits()))?,
+        (Value::F32(a), Value::F32(b)) => {
+            comparison(compare(op, f32::from_bits(*a), f32::from_bits(*b)))?
+        }
         (Value::U8(a), Value::U8(b)) => Value::U8(integer!(*a, *b, Value::U8)),
         (Value::U32(a), Value::U32(b)) => Value::U32(integer!(*a, *b, Value::U32)),
         (Value::U64(a), Value::U64(b)) => Value::U64(integer!(*a, *b, Value::U64)),
-        (Value::Char(a), Value::Char(b)) => Value::Bool(compare(op, a.0, b.0).ok_or_else(|| unsupported(step))?),
+        (Value::Char(a), Value::Char(b)) => comparison(compare(op, a.0, b.0))?,
         (Value::F64(_), _) | (_, Value::F64(_)) => {
             let (a, b) = (float(lhs)?, float(rhs)?);
             Value::F64(
@@ -1196,7 +1210,7 @@ fn apply(
                     Sub => a - b,
                     Mul => a * b,
                     Div => a / b,
-                    _ => return Ok(Value::Bool(compare(op, a, b).ok_or_else(|| unsupported(step))?)),
+                    _ => return comparison(compare(op, a, b)),
                 }
                 .to_bits(),
             )

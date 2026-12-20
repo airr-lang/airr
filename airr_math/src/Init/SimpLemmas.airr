@@ -1,3 +1,9 @@
+use crate::Init::Core::ReflBEq
+
+pub proof fn beq_self_eq_true<A: ReflBEq>(x: A)
+    ensures A::beq(x, x) == Bool::true
+by { exact(A::rfl(x)) }
+
 pub proof fn and_assoc(P: Prop, Q: Prop, R: Prop)
     ensures (P && Q) && R <-> P && (Q && R)
 by {

@@ -1,0 +1,198 @@
+use super::Basic::Sublist
+use super::GetElem::{get_elem_opt_cons_zero, get_elem_opt_nil}
+use super::Lemmas::filter_sublist
+use super::Mem::{Mem, mem_cons, not_mem_nil}
+use super::TakeDrop::{drop_succ_cons, drop_zero}
+use crate::Init::Data::Option::Instances::{some_inj, some_ne_none}
+
+pub enum Pairwise<A>(r: fn(A, A) -> Prop, xs: List<A>) -> Prop {
+    nil -> Pairwise(r, List::nil),
+    cons(x: A, l: List<A>, all: forall |y: A| Mem(y, l) -> r(x, y), tail: Pairwise(r, l))
+        -> Pairwise(r, List::cons(x, l)),
+}
+
+pub enum Nodup<A>(xs: List<A>) -> Prop {
+    nil -> Nodup(List::nil),
+    cons(x: A, l: List<A>, fresh: !Mem(x, l), tail: Nodup(l)) -> Nodup(List::cons(x, l)),
+}
+
+proof fn cons_inj<A: Type(_)>(x: A, l: List<A>, y: A, r: List<A>)
+    requires same: List::cons(x, l) == List::cons(y, r)
+    ensures x == y && l == r
+by {
+    apply(And::intro)
+    apply(Iff::mp, some_inj)
+    rw(get_elem_opt_cons_zero(x, l).symm(), same, get_elem_opt_cons_zero(y, r))
+    rw(drop_zero(l).symm(), drop_succ_cons(0, x, l).symm(), same, drop_succ_cons(0, y, r), drop_zero(r))
+}
+
+proof fn nil_ne_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures !(List::nil(A) == List::cons(x, xs))
+by {
+    intro(h)
+    apply(some_ne_none(x))
+    rw(get_elem_opt_cons_zero(x, xs).symm(), h.symm())
+    exact(get_elem_opt_nil(0))
+}
+
+pub proof fn mem_of_sublist<A: Type(_)>(a: A, implicit xs: List<A>, implicit ys: List<A>)
+    requires sub: Sublist(xs, ys)
+    ensures Mem(a, xs) -> Mem(a, ys)
+by {
+    induction(sub) {
+        slnil => { intro(m) exact(m) },
+        cons(l, r, x, h, ih) => { intro(m) exact(Mem::tail(a, x, r, ih(m))) },
+        cons_cons(l, r, x, h, ih) => {
+            intro(m)
+            apply(Or::elim, Iff::mp(mem_cons(a, x, l), m))
+            intro(same)
+            rw(same)
+            exact(Mem::head(x, r))
+            intro(later)
+            exact(Mem::tail(a, x, r, ih(later)))
+        },
+    }
+}
+
+pub proof fn pairwise_nil<A: Type(_)>(r: fn(A, A) -> Prop)
+    ensures Pairwise(r, List::nil(A))
+by { exact(Pairwise::nil(r)) }
+
+proof fn split_pairwise<A: Type(_)>(r: fn(A, A) -> Prop, xs: List<A>)
+    requires h: Pairwise(r, xs)
+    ensures forall |x: A, l: List<A>| xs == List::cons(x, l) ->
+        (forall |y: A| Mem(y, l) -> r(x, y)) && Pairwise(r, l)
+by {
+    cases(h) {
+        nil => { intro(a, t, eq) exact(False::elim(nil_ne_cons(a, t, eq))) },
+        cons(b, s, all, tail) => {
+            intro(a, t, eq)
+            parts: b == a && s == t := cons_inj(b, s, a, t, eq)
+            rw(And::left(parts).symm(), And::right(parts).symm())
+            exact(And::intro(all, tail))
+        },
+    }
+}
+
+pub proof fn pairwise_cons<A: Type(_)>(r: fn(A, A) -> Prop, x: A, xs: List<A>)
+    ensures Pairwise(r, List::cons(x, xs)) <-> (forall |y: A| Mem(y, xs) -> r(x, y)) && Pairwise(r, xs)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(split_pairwise(r, List::cons(x, xs), h)(x, xs, Eq::refl(List::cons(x, xs))))
+    intro(parts)
+    exact(Pairwise::cons(r, x, xs, And::left(parts), And::right(parts)))
+}
+
+pub proof fn pairwise_sublist<A: Type(_)>(r: fn(A, A) -> Prop, implicit xs: List<A>, implicit ys: List<A>)
+    requires sub: Sublist(xs, ys)
+    ensures Pairwise(r, ys) -> Pairwise(r, xs)
+by {
+    induction(sub) {
+        slnil => { intro(h) exact(h) },
+        cons(l, s, x, p, ih) => {
+            intro(h)
+            exact(ih(And::right(Iff::mp(pairwise_cons(r, x, s), h))))
+        },
+        cons_cons(l, s, x, p, ih) => {
+            intro(h)
+            parts: (forall |y: A| Mem(y, s) -> r(x, y)) && Pairwise(r, s) :=
+                Iff::mp(pairwise_cons(r, x, s), h)
+            apply(Pairwise::cons, r, x, l)
+            intro(y, member)
+            exact(And::left(parts)(y, mem_of_sublist(y, p)(member)))
+            exact(ih(And::right(parts)))
+        },
+    }
+}
+
+pub proof fn pairwise_filter<A: Type(_)>(r: fn(A, A) -> Prop, p: fn(A) -> Bool, xs: List<A>)
+    requires h: Pairwise(r, xs)
+    ensures Pairwise(r, List::filter(p, xs))
+by { exact(pairwise_sublist(r, filter_sublist(p = p, xs = xs))(h)) }
+
+pub proof fn nodup_nil<A: Type(_)>()
+    ensures Nodup(List::nil(A))
+by { exact(Nodup::nil) }
+
+proof fn split_nodup<A: Type(_)>(xs: List<A>)
+    requires h: Nodup(xs)
+    ensures forall |x: A, l: List<A>| xs == List::cons(x, l) -> !Mem(x, l) && Nodup(l)
+by {
+    cases(h) {
+        nil => { intro(a, t, eq) exact(False::elim(nil_ne_cons(a, t, eq))) },
+        cons(b, s, fresh, tail) => {
+            intro(a, t, eq)
+            parts: b == a && s == t := cons_inj(b, s, a, t, eq)
+            rw(And::left(parts).symm(), And::right(parts).symm())
+            exact(And::intro(fresh, tail))
+        },
+    }
+}
+
+pub proof fn nodup_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures Nodup(List::cons(x, xs)) <-> !Mem(x, xs) && Nodup(xs)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(split_nodup(List::cons(x, xs), h)(x, xs, Eq::refl(List::cons(x, xs))))
+    intro(parts)
+    exact(Nodup::cons(x, xs, And::left(parts), And::right(parts)))
+}
+
+pub proof fn nodup_iff_pairwise<A: Type(_)>(xs: List<A>)
+    ensures Nodup(xs) <-> Pairwise(|a, b| !(a == b), xs)
+by {
+    induction(xs) {
+        nil => {
+            apply(Iff::intro)
+            intro(h)
+            exact(Pairwise::nil(|a, b| !(a == b)))
+            intro(p)
+            exact(Nodup::nil)
+        },
+        cons(x, l, ih) => {
+            apply(Iff::intro)
+            intro(h)
+            parts: !Mem(x, l) && Nodup(l) := Iff::mp(nodup_cons(x, l), h)
+            apply(Pairwise::cons, |a, b| !(a == b), x, l)
+            intro(y, member, same)
+            fresh: !Mem(x, l) := And::left(parts)
+            apply(fresh)
+            rw(same)
+            exact(member)
+            exact(Iff::mp(ih, And::right(parts)))
+            intro(p)
+            apply(Nodup::cons, x, l)
+            intro(hit)
+            exact(And::left(Iff::mp(pairwise_cons(|a, b| !(a == b), x, l), p))(x, hit, Eq::refl(x)))
+            exact(Iff::mpr(ih, And::right(Iff::mp(pairwise_cons(|a, b| !(a == b), x, l), p))))
+        },
+    }
+}
+
+pub proof fn nodup_sublist<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires sub: Sublist(xs, ys)
+    ensures Nodup(ys) -> Nodup(xs)
+by {
+    intro(h)
+    apply(Iff::mpr, nodup_iff_pairwise(xs))
+    exact(pairwise_sublist(A = A, |a, b| !(a == b), sub)(Iff::mp(nodup_iff_pairwise(ys), h)))
+}
+
+pub proof fn nodup_filter<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
+    requires h: Nodup(xs)
+    ensures Nodup(List::filter(p, xs))
+by { exact(nodup_sublist(filter_sublist(p = p, xs = xs))(h)) }
+
+pub proof fn nodup_singleton<A: Type(_)>(x: A)
+    ensures Nodup(List::cons(x, List::nil))
+by { exact(Nodup::cons(x, List::nil, not_mem_nil(x), Nodup::nil)) }
+
+pub proof fn not_nodup_cons_of_mem<A: Type(_)>(x: A, xs: List<A>)
+    requires member: Mem(x, xs)
+    ensures !Nodup(List::cons(x, xs))
+by {
+    intro(h)
+    exact(And::left(Iff::mp(nodup_cons(x, xs), h))(member))
+}

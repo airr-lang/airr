@@ -23,7 +23,7 @@ pub(crate) mod preview;
 pub use preview::Preview;
 mod record_views;
 mod slice_loop;
-mod source_map;
+pub(crate) mod source_map;
 mod structured;
 #[cfg(feature = "compiler")]
 pub(crate) use structured::{repl_cell, package_cell};
@@ -67,6 +67,10 @@ impl Project<'_> {
 
 #[cfg(feature = "compiler")]
 const USAGE: &str = "Usage: airr build FILE [--offline] [--release] [--emit=exe|staticlib|cdylib] [--emit=rust|cargo|source-map] [--entry FUNCTION] [-o PATH] [--timings]
+       airr build FILE --emit=rust [--source-map] [-o PATH]
+       airr build FILE --emit=ts|ts-module|npm [--backend=bun|browser] [-o PATH] [--timings] (ts feature)
+       airr build FILE --emit=ts|ts-module --source-map [-o PATH] (ts feature)
+       airr build --backend=bun FILE [--emit=exe] [-o PATH] [--timings] (Bun AOT)
        airr build FILE --emit=proof-worker --entry FUNCTION [-o PATH] [--offline] [--release]
        airr build FILE --emit=rust-module [-o PATH] [--offline] [--release]
        airr build FILE --emit=proof-ir [--entry DECLARATION[,IMPORT...]] [--proof-library [--depth N] [--local-frames N] [--local-terms N] [--expansion N]] [-o PATH] [--offline] [--release]
@@ -116,10 +120,14 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     let mut emit_cargo = false;
     let mut allow_local_paths = false;
     let mut emit_module = false;
+    #[cfg(feature = "ts")]
+    let mut ts_output = None;
     let mut emit_proof = false;
     let mut proof_library = false;
     let mut proof_limits = Vec::new();
     let mut emit_map = false;
+    let mut sidecar = false;
+    let native_debug = false;
     let (mut release, mut timings, mut emit_rust) = (false, false, false);
     let mut cfg = cfg.clone();
     let mut plugins = crate::plugins::Options::default();
@@ -172,8 +180,25 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             Some("--emit=cargo") => emit_cargo = true,
             Some("--allow-local-paths") => allow_local_paths = true,
             Some("--emit=source-map") => emit_map = true,
+            Some("--source-map") => sidecar = true,
             Some("--emit=rust") => emit_rust = true,
             Some("--emit=rust-module") => emit_module = true,
+            #[cfg(not(feature = "ts"))]
+            Some("--backend=bun" | "--backend=browser" | "--emit=ts" | "--emit=ts-module" | "--emit=npm") =>
+                return Err(crate::TS_DISABLED.to_owned().into()),
+            #[cfg(feature = "ts")]
+            Some(backend @ ("--backend=bun" | "--backend=browser")) => {
+                if cfg.is_ts() { return Err(usage("select one backend")); }
+                cfg.runtime = if backend == "--backend=bun" {
+                    crate::cfg::Runtime::Bun
+                } else {
+                    crate::cfg::Runtime::Browser
+                };
+            }
+            #[cfg(feature = "ts")]
+            Some(flag @ ("--emit=ts" | "--emit=ts-module" | "--emit=npm")) => {
+                if ts_output.replace(flag).is_some() { return Err(usage("select one TypeScript output")); }
+            }
             Some("--emit=proof-ir") => emit_proof = true,
             Some("--proof-worker") => {
                 let value = args.next().and_then(|s| s.to_str())
@@ -234,7 +259,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             _ => return Err(usage(format!("unexpected argument {}", arg.to_string_lossy()))),
         }
     }
-    if lowering != Lowering::Auto && !emit_rust {
+    if lowering != Lowering::Auto && !emit_rust && !native_debug {
         return Err(usage("--lower requires --emit=rust"));
     }
     if allow_local_paths && !emit_cargo {
@@ -279,6 +304,32 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     }
     let file = file.unwrap_or_else(|| PathBuf::from("."));
     cfg.validate_read().map_err(usage)?;
+    let source_output = emit_rust;
+    #[cfg(feature = "ts")]
+    let source_output = source_output || matches!(ts_output, Some("--emit=ts" | "--emit=ts-module"));
+    if native_debug && (file.is_dir() || source_output || emit_map || emit_module || emit_proof
+        || emit_cargo || kind != Kind::Exe || cfg.is_ts())
+    {
+        return Err(usage("native debugging requires a single AirR source and a native executable"));
+    }
+    if sidecar && !source_output && !native_debug {
+        return Err(usage("--source-map requires generated source code"));
+    }
+    #[cfg(feature = "ts")]
+    if cfg.is_ts() || ts_output.is_some() {
+        if file.is_dir() || layout.is_some() || emit_module || emit_proof || emit_cargo
+            || emit_rust || emit_map || native_debug || entry.is_some() || kind != Kind::Exe
+            || (emit_target && ts_output.is_some()) || cfg.compact.is_some()
+        {
+            return Err(usage("TypeScript requires one source file and a single output format"));
+        }
+        if !cfg.is_ts() {
+            cfg.runtime = crate::cfg::Runtime::Portable;
+        }
+        if ts_output.is_none() && cfg.runtime != crate::cfg::Runtime::Bun {
+            return Err(usage("browser requires --emit=ts, --emit=ts-module or --emit=npm"));
+        }
+    }
     if cfg.proof_request.is_some() && file.is_dir() {
         return Err(usage("a selected proof requires a single source file"));
     }
@@ -329,6 +380,10 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         output = Some(directory::module_path(&source));
     }
     let output = output.unwrap_or_else(|| {
+        #[cfg(feature = "ts")]
+        if let Some(flag) = ts_output {
+            return if flag == "--emit=npm" { PathBuf::from("dist") } else { PathBuf::from(format!("{stem}.ts")) };
+        }
         if emit_proof { return PathBuf::from(format!("{stem}.proof.ndjson")); }
         if emit_map { return PathBuf::from(format!("{stem}.debug.mlir")); }
         if emit_cargo {
@@ -348,6 +403,16 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             ),
         })
     });
+    #[cfg(all(feature = "ts", windows))]
+    let output = if cfg.runtime == crate::cfg::Runtime::Bun
+        && ts_output.is_none()
+        && output.extension().is_none()
+        && !output.is_dir()
+    {
+        output.with_extension("exe")
+    } else {
+        output
+    };
     if file
         .canonicalize()
         .ok()
@@ -382,7 +447,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             return Err(usage("VC archive or proof and build output must be distinct"));
         }
     }
-    if emit_rust && !timings && entry.is_none() && kind == Kind::Exe
+    if emit_rust && !sidecar && !timings && entry.is_none() && kind == Kind::Exe
         && let Some(source) = crate::server::compile(&file, &cfg, Some(crate::server::Build {
             release, compact: cfg.compact, lower: lowering,
         }))
@@ -399,6 +464,17 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     let source = file.to_string_lossy();
     let arena = typed_arena::Arena::new();
     let mut cfg = cfg.for_build(release);
+    #[cfg(feature = "ts")]
+    if cfg.is_ts() {
+        let artifact = crate::ts::cli::build(&file, &cfg, ts_output, &output, sidecar, &mut stage)?;
+        stage("publish");
+        if timings {
+            println!("{}", serde_json::json!({"stages_ns": stages, "artifact": artifact.to_string_lossy()}));
+        } else if ts_output == Some("--emit=npm") {
+            println!("{}", artifact.display());
+        }
+        return Ok(());
+    }
     if emit_module {
         cfg.prefix_rewrites = release && cfg.vc != crate::cfg::VcMode::Z3Only;
         let rust = directory::source(&file, &cfg)?;
@@ -448,6 +524,23 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let debug_source = if native_debug {
+        let name = output.file_name().and_then(OsStr::to_str).ok_or_else(|| usage("expected a UTF-8 executable name"))?;
+        let path = directory.canonicalize().map_err(|e| e.to_string())?.join(format!("{name}.lldb.rs"));
+        if path.exists() && !fs::read_to_string(&path).is_ok_and(|s| s.starts_with("// airr-source ")) {
+            return Err(format!("refusing to overwrite {}", path.display()).into());
+        }
+        let map = path.with_extension("rs.map");
+        if map.exists() && !fs::read(&map).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|v| v["version"] == 3 && v["file"].as_str() == path.file_name().and_then(OsStr::to_str))
+        {
+            return Err(format!("refusing to overwrite {}", map.display()).into());
+        }
+        Some(path)
+    } else {
+        None
+    };
     let temp;
     let cached = project
         .rust
@@ -493,7 +586,15 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         snapshots.write("debug.mlir", map).map_err(|e| e.at(&source))?;
         None
     };
-    source_map::finish(&project, &mut host.rust);
+    let mut locations = source_map::Locations::default();
+    if sidecar || native_debug || project.compact && !host.sites.is_empty() {
+        host.rust = source_map::render_sites(&project, &host.rust, &mut host.sites, true, |at, file, line, column| {
+            locations.record(at, file, crate::diagnostic::Position { line, column });
+        }).into_owned();
+        locations.track(&host.rust, std::mem::take(&mut host.sites));
+    } else {
+        source_map::finish(&project, &mut host.rust);
+    }
     if cfg.resource_report || cfg.vc_report || cfg.vc_input.is_some() || cfg.vc_output.is_some() {
         project
             .contracts
@@ -511,6 +612,9 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     }
     stage("rust_source");
     if emit_rust {
+        if sidecar {
+            locations.write(&project, &output)?;
+        }
         let source_file = work.join("source.rs");
         fs::write(&source_file, &host.rust).map_err(|e| e.to_string())?;
         return publish(
@@ -522,7 +626,7 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         ).map_err(Into::into);
     }
     let local;
-    let project = match &project.rust.build {
+    let cargo_project = match &project.rust.build {
         Some(project) => project,
         None => {
             local = CargoProject::new(
@@ -535,16 +639,20 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         }
     };
     if emit_cargo {
-        cargo::export(project, &host, release, work, &output, allow_local_paths)?;
+        cargo::export(cargo_project, &host, release, work, &output, allow_local_paths)?;
         if timings {
             println!("{}", serde_json::json!({"stages_ns": stages}));
         }
         return Ok(());
     }
-    let product = cargo::build(project, &host, release, output.file_name())?;
+    let product = cargo::build(cargo_project, &host, release, output.file_name(), debug_source.as_deref())?;
     stage("cargo_build");
     let local_product = work.join("product");
     fs::copy(product, &local_product).map_err(|e| format!("copying Cargo output: {e}"))?;
+    if let Some(path) = debug_source {
+        locations.write_debug(&project, &path)?;
+        publish_text(&path, &host.rust)?;
+    }
     publish(
         &local_product,
         &output,
@@ -557,6 +665,8 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
 struct HostSource {
     lowering: Lowering,
     rust: String,
+    #[cfg(feature = "compiler")]
+    sites: Vec<source_map::Site>,
     #[cfg(feature = "compiler")]
     kind: Kind,
     #[cfg(feature = "compiler")]
@@ -657,9 +767,10 @@ fn generate(
             .and_then(host::result_items)
             .is_some_and(|(_, err)| project.is_overflow_error(err)),
     );
+    let mut _sites = Vec::new();
     if let Some(program) = checked {
         std_features(program, &mut features);
-        emit_rust_blocks(&mut rust, program).map_err(crate::diagnostic::Diagnostic::compiler)?;
+        _sites = emit_rust_blocks(&mut rust, program).map_err(crate::diagnostic::Diagnostic::compiler)?;
         if program.frames().any(|frame| {
             !frame.workers.is_empty()
                 && frame.steps.iter().any(|s| {
@@ -675,6 +786,8 @@ fn generate(
     Ok(HostSource {
         lowering: if direct.is_some() { Lowering::Structured } else { Lowering::Checked },
         rust,
+        #[cfg(feature = "compiler")]
+        sites: _sites,
         #[cfg(feature = "compiler")]
         kind,
         #[cfg(feature = "compiler")]
@@ -768,7 +881,13 @@ fn proof_export(
             Some(Item::Predicate(owner, index)) => {
                 let module = &project.modules[owner];
                 let p = &module.file.predicates[index];
-                return p.family.emit(&project.proof_name(owner, p.name)).map_err(|e| {
+                let export = match &p.family {
+                    crate::parser::PredicateFamily::Lists(_) => {
+                        project.with_list_predicate(owner, index, airr_proof_ir::ListPredicate::emit_with)
+                    }
+                    _ => p.family.emit(&project.proof_name(owner, p.name)),
+                };
+                return export.map_err(|e| {
                     Diagnostic::new("ProofError", p.pos, e.to_string()).in_file(&module.source)
                 });
             }
@@ -870,6 +989,7 @@ fn std_features(program: &check::Checked, features: &mut BTreeSet<&'static str>)
             "std/src/python/logging.airr" => "shell",
             "std/src/python/platform.airr" => "shell",
             "std/src/python/collections.airr" => "containers",
+            "std/src/compat.airr" => "containers",
             "std/src/python/bisect.airr" => "containers",
             "std/src/python/heapq.airr" => "containers",
             "std/src/python/re.airr" => "regex",
@@ -883,19 +1003,31 @@ fn std_features(program: &check::Checked, features: &mut BTreeSet<&'static str>)
     }
 }
 
-fn emit_rust_blocks(rust: &mut String, program: &check::Checked) -> Result<(), String> {
+fn emit_rust_blocks(rust: &mut String, program: &check::Checked) -> Result<Vec<source_map::Site>, String> {
     use std::fmt::Write;
+    let mut sites = Vec::new();
     let mut blocks = BTreeMap::new();
     for step in program.frames().flat_map(|f| &f.steps) {
         if let check::Instruction::RustCall(f, _) = &step.instruction
             && let Some(body) = &f.body
         {
-            blocks.insert(f.name.as_str(), (f, body));
+            blocks.insert(f.name.as_str(), (f, body, &step.artifact_source));
         }
     }
     if blocks.is_empty() {
-        return Ok(());
+        return Ok(sites);
     }
+    let mut append = |rust: &mut String, f: &crate::rust_crates::RustFunction, body: &str, file: &std::rc::Rc<str>| {
+        if let Some((pos, range)) = &f.body_span {
+            sites.push(source_map::Site {
+                offset: rust.len() + range.start,
+                len: range.len(),
+                file: file.clone(),
+                pos: *pos,
+            });
+        }
+        rust.push_str(body);
+    };
     // Substitute after indenting generated code: whitespace inside a raw string
     // literal belongs to the Rust author. Never scan substituted text again.
     let template = std::mem::take(rust);
@@ -903,10 +1035,11 @@ fn emit_rust_blocks(rust: &mut String, program: &check::Checked) -> Result<(), S
     while let Some(text) = parts.next() {
         rust.push_str(text);
         if let Some(key) = parts.next() {
-            rust.push_str(blocks.get(key).ok_or("missing inline Rust source")?.1);
+            let &(f, body, file) = blocks.get(key).ok_or("missing inline Rust source")?;
+            append(rust, f, body, file);
         }
     }
-    for (name, (f, body)) in blocks {
+    for (name, (f, body, file)) in blocks {
         if !template.contains(&f.path) {
             continue;
         }
@@ -921,15 +1054,15 @@ fn emit_rust_blocks(rust: &mut String, program: &check::Checked) -> Result<(), S
             rust,
             "
 #[inline]
-fn {name}({}) -> {} {{
-{body}
-}}",
+fn {name}({}) -> {} {{",
             params.join(", "),
             host::rust_api_type(&sig.output).ok_or("unsupported Rust output")?
         )
         .unwrap();
+        append(rust, f, body, file);
+        rust.push_str("\n}\n");
     }
-    Ok(())
+    Ok(sites)
 }
 
 #[cfg(feature = "compiler")]
@@ -941,21 +1074,6 @@ pub(crate) fn run_test(
     out: &mut impl std::io::Write,
 ) -> Result<(), crate::diagnostic::Diagnostic> {
     use crate::diagnostic::Diagnostic;
-    let build = |e: String| Diagnostic::new("BackendError", pos, e).in_file(source);
-    let local;
-    let cargo = if let Some(cargo) = &airr.rust.build {
-        cargo
-    } else {
-        local = CargoProject::new(
-            Path::new(source)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-            airr.cfg.offline,
-        )
-        .map_err(build)?;
-        &local
-    };
     // A runtime error can originate at the same source location in setup and
     // in the test. Mark the checked instances before compiling the test binary.
     const BODY: &str = "<airr-test-body>";
@@ -968,21 +1086,7 @@ pub(crate) fn run_test(
         }
     }
     mark_body(checked);
-    let mut host = generate(
-        airr,
-        Some(checked),
-        "airr_test",
-        &[],
-        None,
-        Kind::Exe,
-        Lowering::Checked,
-        true,
-    )?;
-    source_map::finish(airr, &mut host.rust);
-    let executable = cargo::build(cargo, &host, false, None).map_err(build)?;
-    let result = Command::new(executable)
-        .output()
-        .map_err(Diagnostic::from)?;
+    let result = execute_test(airr, checked, source, pos)?;
     out.write_all(&result.stdout)?;
     if result.status.success() {
         return Ok(());
@@ -1015,6 +1119,33 @@ pub(crate) fn run_test(
 }
 
 #[cfg(feature = "compiler")]
+fn execute_test(
+    airr: &Project<'_>, checked: &check::Checked, source: &str, pos: crate::diagnostic::Position,
+) -> Result<std::process::Output, crate::diagnostic::Diagnostic> {
+    let build = |e: String| crate::diagnostic::Diagnostic::new("BackendError", pos, e).in_file(source);
+    #[cfg(feature = "ts")]
+    if airr.cfg.is_ts() {
+        return crate::ts::cli::test(checked, source).map_err(build);
+    }
+    let local;
+    let cargo = if let Some(cargo) = &airr.rust.build {
+        cargo
+    } else {
+        local = CargoProject::new(
+            Path::new(source).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")),
+            airr.cfg.offline,
+        ).map_err(build)?;
+        &local
+    };
+    let mut host = generate(
+        airr, Some(checked), "airr_test", &[], None, Kind::Exe, Lowering::Checked, true,
+    )?;
+    source_map::finish(airr, &mut host.rust);
+    let executable = cargo::build(cargo, &host, false, None, None).map_err(build)?;
+    Ok(Command::new(executable).output()?)
+}
+
+#[cfg(feature = "compiler")]
 pub(crate) fn run_host(
     airr: &Project<'_>,
     project: &crate::rust_crates::CargoProject,
@@ -1027,7 +1158,7 @@ pub(crate) fn run_host(
     let mut host = generate(airr, checked, "airr_run", &[], None, Kind::Exe, Lowering::Auto, false)
         .map_err(|e| e.at(&airr.modules[0].source))?;
     source_map::finish(airr, &mut host.rust);
-    let executable = cargo::build(project, &host, false, None)?;
+    let executable = cargo::build(project, &host, false, None, None)?;
     let mut command = Command::new(executable);
     if airr.cfg.sync_after_launch {
         command.env("AIRR_CUDA_SYNC_AFTER_LAUNCH", "1");

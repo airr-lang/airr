@@ -2,6 +2,10 @@
 //! locations array are the original checked value IDs, including elided values.
 use crate::modules::Project;
 #[cfg(feature = "compiler")]
+mod portable;
+#[cfg(feature = "compiler")]
+pub(crate) use portable::Locations;
+#[cfg(feature = "compiler")]
 use crate::{check::Checked, diagnostic::Diagnostic};
 #[cfg(feature = "mlir")]
 use crate::check::{InlineSite, Step};
@@ -19,6 +23,16 @@ use rustc_lexer::TokenKind;
 use std::borrow::Cow;
 #[cfg(feature = "mlir")]
 use std::collections::{BTreeMap, BTreeSet};
+
+// Offsets are bytes until assembly of the final generated text. A nonzero
+// length denotes a verbatim fragment whose interior can be mapped exactly.
+#[cfg_attr(not(feature = "compiler"), allow(dead_code))]
+pub(crate) struct Site {
+    pub offset: usize,
+    pub len: usize,
+    pub file: std::rc::Rc<str>,
+    pub pos: crate::diagnostic::Position,
+}
 
 #[cfg(feature = "mlir")]
 fn location<'c>(ctx: &'c Context, step: &Step) -> Location<'c> {
@@ -60,7 +74,22 @@ pub(super) fn render<'s>(
     rust: &'s str,
     mut record: impl FnMut(usize, &str, usize, usize),
 ) -> Cow<'s, str> {
+    render_sites(project, rust, &mut [], false, |(line, _), file, row, col| record(line, file, row, col))
+}
+
+pub(super) fn render_sites<'s>(
+    project: &Project<'_>,
+    rust: &'s str,
+    sites: &mut [Site],
+    continuations: bool,
+    mut record: impl FnMut((usize, usize), &str, usize, usize),
+) -> Cow<'s, str> {
     let mut output = String::new();
+    let mut next_site = sites.iter_mut().peekable();
+    let mut verbatim_end = 0;
+    let mut depth = 0usize;
+    let mut active = None;
+    let mut last_line = 0;
     let mut copied = 0;
     let mut pending = Vec::new();
     let mut offset = 0;
@@ -68,10 +97,15 @@ pub(super) fn render<'s>(
     let mut rust_line = 1;
     for token in rustc_lexer::tokenize(rust, rustc_lexer::FrontmatterAllowed::No) {
         let end = offset + token.len as usize;
+        while next_site.peek().is_some_and(|s| s.offset < end) {
+            let site = next_site.next().unwrap();
+            verbatim_end = site.offset + site.len;
+            site.offset -= copied - output.len();
+        }
         let spelling = &rust[offset..end];
         match token.kind {
             TokenKind::LineComment { .. } => {
-                if let Some(origin) = marker(spelling, project)
+                if offset >= verbatim_end && let Some(origin) = marker(spelling, project)
                     && rust[line_start..offset].trim().is_empty()
                 {
                     pending.push(origin);
@@ -84,7 +118,34 @@ pub(super) fn render<'s>(
             TokenKind::Whitespace | TokenKind::BlockComment { .. } => {}
             _ => {
                 for (file, row, col) in pending.drain(..) {
-                    record(rust_line, &file, row, col);
+                    let column = 1 + rust[line_start..offset].encode_utf16().count();
+                    record((rust_line, column), &file, row, col);
+                    if continuations {
+                        active = Some((depth, file, row, col));
+                        last_line = rust_line;
+                    }
+                }
+                // In checked Rust the instruction for a multiline expression
+                // often belongs to an inner line (e.g. the writeln! call).
+                if continuations {
+                    if let Some((_, file, row, col)) = &active
+                        && last_line != rust_line && offset >= verbatim_end
+                        && !matches!(token.kind, TokenKind::CloseBrace | TokenKind::CloseBracket | TokenKind::CloseParen | TokenKind::Semi)
+                    {
+                        let column = 1 + rust[line_start..offset].encode_utf16().count();
+                        record((rust_line, column), file, *row, *col);
+                    }
+                    last_line = rust_line;
+                    match token.kind {
+                        TokenKind::OpenBrace | TokenKind::OpenBracket | TokenKind::OpenParen => depth += 1,
+                        TokenKind::CloseBrace | TokenKind::CloseBracket | TokenKind::CloseParen => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    if matches!(token.kind, TokenKind::Semi | TokenKind::CloseBrace)
+                        && active.as_ref().is_some_and(|(level, ..)| depth <= *level)
+                    {
+                        active = None;
+                    }
                 }
             }
         }

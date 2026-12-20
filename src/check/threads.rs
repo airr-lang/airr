@@ -79,6 +79,20 @@ impl Compiler<'_, '_> {
         pos: Position,
         threaded: bool,
     ) -> Result<(usize, Ty, ErrorSet), Diagnostic> {
+        let (checked, output, effects) = self.callback_body(module, ty, params, pos, threaded)?;
+        let index = self.workers.len();
+        self.workers.push(checked);
+        Ok((index, output, effects))
+    }
+
+    pub(super) fn callback_body(
+        &mut self,
+        module: usize,
+        ty: Ty,
+        params: &[(Ty, Access)],
+        pos: Position,
+        threaded: bool,
+    ) -> Result<(super::Checked, Ty, ErrorSet), Diagnostic> {
         if self.thread_depth >= 64 {
             return Err(Diagnostic::new(
                 "CompileError",
@@ -153,9 +167,7 @@ impl Compiler<'_, '_> {
                 Ok((checked, output, effects))
             })?;
         checked.functions = functions;
-        let index = self.workers.len();
-        self.workers.push(checked);
-        Ok((index, output, effects))
+        Ok((checked, output, effects))
     }
 
     pub(super) fn join_thread(

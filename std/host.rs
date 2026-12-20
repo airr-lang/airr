@@ -85,6 +85,29 @@ pub mod temporary;
 pub mod vector_storage;
 
 pub use fixed_vector::FixedVector;
+
+pub fn hash_finish(bytes: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut state = DefaultHasher::new();
+    state.write(bytes);
+    state.finish()
+}
+
+/// Forward the bytes written by Rust's Hash to an AirR Hasher.
+pub fn hash_bytes<T: std::hash::Hash + ?Sized>(value: &T) -> Vec<u8> {
+    struct Bytes(Vec<u8>);
+    impl std::hash::Hasher for Bytes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+        fn finish(&self) -> u64 {
+            unreachable!("Hash only writes to the hasher")
+        }
+    }
+    let mut bytes = Bytes(Vec::new());
+    value.hash(&mut bytes);
+    bytes.0
+}
 #[cfg(feature = "num-bigint")]
 pub use num_bigint::{BigInt, Sign};
 #[cfg(feature = "num-bigint")]

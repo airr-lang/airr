@@ -1,0 +1,12 @@
+# The list stream keeps the unconsumed suffix as its state.
+pub proof fn to_stream_list<A: Type(_)>(xs: List<A>)
+    ensures ToStream::to_stream(xs) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn next_nil<A: Type(_)>()
+    ensures Stream::next_opt(List::nil(A)) == Option::none
+by { exact(Eq::refl(Option::none)) }
+
+pub proof fn next_cons<A: Type(_)>(x: A, xs: List<A>)
+    ensures Stream::next_opt(List::cons(x, xs)) == Option::some((x, xs))
+by { exact(Eq::refl(Option::some((x, xs)))) }

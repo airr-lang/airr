@@ -209,3 +209,17 @@ impl<T: PartialEq> PartialEq for ScalarVector<T> {
         self.as_slice() == other.as_slice()
     }
 }
+
+impl<T: Eq> Eq for ScalarVector<T> {}
+
+impl<T> std::borrow::Borrow<[T]> for ScalarVector<T> {
+    fn borrow(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: std::hash::Hash> std::hash::Hash for ScalarVector<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}

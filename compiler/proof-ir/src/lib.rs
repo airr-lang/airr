@@ -39,11 +39,13 @@ pub use frontend::{
 pub use goal::{Goal, Solution, Term};
 pub use graph::{Component, DeclarationGraph, Digest, Node, QualifiedName};
 pub use inductive::{
-    Application, DataSort, GenericEquation, GenericSymbol, LeanAssist, LeanGoal, ListBody,
-    ListConstructor, ListEnvironment, NAT_CONSTRUCTORS, NatDefinition, NatFold, NatPredicate,
-    NatStep, NatTail, NatTerm, PredicateConstructor, ProofStepLocation, Refinement, StepEvent,
-    Symbol, UnaryBody, UnaryConstructor, UnaryEquation, UnarySymbol, UnaryTerm, emit_list,
-    emit_unary, emit_unary_definition, emit_vector, emit_vector_head,
+    Application, ComparisonRequest, DataSort, FunctionOp, FunctionParameter, FunctionType,
+    GenericEquation, GenericSymbol, LeanAssist, LeanGoal, ListBody, ListBranch, ListConstructor,
+    ListEnvironment, ListField, ListIndex, ListIndexKind, ListPredicate, NAT_CONSTRUCTORS,
+    NatDefinition, NatFold, NatPredicate, NatStep, NatTail, NatTerm, PredicateConstructor,
+    ProofStepLocation, Refinement, SourceFunction, StepEvent, Symbol, UnaryBody, UnaryConstructor,
+    UnaryEquation, UnarySymbol, UnaryTerm, emit_list, emit_unary, emit_unary_definition,
+    emit_vector, emit_vector_head, emit_vector_head_implicit,
 };
 pub use kernel::{
     AxiomPolicy, AxiomReport, Checked, Checker, Cost, DeclarationCost, DiagnosticSurvey,

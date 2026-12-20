@@ -35,7 +35,7 @@ pub struct ProofSplit {
 }
 
 impl ProofSplit {
-    pub(crate) fn nat_branches(&self) -> Result<(&ProofBranch, &ProofBranch)> {
+    pub fn nat_branches(&self) -> Result<(&ProofBranch, &ProofBranch)> {
         let [zero, succ] = self.branches.as_slice() else {
             anyhow::bail!("expected zero and succ branches");
         };
@@ -142,7 +142,17 @@ impl Tokens<'_, '_> {
         // The subject's recursor determines the branch names and arities.
         let mut branches = Vec::new();
         loop {
-            let label = self.path()?;
+            let label = if matches!(self.text, "false" | "true") {
+                let label = ProofPath {
+                    text: self.text.to_owned(),
+                    token: self.next - 1,
+                    arity: 0,
+                };
+                self.advance();
+                label
+            } else {
+                self.path()?
+            };
             let outer = self.bound.len();
             let mut params = Vec::new();
             if self.take("(") {
@@ -183,10 +193,6 @@ impl Tokens<'_, '_> {
             induction,
             branches,
         };
-        // Diagnose a malformed Nat split before resolving names in its branches.
-        if split.branches[0].label.text == "zero" {
-            split.nat_branches()?;
-        }
         Ok(StepKind::Split(Box::new(split)))
     }
 

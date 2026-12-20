@@ -2,6 +2,12 @@
 //! recursor, minor premises and computation rules from the same fields.
 use super::*;
 
+mod cursor;
+mod queue;
+mod ranges;
+mod uint64;
+mod vector;
+
 impl Builder {
     // At a constructor field the context is parameters, extra binders, fields.
     // The extra binders are the motive and the preceding minor premises.
@@ -67,7 +73,7 @@ impl Builder {
         let info = if N == 0 { Default } else { Implicit };
         let result = self.telescope(&[("motive", motive, info)], result, false);
         let rec_ty = self.telescope(&implicit, result, false);
-        let rules = std::array::from_fn(|i| {
+        let rules: [_; N] = std::array::from_fn(|i| {
             let args = fields(self, i, 1 + N);
             let minor = self.var(args.len() + N - i - 1);
             let locals = self.variables(args.len(), 0);
@@ -97,13 +103,21 @@ impl Builder {
         })
     }
 
+    pub(in crate::inductive) fn false_type(&mut self) -> Result<ExprId> {
+        let name = self.path("False")?;
+        if !self.declarations.contains_key(&name) {
+            let prop = self.node(Expr::Sort(LevelId(0)));
+            self.family("False", &[], &[], prop, Some("u"), [], |_, _, _| vec![])?;
+        }
+        Ok(self.global("False", &[]))
+    }
+
     pub(super) fn logic(&mut self) -> Result<()> {
         let prop = self.node(Expr::Sort(LevelId(0)));
         let u = self.label("u");
         let level = self.level(Level::Param(u));
         let sort = self.node(Expr::Sort(level));
-        self.family("False", &[], &[], prop, Some("u"), [], |_, _, _| vec![])?;
-        let bottom = self.global("False", &[]);
+        let bottom = self.false_type()?;
         let c = self.var(1);
         let pred = self.var(2);
         let motive = self.lambda("x", bottom, pred);
@@ -183,14 +197,16 @@ impl Builder {
         let level_v = self.level(Level::Param(v));
         let type_v = self.level(Level::Succ(level_v));
         let ty_v = self.node(Expr::Sort(type_v));
-        let output = self.level(Level::Max(type_u, type_v));
-        let output = self.node(Expr::Sort(output));
+        // Lean's Prod signature uses max (u+1) (v+1). Keep that exact
+        // syntax so imported projections share the local inductive group.
+        let prod_level = self.level(Level::Max(type_u, type_v));
+        let prod_sort = self.node(Expr::Sort(prod_level));
         let params = [("α", ty, Default), ("β", ty_v, Default)];
         self.family(
             "Prod",
             &[u, v],
             &params,
-            output,
+            prod_sort,
             Some("u_1"),
             ["mk"],
             |b, _, n| {
@@ -201,6 +217,51 @@ impl Builder {
         let second = self.var(1);
         self.projection("Prod", "fst", &[u, v], &params, carrier, 0, Default)?;
         self.projection("Prod", "snd", &[u, v], &params, second, 1, Default)?;
+
+        let max = self.level(Level::Max(level, level_v));
+        let output = self.level(Level::Succ(max));
+        let output = self.node(Expr::Sort(output));
+        for (name, labels) in [("Sum", ["inl", "inr"]), ("Except", ["error", "ok"])] {
+            self.family(
+                name,
+                &[u, v],
+                &params,
+                output,
+                Some("u_1"),
+                labels,
+                |b, branch, n| vec![("val", b.var(n + 1 - branch), Default)],
+            )?;
+        }
+
+        let family = self.arrow_type(x, ty_v);
+        let params = [("α", ty, Implicit), ("β", family, Default)];
+        self.family(
+            "Sigma",
+            &[u, v],
+            &params,
+            output,
+            Some("u_1"),
+            ["mk"],
+            |b, _, n| pair(b, n, "fst", "snd"),
+        )?;
+        self.projection("Sigma", "fst", &[u, v], &params, carrier, 0, Default)?;
+        // In the context α, β, self the second field has type β (fst self).
+        let fst = self.call("Sigma.fst", &[level, level_v], &[carrier, second, x]);
+        let snd = self.apply(second, &[fst]);
+        self.projection("Sigma", "snd", &[u, v], &params, snd, 1, Default)?;
+
+        self.family(
+            "Option",
+            &[u],
+            &[("α", ty, Default)],
+            ty,
+            Some("u_1"),
+            ["none", "some"],
+            |b, ctor, n| match ctor {
+                0 => vec![],
+                _ => vec![("val", b.var(n), Default)],
+            },
+        )?;
 
         for (family, ctor, field, arity) in [
             ("Set", "ofPred", "Mem", 1),
@@ -261,6 +322,35 @@ impl Builder {
         let value = self.telescope(&binders, body, true);
         let name = self.name(type_name, field);
         self.definition(name, levels, ty, value, Hints::Abbrev)
+    }
+
+    // Lean's Array has a single field, toList. Keep its constructor and
+    // projection so clients can use the same array values in both kernels.
+    pub(in crate::inductive) fn array_family(&mut self) -> Result<()> {
+        let name = self.path("Array")?;
+        if self.declarations.contains_key(&name) {
+            return Ok(());
+        }
+        let u = self.label("u");
+        let level = self.level(Level::Param(u));
+        let sort = self.level(Level::Succ(level));
+        let ty = self.node(Expr::Sort(sort));
+        let params = [("α", ty, Default)];
+        self.family(
+            "Array",
+            &[u],
+            &params,
+            ty,
+            Some("u_1"),
+            ["mk"],
+            |b, _, n| {
+                let a = b.var(n);
+                vec![("toList", b.call("List", &[level], &[a]), Default)]
+            },
+        )?;
+        let a = self.var(1);
+        let result = self.call("List", &[level], &[a]);
+        self.projection("Array", "toList", &[u], &params, result, 0, Default)
     }
 
     pub(super) fn bool_family(&mut self, one: LevelId) -> Result<()> {

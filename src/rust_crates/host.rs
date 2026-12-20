@@ -317,6 +317,10 @@ impl RustCrates {
         }
     }
 
+    pub(crate) fn needs_cargo(&self) -> bool {
+        self.local_source().is_some() || self.build.is_some() || !self.dependencies.is_empty()
+    }
+
     pub(crate) fn resolve(
         &mut self,
         base: &Path,

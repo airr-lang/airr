@@ -5,12 +5,13 @@ mod document;
 mod navigation;
 use crate::{
     analysis::{Document, Workspace, traits},
+    protocol::{read, send},
     workspace::Inputs,
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::PathBuf,
     process::ExitCode,
     sync::{
@@ -19,41 +20,6 @@ use std::{
         mpsc,
     },
 };
-
-fn read(input: &mut impl BufRead) -> io::Result<Option<(Value, usize)>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid language server frame");
-    let mut length = None;
-    let mut header = String::new();
-    loop {
-        header.clear();
-        if input.read_line(&mut header)? == 0 {
-            return Ok(None);
-        }
-        if header.trim().is_empty() {
-            break;
-        }
-        if let Some((name, n)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("Content-Length")
-        {
-            length = n.trim().parse::<usize>().ok();
-        }
-    }
-    let mut bytes = vec![
-        0;
-        length
-            .filter(|&n| n <= 64 * 1024 * 1024)
-            .ok_or_else(invalid)?
-    ];
-    input.read_exact(&mut bytes)?;
-    Ok(Some((serde_json::from_slice(&bytes)?, bytes.len())))
-}
-
-fn send(out: &mut impl Write, response: Value) -> io::Result<()> {
-    let body = serde_json::to_vec(&response)?;
-    write!(out, "Content-Length: {}\r\n\r\n", body.len())?;
-    out.write_all(&body)?;
-    out.flush()
-}
 
 const FILE_SCHEME: &str = "file";
 
@@ -64,19 +30,44 @@ fn path(uri: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(
-        percent_encoding::percent_decode_str(path)
-            .decode_utf8()
-            .ok()?
-            .into_owned()
-            .into(),
-    )
+    let path = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    #[cfg(windows)]
+    {
+        // Drive-letter file URIs have a leading slash that is not part of
+        // the Windows path. Preserve the two leading slashes of UNC paths.
+        let native = if path.starts_with("//") {
+            path.as_ref()
+        } else {
+            path.strip_prefix('/')?
+        };
+        let native = PathBuf::from(native.replace('/', "\\"));
+        native.is_absolute().then_some(native)
+    }
+    #[cfg(not(windows))]
+    Some(path.into_owned().into())
 }
 
 fn file_uri(path: &str) -> String {
     use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
     const ESCAPE: &AsciiSet = &CONTROLS.add(b' ').add(b'%').add(b'#').add(b'?');
-    format!("{FILE_SCHEME}://{}", utf8_percent_encode(path, ESCAPE))
+    #[cfg(windows)]
+    let path = {
+        let native = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let mut uri = match native.strip_prefix(r"UNC\") {
+            Some(unc) => format!("//{}", unc.replace('\\', "/")),
+            None => native.replace('\\', "/"),
+        };
+        if std::path::Path::new(path).is_absolute() && !uri.starts_with('/') {
+            uri.insert(0, '/');
+        }
+        uri
+    };
+    format!(
+        "{FILE_SCHEME}://{}",
+        utf8_percent_encode(path.as_ref(), ESCAPE)
+    )
 }
 
 fn imported_location(target: &crate::analysis::Imported) -> Value {

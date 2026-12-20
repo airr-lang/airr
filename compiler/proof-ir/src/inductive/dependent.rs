@@ -156,11 +156,12 @@ impl DependentEquation<'_> {
                     binder,
                     input,
                     output,
+                    fixed,
                 } => {
                     let domain = var(&mut b, input);
                     let mut body = b.node(Expr::BVar((i - output) as u64));
                     if matches!(self.params[output], Family(_)) {
-                        let arg = b.node(Expr::BVar(0));
+                        let arg = b.node(Expr::BVar(fixed.map_or(0, |j| (i - j) as u64)));
                         body = b.node(Expr::App(body, arg));
                     }
                     let binder = binder.map_or(NameId(0), |s| b.name(NameId(0), s));
@@ -200,10 +201,11 @@ impl DependentEquation<'_> {
             if let Some((i, _, &param)) = self.params.get_full(head) {
                 let (ty, level) = match (param, values.as_slice()) {
                     (Value(t), []) => (var(&mut b, t), levels[t]),
-                    (Function { output, .. }, [x]) => {
+                    (Function { output, fixed, .. }, [x]) => {
                         let codomain = var(&mut b, output);
                         let ty = if matches!(self.params[output], Family(_)) {
-                            b.node(Expr::App(codomain, *x))
+                            let index = fixed.map_or(*x, |j| var(&mut b, j));
+                            b.node(Expr::App(codomain, index))
                         } else {
                             codomain
                         };
@@ -316,10 +318,22 @@ impl Builder {
                     );
                 }
                 (Expr::BVar(_), Value(t)) => assign(pi.domain, 0, t)?,
-                (Expr::Forall(f), Function { input, output, .. }) => {
+                (
+                    Expr::Forall(f),
+                    Function {
+                        input,
+                        output,
+                        fixed,
+                        ..
+                    },
+                ) => {
                     assign(f.domain, 0, input)?;
                     match (expr(f.body), params[output]) {
                         (Expr::App(family, x), Family(_)) if matches!(expr(*x), Expr::BVar(0)) => {
+                            ensure!(
+                                fixed.is_none(),
+                                "expected the result family at the function argument"
+                            );
                             assign(*family, 1, output)?
                         }
                         (Expr::BVar(_), Sort) => assign(f.body, 1, output)?,

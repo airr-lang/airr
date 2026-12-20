@@ -335,11 +335,7 @@ impl Cache {
     ) -> Result<Parsed<'static>, Diagnostic> {
         // Only embedded, immutable sources can lend text for the process lifetime.
         // Keep parameter positions even when a CLI query warms the cache first.
-        let key = (
-            path.into(),
-            cfg.enabled("debug_assertions", None, false),
-            cfg.flags(),
-        );
+        let key = (path.into(), cfg.debug_assertions(), cfg.cache_flags());
         let mut s = self.inner.borrow_mut();
         s.clock += 1;
         let accessed = s.clock;

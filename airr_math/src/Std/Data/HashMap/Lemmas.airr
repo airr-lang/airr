@@ -1,0 +1,88 @@
+pub use crate::Init::Prelude::{BEq, Hashable}
+use crate::Init::Core::ReflBEq
+use crate::Init::Data::LawfulHashable::LawfulHashable
+use crate::Std::Data::Internal::HashTable::{
+    matches_self, matches_false, matches_beq, pick_overwrite
+}
+
+pub proof fn get_empty<K: BEq, V>(instance h: Hashable<K>, k: K)
+    ensures HashMap::get(HashMap::empty(K, V), k) == Option::none(V)
+by { exact(Eq::refl(Option::none(V))) }
+
+proof fn get_insert_def<K: BEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K, v: V, q: K)
+    ensures HashMap::get(HashMap::insert(m, k, v), q) ==
+        HashTable::pick(HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+            Option::some(v), HashMap::get(m, q))
+by {
+    exact(Eq::refl(HashTable::pick(
+        HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+        Option::some(v), HashMap::get(m, q)
+    )))
+}
+
+pub proof fn get_insert<K: LawfulHashable, V>(m: HashMap<K, V>, k: K, v: V, q: K)
+    ensures HashMap::get(HashMap::insert(m, k, v), q) ==
+        HashTable::pick(K::beq(k, q), Option::some(v), HashMap::get(m, q))
+by { rw(get_insert_def(m, k, v, q), matches_beq(k, q)) }
+
+pub proof fn get_insert_self<K: ReflBEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K, v: V)
+    ensures HashMap::get(HashMap::insert(m, k, v), k) == Option::some(v)
+by {
+    rw(get_insert_def(m, k, v, k), K::rfl(k), matches_self(h::hash(k)))
+    exact(Eq::refl(Option::some(v)))
+}
+
+pub proof fn get_insert_of_not_beq<K: BEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K, v: V, q: K)
+    requires ne: K::beq(k, q) == Bool::false
+    ensures HashMap::get(HashMap::insert(m, k, v), q) == HashMap::get(m, q)
+by {
+    rw(get_insert_def(m, k, v, q), ne, matches_false(h::hash(k), h::hash(q)))
+    exact(Eq::refl(HashMap::get(m, q)))
+}
+
+proof fn get_erase_def<K: BEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K, q: K)
+    ensures HashMap::get(HashMap::erase(m, k), q) ==
+        HashTable::pick(HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+            Option::none(V), HashMap::get(m, q))
+by {
+    exact(Eq::refl(HashTable::pick(
+        HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+        Option::none(V), HashMap::get(m, q)
+    )))
+}
+
+pub proof fn get_erase<K: LawfulHashable, V>(m: HashMap<K, V>, k: K, q: K)
+    ensures HashMap::get(HashMap::erase(m, k), q) ==
+        HashTable::pick(K::beq(k, q), Option::none(V), HashMap::get(m, q))
+by { rw(get_erase_def(m, k, q), matches_beq(k, q)) }
+
+pub proof fn get_erase_self<K: ReflBEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K)
+    ensures HashMap::get(HashMap::erase(m, k), k) == Option::none(V)
+by {
+    rw(get_erase_def(m, k, k), K::rfl(k), matches_self(h::hash(k)))
+    exact(Eq::refl(Option::none(V)))
+}
+
+pub proof fn get_erase_of_not_beq<K: BEq, V>(instance h: Hashable<K>, m: HashMap<K, V>, k: K, q: K)
+    requires ne: K::beq(k, q) == Bool::false
+    ensures HashMap::get(HashMap::erase(m, k), q) == HashMap::get(m, q)
+by {
+    rw(get_erase_def(m, k, q), ne, matches_false(h::hash(k), h::hash(q)))
+    exact(Eq::refl(HashMap::get(m, q)))
+}
+
+pub proof fn get_insert_overwrite<K: LawfulHashable, V>(m: HashMap<K, V>, k: K, x: V, y: V, q: K)
+    ensures HashMap::get(HashMap::insert(HashMap::insert(m, k, x), k, y), q) ==
+        HashMap::get(HashMap::insert(m, k, y), q)
+by {
+    rw(get_insert(HashMap::insert(m, k, x), k, y, q), get_insert(m, k, x, q), get_insert(m, k, y, q))
+    exact(pick_overwrite(K::beq(k, q), Option::some(x), Option::some(y), HashMap::get(m, q)))
+}
+
+pub proof fn get_erase_insert<K: LawfulHashable, V>(m: HashMap<K, V>, k: K, v: V, q: K)
+    ensures HashMap::get(HashMap::erase(HashMap::insert(m, k, v), k), q) ==
+        HashMap::get(HashMap::erase(m, k), q)
+by {
+    rw(get_erase(HashMap::insert(m, k, v), k, q), get_insert(m, k, v, q), get_erase(m, k, q))
+    exact(pick_overwrite(K::beq(k, q), Option::some(v), Option::none(V), HashMap::get(m, q)))
+}

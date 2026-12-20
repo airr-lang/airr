@@ -17,6 +17,8 @@ pub(crate) struct Manifest {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BuildOptions {
+    #[cfg(feature = "compiler")]
+    pub(crate) profiles: crate::cfg::Profiles,
     pub(crate) unchecked_access: bool,
     pub(crate) compact: bool,
     pub(crate) comptime: Comptime,
@@ -123,6 +125,10 @@ impl Manifest {
         Ok(Self {
             features: Default::default(),
             build: BuildOptions {
+                profiles: crate::cfg::Profiles::read(&table).map_err(|message| {
+                    Diagnostic::new("PackageError", Position::START, message)
+                        .in_file(&path.to_string_lossy())
+                })?,
                 unchecked_access: flag("unsafe-optimizations")?,
                 compact: flag("compact")?,
                 comptime: Comptime::read(table.get("comptime")).map_err(|message| {
@@ -158,7 +164,7 @@ impl Manifest {
             && manifest
                 .table
                 .keys()
-                .all(|k| matches!(k.as_str(), "workspace" | "build" | "repl" | "comptime"))
+                .all(|k| matches!(k.as_str(), "workspace" | "build" | "repl" | "comptime" | "profile"))
         {
             return Ok((None, manifest.build, root));
         }

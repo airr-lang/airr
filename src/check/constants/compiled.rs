@@ -3,7 +3,7 @@
 mod emit;
 
 use super::{Checked, Diagnostic, Evaluation, Instruction, Operator, Position, Terminator, Ty, Value, Values};
-use crate::value::{RustNumber, Text};
+use crate::value::{RustNumber, Text, UnicodeScalar, WideBits};
 use indexmap::{IndexMap, IndexSet};
 use rust_repl::{CallError, CallLimits, Config, Module, Profile, Session};
 use std::collections::HashMap;
@@ -57,17 +57,27 @@ struct Inputs {
 
 impl Inputs {
     fn push(&mut self, value: &Value) -> Option<usize> {
+        let index = self.words.len();
         let word = match value {
-            Value::I64(x) => *x as u64,
+            Value::I64(x) | Value::Isize(x) => *x as u64,
             Value::Usize(x) => *x as u64,
+            Value::I8(x) => *x as u64,
+            Value::I16(x) => *x as u64,
             Value::I32(x) => *x as u64,
             Value::U8(x) => u64::from(*x),
+            Value::U16(x) => u64::from(*x),
+            Value::U32(x) | Value::F32(x) => u64::from(*x),
+            Value::U64(x) => *x,
+            Value::I128(x) | Value::U128(x) => {
+                self.words.push(x.bits() as u64);
+                (x.bits() >> 64) as u64
+            }
+            Value::Char(c) => u64::from(c.0),
             Value::Bool(x) => u64::from(*x),
             Value::F64(bits) => *bits,
             Value::String(s) => self.strings.insert_full(s.clone()).0 as u64,
             _ => return None,
         };
-        let index = self.words.len();
         self.words.push(word);
         Some(index)
     }
@@ -122,7 +132,17 @@ impl Inputs {
             Some(match ty {
                 Ty::I64 => Value::I64(word as i64),
                 Ty::Usize => Value::Usize(word as usize),
-                Ty::RustNumber(RustNumber::I32) => Value::I32(word as i32),
+                Ty::RustNumber(RustNumber::F32) => Value::F32(word.try_into().ok()?),
+                Ty::RustNumber(kind @ (RustNumber::I128 | RustNumber::U128)) => {
+                    let bits = WideBits::new(u128::from(word) | (u128::from(*words.next()?) << 64));
+                    if *kind == RustNumber::I128 {
+                        Value::I128(bits)
+                    } else {
+                        Value::U128(bits)
+                    }
+                }
+                Ty::RustNumber(_) => Value::U64(word).scalar_cast(ty)?,
+                Ty::Char => Value::Char(UnicodeScalar(char::from_u32(word.try_into().ok()?)?)),
                 Ty::U8 => Value::U8(u8::try_from(word).ok()?),
                 Ty::Bool if word <= 1 => Value::Bool(word != 0),
                 Ty::F64 => Value::F64(word),

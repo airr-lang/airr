@@ -33,7 +33,8 @@ fn initial(ty: &Ty, budget: &mut usize) -> Option<String> {
         Ty::I64 => "0i64".into(),
         Ty::Usize | Ty::String => "0usize".into(),
         Ty::U8 => "0u8".into(),
-        Ty::RustNumber(RustNumber::I32) => "0i32".into(),
+        Ty::RustNumber(n) => format!("0{}", n.name()),
+        Ty::Char => "'\\0'".into(),
         Ty::F64 => "0f64".into(),
         Ty::Bool => "false".into(),
         Ty::Null => "()".into(),
@@ -98,6 +99,13 @@ fn literal(value: &Value, inputs: &mut Inputs) -> Option<String> {
         _ => {
             let n = inputs.push(value)?;
             Some(match value {
+                Value::I128(_) | Value::U128(_) => format!(
+                    "(input[{n}] as u128 | (input[{}] as u128) << 64) as {:?}",
+                    n + 1,
+                    value.ty()
+                ),
+                Value::Char(_) => format!("char::from_u32(input[{n}] as u32).unwrap()"),
+                Value::F32(_) => format!("f32::from_bits(input[{n}] as u32)"),
                 Value::F64(_) => format!("f64::from_bits(input[{n}])"),
                 Value::Bool(_) => format!("input[{n}] != 0"),
                 _ => format!("input[{n}] as _"),
@@ -132,9 +140,13 @@ fn output(ty: &Ty, name: &str) -> Option<String> {
             out.push_str("_ => unreachable!(), }");
             out
         }
+        Ty::RustNumber(RustNumber::I128 | RustNumber::U128) => {
+            format!("out.push({name} as u64); out.push((({name} as u128) >> 64) as u64);")
+        }
+        Ty::RustNumber(RustNumber::F32) => format!("out.push({name}.to_bits() as u64);"),
         Ty::F64 => format!("out.push({name}.to_bits());"),
         Ty::Null => String::new(),
-        Ty::I64 | Ty::Usize | Ty::RustNumber(RustNumber::I32) | Ty::U8 | Ty::String | Ty::Bool => {
+        Ty::I64 | Ty::Usize | Ty::RustNumber(_) | Ty::U8 | Ty::String | Ty::Bool | Ty::Char => {
             format!("out.push({name} as u64);")
         }
         _ => return None,
@@ -173,6 +185,7 @@ fn apply(p: &Checked, id: usize, op: &Operator, args: &[usize]) -> Option<String
     let lhs = &p.steps[a].ty;
     if args.len() == 1 {
         return Some(match op {
+            ScalarCast(t) => format!("v{a} as {t:?}"),
             Not => format!("!v{a}"),
             Pos => format!("v{a}"),
             Neg if *lhs == Ty::I64 => format!("v{a}.checked_neg().ok_or(({id},0))?"),
@@ -239,7 +252,7 @@ fn apply(p: &Checked, id: usize, op: &Operator, args: &[usize]) -> Option<String
         if lhs != rhs
             || !(matches!(
                 lhs,
-                Ty::I64 | Ty::Usize | Ty::RustNumber(RustNumber::I32) | Ty::U8
+                Ty::I64 | Ty::Usize | Ty::RustNumber(_) | Ty::U8 | Ty::Char
             ) || (matches!(op, Eq | Ne) && comparable(lhs)))
         {
             return None;

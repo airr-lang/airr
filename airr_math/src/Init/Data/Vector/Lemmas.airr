@@ -1,0 +1,91 @@
+use super::Basic::{size_to_array, get_elem_opt_to_array, get_to_array, array_bound}
+use crate::Init::Data::Array::GetElem as Reads
+use crate::Init::Data::Array::Mem::{to_list_filter, mem_filter as array_mem_filter}
+use crate::Init::Data::List::Lemmas::length_filter_le
+use crate::Init::Data::List::Mem::Mem
+use crate::Init::Data::Nat::Basic::le_of_eq
+use crate::Init::Prelude::le_trans
+
+pub proof fn get_elem_opt_eq_get<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Fin(n))
+    ensures Vector::get_elem_opt(v, i.val) == Option::some(Vector::get(v, i))
+by {
+    h: i.val < Array::size(Vector::to_array(v)) := array_bound(v, i)
+    rw(get_elem_opt_to_array(v, i.val), get_to_array(v, i, h))
+    exact(Reads::get_elem_opt_eq_get_elem(Vector::to_array(v), i.val, h))
+}
+
+proof fn none_iff_size<A: Type(_)>(xs: Array<A>, n: Nat, i: Nat)
+    requires h: Array::size(xs) == n
+    ensures Array::get_elem_opt(xs, i) == Option::none(A) <-> n <= i
+by {
+    rw(h.symm())
+    exact(Reads::get_elem_opt_eq_none_iff(xs, i))
+}
+
+pub proof fn get_elem_opt_eq_none_iff<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Nat)
+    ensures Vector::get_elem_opt(v, i) == Option::none(A) <-> n <= i
+by {
+    rw(get_elem_opt_to_array(v, i))
+    exact(none_iff_size(Vector::to_array(v), n, i, size_to_array(v)))
+}
+
+pub proof fn pack_eq<A: Type(_)>(xs: Array<A>)
+    ensures Vector::pack(xs) == Sigma::mk(Array::size(xs), Array::to_vector(xs))
+by { exact(Eq::refl(Vector::pack(xs))) }
+
+pub proof fn pack_fst<A: Type(_)>(xs: Array<A>)
+    ensures Vector::pack(xs).fst == Array::size(xs)
+by { exact(Eq::refl(Array::size(xs))) }
+
+pub proof fn pack_snd<A: Type(_)>(xs: Array<A>)
+    ensures Vector::to_array(Vector::pack(xs).snd) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn packed_size<A: Type(_)>(p: Sigma<Vector<A>>)
+    ensures Array::size(Vector::to_array(p.snd)) == p.fst
+by { exact(Vector::size_eq(p.snd)) }
+
+pub proof fn packed_eta<A: Type(_)>(s: Sigma<Vector<A>>)
+    ensures Sigma::mk(s.fst, s.snd) == s
+by { exact(Eq::refl(s)) }
+
+pub proof fn packed_get_elem_opt<A: Type(_)>(s: Sigma<Vector<A>>, i: Fin(s.fst))
+    ensures Vector::get_elem_opt(s.snd, i.val) == Option::some(Vector::get(s.snd, i))
+by { exact(get_elem_opt_eq_get(s.snd, i)) }
+
+pub proof fn filter_to_array<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, v: Vector<A>(n))
+    ensures Vector::to_array(Vector::filter(p, v).snd) == Array::filter(p, Vector::to_array(v))
+by { exact(Eq::refl(Array::filter(p, Vector::to_array(v)))) }
+
+pub proof fn filter_size<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, v: Vector<A>(n))
+    ensures Vector::filter(p, v).fst == Array::size(Array::filter(p, Vector::to_array(v)))
+by { exact(Eq::refl(Array::size(Array::filter(p, Vector::to_array(v))))) }
+
+pub proof fn filter_size_eq<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, v: Vector<A>(n))
+    ensures Array::size(Vector::to_array(Vector::filter(p, v).snd)) == Vector::filter(p, v).fst
+by { exact(Vector::size_eq(Vector::filter(p, v).snd)) }
+
+pub proof fn filter_size_le<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, v: Vector<A>(n))
+    ensures Vector::filter(p, v).fst <= n
+by {
+    rw(filter_size(p, v), Reads::length_to_list(Array::filter(p, Vector::to_array(v))).symm(),
+        to_list_filter(p, Vector::to_array(v)))
+    bound: List::length(Array::to_list(Vector::to_array(v))) == n :=
+        Eq::trans(Reads::length_to_list(Vector::to_array(v)), size_to_array(v))
+    exact(le_trans(length_filter_le(p, Array::to_list(Vector::to_array(v))), le_of_eq(bound)))
+}
+
+pub proof fn mem_filter<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, x: A, v: Vector<A>(n))
+    ensures Mem(x, Array::to_list(Vector::to_array(Vector::filter(p, v).snd))) <->
+        Mem(x, Array::to_list(Vector::to_array(v))) && p(x) == Bool::true
+by {
+    rw(filter_to_array(p, v))
+    exact(array_mem_filter(p, x, Vector::to_array(v)))
+}
+
+pub proof fn filter_result<A: Type(_)>(implicit n: Nat, p: fn(A) -> Bool, v: Vector<A>(n))
+    ensures exists |s: Sigma<Vector<A>>| s.fst <= n &&
+        Vector::to_array(s.snd) == Array::filter(p, Vector::to_array(v))
+by {
+    exact(Exists::intro(Vector::filter(p, v), And::intro(filter_size_le(p, v), filter_to_array(p, v))))
+}

@@ -1,0 +1,23 @@
+pub proof fn getD_none<A: Type(_)>(implicit a: A)
+    ensures Option::getD(Option::none, a) == a
+by { exact(Eq::refl(a)) }
+
+pub proof fn getD_some<A: Type(_)>(implicit a: A, implicit b: A)
+    ensures Option::getD(Option::some(a), b) == a
+by { exact(Eq::refl(a)) }
+
+pub proof fn map_none<A: Type(_), B: Type(_)>(f: fn(A) -> B)
+    ensures Option::map(f, Option::none) == Option::none
+by { exact(Eq::refl(Option::none)) }
+
+pub proof fn map_some<A: Type(_), B: Type(_)>(a: A, f: fn(A) -> B)
+    ensures Option::map(f, Option::some(a)) == Option::some(f(a))
+by { exact(Eq::refl(Option::some(f(a)))) }
+
+pub proof fn bind_none<A: Type(_), B: Type(_)>(f: fn(A) -> Option<B>)
+    ensures Option::bind(Option::none, f) == Option::none
+by { exact(Eq::refl(Option::none)) }
+
+pub proof fn bind_some<A: Type(_), B: Type(_)>(a: A, f: fn(A) -> Option<B>)
+    ensures Option::bind(Option::some(a), f) == f(a)
+by { exact(Eq::refl(f(a))) }

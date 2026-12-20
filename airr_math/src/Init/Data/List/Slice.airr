@@ -1,0 +1,115 @@
+use super::GetElem::{
+    get_elem_opt_nil, get_elem_opt_cons_zero, get_elem_opt_cons_succ, get_elem_opt_append_left,
+    get_elem_opt_eq_none
+}
+use super::TakeDrop::{drop_zero, drop_succ_cons, take_append_drop}
+use super::Nat::TakeDrop::length_take
+use crate::Init::Prelude::{lt_or_ge, le_trans}
+use crate::Init::Data::Nat::Basic::{zero_add, succ_add}
+use crate::Init::Data::Nat::MinMax::{lt_min_iff, min_le_left, min_le_right}
+use crate::Init::Data::Option::Instances::{some_inj, some_ne_none}
+
+proof fn cons_congr<A: Type(_)>(x: A, implicit l: List<A>, implicit r: List<A>)
+    requires same: l == r
+    ensures List::cons(x, l) == List::cons(x, r)
+by { rw(same) }
+
+proof fn ext_all<A: Type(_)>(xs: List<A>)
+    ensures forall |ys: List<A>| (forall |i: Nat| List::get_elem_opt(xs, i) == List::get_elem_opt(ys, i)) -> xs == ys
+by {
+    induction(xs) {
+        nil => {
+            intro(ys)
+            cases(ys) {
+                nil => { intro(same) exact(Eq::refl(List::nil(A))) },
+                cons(y, r) => {
+                    intro(same)
+                    apply(False::elim)
+                    apply(some_ne_none(y))
+                    rw(get_elem_opt_cons_zero(y, r).symm(), same(0).symm())
+                    exact(get_elem_opt_nil(0))
+                },
+            }
+        },
+        cons(x, l, ih) => {
+            intro(ys)
+            cases(ys) {
+                nil => {
+                    intro(same)
+                    apply(False::elim)
+                    apply(some_ne_none(x))
+                    rw(get_elem_opt_cons_zero(x, l).symm(), same(0))
+                    exact(get_elem_opt_nil(0))
+                },
+                cons(y, r) => {
+                    intro(same)
+                    first: x == y := Iff::mp(some_inj, Eq::trans(Eq::symm(get_elem_opt_cons_zero(x, l)),
+                        Eq::trans(same(0), get_elem_opt_cons_zero(y, r))))
+                    rw(first)
+                    apply(cons_congr, y)
+                    apply(ih, r)
+                    intro(i)
+                    rw(get_elem_opt_cons_succ(x, l, i).symm(), same(Nat::succ(i)), get_elem_opt_cons_succ(y, r, i))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn ext_get_elem_opt<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires same: forall |i: Nat| List::get_elem_opt(xs, i) == List::get_elem_opt(ys, i)
+    ensures xs == ys
+by { exact(ext_all(xs)(ys, same)) }
+
+proof fn reads_drop<A: Type(_)>(xs: List<A>)
+    ensures forall |start: Nat, i: Nat|
+        List::get_elem_opt(List::drop(start, xs), i) == List::get_elem_opt(xs, start + i)
+by {
+    induction(xs) {
+        nil => { intro(start, i) exact(Eq::refl(Option::none(A))) },
+        cons(x, l, ih) => {
+            intro(start, i)
+            cases(start) {
+                zero => { rw(drop_zero(List::cons(x, l)), zero_add(i)) },
+                succ(k) => {
+                    rw(drop_succ_cons(k, x, l), succ_add(k, i), get_elem_opt_cons_succ(x, l, k + i))
+                    exact(ih(k, i))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_drop<A: Type(_)>(xs: List<A>, start: Nat, i: Nat)
+    ensures List::get_elem_opt(List::drop(start, xs), i) == List::get_elem_opt(xs, start + i)
+by { exact(reads_drop(xs)(start, i)) }
+
+proof fn lt_length_take<A: Type(_)>(xs: List<A>, stop: Nat, i: Nat)
+    ensures i < List::length(List::take(stop, xs)) <-> i < stop && i < List::length(xs)
+by { rw(length_take(stop, xs)) exact(lt_min_iff) }
+
+pub proof fn get_elem_opt_take_of_lt<A: Type(_)>(xs: List<A>, stop: Nat, i: Nat)
+    requires keep: i < stop
+    ensures List::get_elem_opt(List::take(stop, xs), i) == List::get_elem_opt(xs, i)
+by {
+    apply(Or::elim, lt_or_ge(i, List::length(xs)))
+    intro(inside)
+    bound: i < List::length(List::take(stop, xs)) :=
+        Iff::mpr(lt_length_take(xs, stop, i), And::intro(keep, inside))
+    rw(get_elem_opt_append_left(List::take(stop, xs), List::drop(stop, xs), i, bound).symm(),
+        take_append_drop(stop, xs))
+    intro(out)
+    rw(get_elem_opt_eq_none(xs, i, out))
+    apply(get_elem_opt_eq_none, List::take(stop, xs), i)
+    rw(length_take(stop, xs))
+    exact(le_trans(min_le_right(stop, List::length(xs)), out))
+}
+
+pub proof fn get_elem_opt_take_of_le<A: Type(_)>(xs: List<A>, stop: Nat, i: Nat)
+    requires past: stop <= i
+    ensures List::get_elem_opt(List::take(stop, xs), i) == Option::none(A)
+by {
+    apply(get_elem_opt_eq_none, List::take(stop, xs), i)
+    rw(length_take(stop, xs))
+    exact(le_trans(min_le_left(stop, List::length(xs)), past))
+}

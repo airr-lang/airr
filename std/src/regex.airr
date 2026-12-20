@@ -2,6 +2,7 @@
 pub use Regex
 pub fn compile(pattern: String) raises RegexError -> Regex { regex_compile(pattern) }
 
+#[derive(PartialEq)]
 pub struct MatchSpan { pub start_byte: i64, pub end_byte: i64 }
 pub struct Matches { pattern: Regex, text: String, start: i64, previous_end: i64 }
 

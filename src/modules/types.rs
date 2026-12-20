@@ -37,6 +37,12 @@ impl<'a> Project<'a> {
         pos: Position,
     ) -> Result<(), Diagnostic> {
         let decl = &self.modules[owner].file.structs[index];
+        #[cfg(feature = "ts")]
+        if self.cfg.is_ts() && decl.fields.iter().any(|(name, _, _)| name.starts_with("#ts:")) {
+            return Err(Diagnostic::new(
+                "FieldError", pos, format!("{} is an opaque handle provided by its TypeScript adapter", decl.name),
+            ));
+        }
         if self.package(from) != self.package(owner)
             && let Some(field) = decl
                 .private_fields
@@ -101,23 +107,42 @@ impl<'a> Project<'a> {
 
     pub(super) fn validate_types(&self) -> Result<(), Diagnostic> {
         for (owner, module) in self.modules.iter().enumerate() {
+            for rule in &module.file.proof_impls {
+                self.validate_proof_impl(owner, rule).map_err(|e| {
+                    Diagnostic::new("ProofError", rule.pos, format!("invalid proof impl: {e:#}"))
+                        .in_file(&module.source)
+                })?;
+            }
             // Constant initializers may already use a predicate's decision.
             // Check the whole declaration group before evaluating any of them.
-            for p in &module.file.predicates {
-                if self.nat_shadowed(owner, p.pos)? {
+            for (index, p) in module.file.predicates.iter().enumerate() {
+                let shadowed = match &p.family {
+                    parser::PredicateFamily::Nat(_) if self.nat_shadowed(owner, p.pos)? => Some("Nat"),
+                    parser::PredicateFamily::Lists(_) => match self.resolve_item(owner, "List", p.pos, None)? {
+                        None | Some(Item::Module(_)) => None,
+                        Some(Item::Enum(m, i)) if self.is_std_enum(m, i, "List") => None,
+                        _ => Some("List"),
+                    },
+                    _ => None,
+                };
+                if let Some(data) = shadowed {
                     return Err(Diagnostic::new(
                         "ProofError",
                         p.pos,
-                        "indexed propositions require the logical Nat, shadowed by a local declaration",
+                        format!("indexed propositions require the logical {data}, shadowed by a local declaration"),
                     )
                     .in_file(&module.source));
                 }
-                p.family
-                    .check(&self.proof_name(owner, p.name))
-                    .map_err(|e| {
-                        Diagnostic::new("ProofError", p.pos, format!("{}: {e:#}", p.name))
-                            .in_file(&module.source)
-                    })?;
+                let check = match &p.family {
+                    parser::PredicateFamily::Lists(_) => {
+                        self.with_list_predicate(owner, index, airr_proof_ir::ListPredicate::check_with)
+                    }
+                    _ => p.family.check(&self.proof_name(owner, p.name)),
+                };
+                check.map_err(|e| {
+                    Diagnostic::new("ProofError", p.pos, format!("{}: {e:#}", p.name))
+                        .in_file(&module.source)
+                })?;
             }
             for alias in &module.file.type_aliases {
                 if module.file.marker_kind(alias).is_none() {
@@ -208,9 +233,12 @@ impl<'a> Project<'a> {
                     .symbolic_trait(super::TraitId { owner, index })
                     .map_err(|e| e.in_file(&module.source))?;
                 if super::instances::algebraic(declaration) {
-                    // Int is a proof domain with no runtime layout. Keep it
-                    // distinct from Self until the algebraic signature check.
+                    // Proof domains have no runtime layout. Keep them distinct
+                    // from Self until the algebraic signature check.
                     scope.insert("Int".into(), Ty::Infer(scope.len()));
+                    if super::instances::uses_uint64(declaration) {
+                        scope.insert("UInt64".into(), Ty::Infer(scope.len()));
+                    }
                 }
                 for method in &declaration.methods {
                     self.validate_signature(owner, &method.function, scope.clone())
@@ -479,7 +507,11 @@ impl<'a> Project<'a> {
         pos: Position,
     ) -> Result<(usize, usize), Diagnostic> {
         match self.resolve_item(owner, name, pos, None)? {
-            Some(Item::Predicate(m, i)) => Ok((m, i)),
+            Some(Item::Predicate(m, i))
+                if self.modules[m].file.predicates[i].family.as_nat().is_some() =>
+            {
+                Ok((m, i))
+            }
             _ => Err(Diagnostic::new(
                 "ProofError",
                 pos,
@@ -651,6 +683,7 @@ impl<'a> Project<'a> {
                 ("std.python.argparse", "ParsedState") => Some(&Ty::RustObject(RustObject::Namespace)),
                 ("std.python.io" | "std.python.gzip", "StreamState") => Some(&Ty::RustObject(RustObject::Stream)),
                 ("std.python.collections", "ContainerState") => Some(&Ty::RustObject(RustObject::Container)),
+                ("std.compat.queues", "QueueState") => Some(&Ty::RustObject(RustObject::Container)),
                 _ => None,
             };
             if let Some(ty) = state {

@@ -2,6 +2,14 @@
 # Rust source library/core/src/cmp.rs
 # https://doc.rust-lang.org/std/cmp/
 
+pub trait PartialEq {
+    # Tuple equality always gives one bool, including for vector operands.
+    fn eq(ref self, ref other: Self) -> bool { (self, NULL) == (other, NULL) }
+    fn ne(ref self, ref other: Self) -> bool { !self.eq(other) }
+}
+pub trait Eq {}
+
+#[derive(PartialEq, Eq, Hash)]
 pub enum Ordering { Less, Equal, Greater }
 pub use self::Ordering::Less
 pub use self::Ordering::Equal

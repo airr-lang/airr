@@ -1,5 +1,6 @@
 //! AirR's frontend owns the checked history. Values live only in the worker.
 mod commands;
+pub(crate) use commands::Mode;
 pub(crate) mod completion;
 mod help;
 pub(crate) use help::python_docs;
@@ -13,7 +14,7 @@ use rust_repl::{
     console::{self, Frontend},
     resolve_paths, split_header,
 };
-use std::{ffi::OsString, fs, path::Path};
+use std::{borrow::Cow, ffi::OsString, fs, path::Path};
 
 pub(crate) fn run(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> {
     run_session(args, cfg, None)
@@ -49,12 +50,18 @@ fn run_session(
         |config, startup| {
             let mut cfg = cfg.for_build(config.profile == Profile::Release);
             cfg.offline = config.offline;
+            #[cfg(feature = "ts")]
+            if config.backend.as_deref() == Some("bun") {
+                cfg.runtime = crate::cfg::Runtime::Bun;
+            }
             Ok(AirRepl {
                 files: crate::modules::SessionFiles::new(&sources),
                 cfg,
                 config,
                 startup,
                 session: None,
+                #[cfg(feature = "ts")]
+                bun: None,
                 signatures: Default::default(),
                 failed: false,
                 history: String::new(),
@@ -89,6 +96,8 @@ struct AirRepl<'a> {
     config: Config,
     startup: Startup,
     session: Option<Session>,
+    #[cfg(feature = "ts")]
+    bun: Option<crate::ts::repl::Worker>,
     signatures: crate::rust_crates::SessionSignatures,
     failed: bool,
     history: String,
@@ -154,7 +163,19 @@ impl AirRepl<'_> {
         let (defaults, rust_defaults) =
             dependencies(self.startup.manifest.clone().unwrap_or_default(), base)?;
         append_defaults(&mut crates, &self.config.dependencies);
+        #[cfg(feature = "ts")]
+        let mut ts = None;
         if let Some(mut manifest) = project_manifest(&cwd)? {
+            let profiles = crate::cfg::Profiles::read(&manifest)
+                .map_err(anyhow::Error::msg)
+                .context("AirR.toml")?;
+            if let Cow::Owned(cfg) = profiles.apply(Cow::Borrowed(&self.cfg)) {
+                self.cfg = cfg;
+            }
+            #[cfg(feature = "ts")]
+            if self.cfg.is_ts() {
+                ts = manifest.remove("ts");
+            }
             manifest.retain(|k, _| k == "dependencies" || k == "rust");
             let (local_packages, local_crates) = dependencies(manifest, &cwd)?;
             append_defaults(&mut packages, &local_packages);
@@ -163,6 +184,18 @@ impl AirRepl<'_> {
         append_defaults(&mut packages, &defaults);
         append_defaults(&mut crates, &rust_defaults);
         self.packages = packages;
+        #[cfg(feature = "ts")]
+        if self.cfg.is_ts() {
+            ensure!(
+                crates.is_empty()
+                    && self.config.manifest_path.is_none()
+                    && self.config.package.is_none()
+                    && self.config.features.is_empty(),
+                "Bun REPL does not support Rust dependencies or Cargo options"
+            );
+            self.bun = Some(crate::ts::repl::Worker::start(ts)?);
+            return Ok(());
+        }
         let mut private = Table::new();
         if !self.packages.is_empty() {
             let rust = crate::modules::session_crates(self.dir.path(), &self.packages)
@@ -228,9 +261,9 @@ impl AirRepl<'_> {
         Ok(())
     }
 
-    fn submit(&mut self, code: &str, mode: commands::Mode) -> Result<Report> {
-        let session = self.session.as_mut().unwrap();
+    fn submit(&mut self, code: &str, mode: Mode) -> Result<Report> {
         let offset = self.line_ends.last().copied().unwrap_or(0);
+        let lines = code.bytes().filter(|&b| b == b'\n').count() + 1;
         let input = format!("{}{code}\n", self.history);
         let file = self.dir.path().join("cell.airr");
         let location = |line: usize| {
@@ -262,24 +295,29 @@ impl AirRepl<'_> {
             e.at(&source)
         };
         let error = |e| anyhow!(render(e, "<repl>"));
-        // Feed the normal module loader only referenced Rust packages, with
-        // their resolved versions and aliases. Avoid rustdoc on unrelated crates.
-        let mut names = parser::qualified_names(&input);
-        let parsed = parser::parse_from_line(&input, 1, &self.cfg, false)
-            .map_err(|e| error(e.diagnostic))?;
-        if matches!(mode, commands::Mode::Time | commands::Mode::TimeIt) {
+        if mode.timed() {
             let current = parser::parse_from_line(code, 1, &self.cfg, false)
                 .map_err(|e| anyhow!(e.diagnostic.at("<repl>")))?;
             ensure!(
-                current.script.statements.len() == 1 && current.declarations.is_empty(),
+                current.declarations.is_empty()
+                    && matches!(current.script.statements.as_slice(), [s]
+                        if s.binding.is_none() && s.pattern.is_none() && s.destination.is_empty()),
                 "timing requires one expression"
             );
         }
-        names.extend(parsed.imports.iter().map(|i| i.path[0]));
-        let mut crates = session.resolved_dependencies().clone();
-        crates.retain(|name, _| {
-            name != "airr_host_std" && !name.starts_with("__airr_pkg_") && names.contains(name)
-        });
+        // Only the native worker needs a second parse to select Rust
+        // dependencies. Avoid rustdoc on unrelated crates.
+        let mut crates = Table::new();
+        if let Some(session) = &self.session {
+            let mut names = parser::qualified_names(&input);
+            let parsed = parser::parse_from_line(&input, 1, &self.cfg, false)
+                .map_err(|e| error(e.diagnostic))?;
+            names.extend(parsed.imports.iter().map(|i| i.path[0]));
+            crates = session.resolved_dependencies().clone();
+            crates.retain(|name, _| {
+                name != "airr_host_std" && !name.starts_with("__airr_pkg_") && names.contains(name)
+            });
+        }
         let manifest = Table::from_iter([
             ("dependencies".into(), self.packages.clone().into()),
             (
@@ -287,6 +325,11 @@ impl AirRepl<'_> {
                 Table::from_iter([("dependencies".into(), crates.into())]).into(),
             ),
         ]);
+        #[cfg(feature = "ts")]
+        let manifest = match &self.bun {
+            Some(worker) => worker.manifest(manifest),
+            None => manifest,
+        };
         fs::write(
             self.dir.path().join("AirR.toml"),
             toml::to_string(&manifest)?,
@@ -301,8 +344,7 @@ impl AirRepl<'_> {
             &self.cfg,
             crate::modules::RustInputs::Session {
                 files: &self.files,
-                signatures: &mut self.signatures,
-                worker: session,
+                rust: self.session.as_mut().map(|s| (&mut self.signatures, s)),
                 dropped: &self.dropped,
             },
         )
@@ -329,7 +371,8 @@ impl AirRepl<'_> {
         let modules = || project.modules.iter().skip(1).map(|m| &m.identity);
         let stable = !self.files.take_changes() && !project.modules.iter().skip(1).any(|m| m.owned);
         let same_modules = stable && modules().eq(&self.slot_modules);
-        let simple = stable
+        let simple = self.session.is_some()
+            && stable
             && parser::parse_from_line(code, 1, &self.cfg, false).is_ok_and(|f| {
                 f.script.statements.len() == current.len()
                     && f.declarations.is_empty()
@@ -346,11 +389,36 @@ impl AirRepl<'_> {
         let (program, mut scope) =
             check::check_repl(&project, &self.dropped, history, self.statements, query)
                 .map_err(error)?;
-        if matches!(mode, commands::Mode::TimeIt)
-            && let Some(name) = scope.moved.iter().find(|name| session.has_binding(name))
+        if matches!(mode, Mode::TimeIt)
+            && let Some(name) = scope
+                .moved
+                .iter()
+                .chain(&scope.conditional_moves)
+                .find(|name| {
+                    #[cfg(feature = "ts")]
+                    if let Some(worker) = &self.bun {
+                        return worker.has_binding(name);
+                    }
+                    self.session.as_ref().is_some_and(|s| s.has_binding(name))
+                })
         {
             bail!(":timeit cannot repeatedly move a binding: {name}");
         }
+        #[cfg(feature = "ts")]
+        if let Some(worker) = &mut self.bun {
+            let report = worker.submit(&project, self.statements, &scope, &location, mode)?;
+            if report.error.is_none() {
+                self.completions = self
+                    .completions
+                    .capture(&project, |n| worker.has_binding(n), scope)
+                    .into();
+                self.line_ends.push(offset + lines);
+                self.statements = count;
+                self.history = input;
+            }
+            return Ok(report);
+        }
+        let session = self.session.as_mut().context("missing REPL session")?;
         let mut observation = false;
         let mut slot = None;
         let mut report = if count == self.statements
@@ -412,7 +480,9 @@ impl AirRepl<'_> {
                 self.slots.clear();
                 self.slot_modules = modules().cloned().collect();
             }
-            let mut index = self.completions.capture(&project, session, scope);
+            let mut index = self
+                .completions
+                .capture(&project, |n| session.has_binding(n), scope);
             table::receive(
                 &mut report,
                 &mut index.tables,
@@ -420,7 +490,6 @@ impl AirRepl<'_> {
                 self.display,
             );
             self.completions = index.into();
-            let lines = code.bytes().filter(|&b| b == b'\n').count() + 1;
             self.line_ends.push(offset + lines);
             if observation && report.moved.is_empty() {
                 // The worker has run this query. Preserve source locations
@@ -442,6 +511,11 @@ impl AirRepl<'_> {
 }
 
 impl Frontend for AirRepl<'_> {
+    #[cfg(feature = "ts")]
+    const BACKENDS: &'static [(&'static str, Option<&'static str>)] = &[("bun", None)];
+    #[cfg(not(feature = "ts"))]
+    const BACKENDS: &'static [(&'static str, Option<&'static str>)] =
+        &[("bun", Some(crate::TS_DISABLED))];
     const BANNER: Option<&'static str> = Some(concat!("AirR ", env!("CARGO_PKG_VERSION")));
     const COMMAND_HELP: &'static str = commands::HELP;
 
@@ -484,6 +558,13 @@ impl Frontend for AirRepl<'_> {
     fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
+    fn active(&self) -> bool {
+        #[cfg(feature = "ts")]
+        if self.bun.is_some() {
+            return true;
+        }
+        self.session.is_some()
+    }
     fn has_rust_header(header: &Table) -> bool {
         header.contains_key("rust")
     }
@@ -491,7 +572,13 @@ impl Frontend for AirRepl<'_> {
         syntax::trailing_pipe(input)
     }
     fn reset(&mut self) -> Result<()> {
-        self.session.as_mut().context("no session yet")?.reset()?;
+        if let Some(session) = self.session.as_mut() {
+            session.reset()?;
+        }
+        #[cfg(feature = "ts")]
+        if let Some(worker) = &mut self.bun {
+            worker.reset()?;
+        }
         self.history.clear();
         self.completions = Default::default();
         self.display = Default::default();
@@ -511,7 +598,7 @@ impl Frontend for AirRepl<'_> {
             "startup failed, use :reset or start a new session"
         );
         let (mode, source) = commands::input(source)?;
-        if matches!(mode, commands::Mode::Drop) {
+        if matches!(mode, Mode::Drop) {
             let name = source.as_ref();
             ensure!(
                 self.completions.is_frame(name),
@@ -533,12 +620,12 @@ impl Frontend for AirRepl<'_> {
         }
         let (header, code) = split_header(&source)?;
         let mut init = Report::default();
-        if self.session.is_none() {
+        if !self.active() {
             self.start(header)?;
             if !self.startup.code.trim().is_empty() {
                 self.failed = true;
                 init = self
-                    .submit(&self.startup.code.clone(), commands::Mode::Eval)
+                    .submit(&self.startup.code.clone(), Mode::Eval)
                     .context("initializing AirR")?;
                 if let Some(error) = &init.error {
                     bail!("initializing AirR: {}{error}", init.output);
@@ -551,7 +638,7 @@ impl Frontend for AirRepl<'_> {
                 "dependencies are fixed, open a new session to change them"
             );
         }
-        let mut report = if matches!(mode, commands::Mode::Display) {
+        let mut report = if matches!(mode, Mode::Display) {
             self.display.configure(code)?;
             Report::default()
         } else if code.trim().is_empty() {

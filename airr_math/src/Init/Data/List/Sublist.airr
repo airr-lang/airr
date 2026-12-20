@@ -1,3 +1,77 @@
+use super::Basic::{Sublist, cons_append, length_cons, map_cons, map_nil, nil_append}
+
+pub proof fn refl<A: Type(_)>(xs: List<A>)
+    ensures Sublist(xs, xs)
+by {
+    induction(xs) {
+        nil => { exact(Sublist::slnil) },
+        cons(x, l, ih) => { exact(Sublist::cons_cons(x, ih)) },
+    }
+}
+
+pub proof fn nil_sublist<A: Type(_)>(xs: List<A>)
+    ensures Sublist(List::nil, xs)
+by {
+    induction(xs) {
+        nil => { exact(Sublist::slnil) },
+        cons(x, l, ih) => { exact(Sublist::cons(x, ih)) },
+    }
+}
+
+pub proof fn length_le<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires h: Sublist(xs, ys)
+    ensures List::length(xs) <= List::length(ys)
+by {
+    induction(h) {
+        slnil => { exact(Nat::le_refl(List::length(List::nil(A)))) },
+        cons(l, r, x, p, ih) => {
+            rw(length_cons(x, r))
+            exact(Nat::le_succ_of_le(ih))
+        },
+        cons_cons(l, r, x, p, ih) => {
+            rw(length_cons(x, l), length_cons(x, r))
+            exact(Nat::succ_le_succ(ih))
+        },
+    }
+}
+
+pub proof fn map<A: Type(_), B: Type(_)>(f: fn(A) -> B, implicit xs: List<A>, implicit ys: List<A>)
+    requires h: Sublist(xs, ys)
+    ensures Sublist(List::map(f, xs), List::map(f, ys))
+by {
+    induction(h) {
+        slnil => { rw(map_nil(f)) exact(Sublist::slnil) },
+        cons(l, r, x, p, ih) => {
+            rw(map_cons(f, x, r))
+            exact(Sublist::cons(f(x), ih))
+        },
+        cons_cons(l, r, x, p, ih) => {
+            rw(map_cons(f, x, l), map_cons(f, x, r))
+            exact(Sublist::cons_cons(f(x), ih))
+        },
+    }
+}
+
+pub proof fn append<A: Type(_)>(
+    implicit xs: List<A>, implicit ys: List<A>, implicit us: List<A>, implicit vs: List<A>
+)
+    requires h: Sublist(xs, ys)
+    requires k: Sublist(us, vs)
+    ensures Sublist(List::append(xs, us), List::append(ys, vs))
+by {
+    induction(h) {
+        slnil => { rw(nil_append(us), nil_append(vs)) exact(k) },
+        cons(l, r, x, p, ih) => {
+            rw(cons_append(x, r, vs))
+            exact(Sublist::cons(x, ih))
+        },
+        cons_cons(l, r, x, p, ih) => {
+            rw(cons_append(x, l, us), cons_append(x, r, vs))
+            exact(Sublist::cons_cons(x, ih))
+        },
+    }
+}
+
 pub mod IsPrefix {
     use crate::Init::Prelude::lt_of_lt_of_le
     # A sequence is observed only at a valid index. All equality proofs are

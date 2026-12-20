@@ -1,0 +1,143 @@
+use crate::Init::Data::List::Basic::{length_append, length_singleton}
+use crate::Init::Data::List::GetElem as Reads
+
+pub proof fn to_list_to_array<A: Type(_)>(xs: List<A>)
+    ensures Array::to_list(List::to_array(xs)) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn to_array_to_list<A: Type(_)>(xs: Array<A>)
+    ensures List::to_array(Array::to_list(xs)) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn size_to_array<A: Type(_)>(xs: List<A>)
+    ensures Array::size(List::to_array(xs)) == List::length(xs)
+by { exact(Eq::refl(List::length(xs))) }
+
+pub proof fn length_to_list<A: Type(_)>(xs: Array<A>)
+    ensures List::length(Array::to_list(xs)) == Array::size(xs)
+by { exact(Eq::refl(Array::size(xs))) }
+
+pub proof fn to_list_push<A: Type(_)>(xs: Array<A>, x: A)
+    ensures Array::to_list(Array::push(xs, x)) == List::append(Array::to_list(xs), List::cons(x, List::nil(A)))
+by { exact(Eq::refl(Array::to_list(Array::push(xs, x)))) }
+
+pub proof fn size_push<A: Type(_)>(xs: Array<A>, x: A)
+    ensures Array::size(Array::push(xs, x)) == Array::size(xs) + 1
+by {
+    rw(length_to_list(Array::push(xs, x)).symm(), to_list_push(xs, x),
+        length_append(Array::to_list(xs), List::cons(x, List::nil(A))),
+        length_to_list(xs), length_singleton(x))
+}
+
+pub proof fn get_elem_opt_to_array<A: Type(_)>(xs: List<A>, i: Nat)
+    ensures Array::get_elem_opt(List::to_array(xs), i) == List::get_elem_opt(xs, i)
+by { exact(Eq::refl(List::get_elem_opt(xs, i))) }
+
+pub proof fn get_elem_opt_to_list<A: Type(_)>(xs: Array<A>, i: Nat)
+    ensures List::get_elem_opt(Array::to_list(xs), i) == Array::get_elem_opt(xs, i)
+by { exact(Eq::refl(Array::get_elem_opt(xs, i))) }
+
+pub proof fn get_elem_to_list<A: Type(_)>(xs: Array<A>, i: Nat)
+    requires h: i < Array::size(xs)
+    requires hl: i < List::length(Array::to_list(xs))
+    ensures List::get_elem(Array::to_list(xs), i, hl) == Array::get_elem(xs, i, h)
+by { exact(Eq::refl(Array::get_elem(xs, i, h))) }
+
+proof fn list_bound<A: Type(_)>(xs: Array<A>, i: Nat)
+    requires h: i < Array::size(xs)
+    ensures i < List::length(Array::to_list(xs))
+by { rw(length_to_list(xs)) exact(h) }
+
+proof fn array_bound<A: Type(_)>(xs: Array<A>, i: Nat)
+    requires h: i < List::length(Array::to_list(xs))
+    ensures i < Array::size(xs)
+by { rw(length_to_list(xs).symm()) exact(h) }
+
+pub proof fn get_elem_opt_eq_get_elem<A: Type(_)>(xs: Array<A>, i: Nat)
+    requires h: i < Array::size(xs)
+    ensures Array::get_elem_opt(xs, i) == Option::some(Array::get_elem(xs, i, h))
+by {
+    hl: i < List::length(Array::to_list(xs)) := list_bound(xs, i, h)
+    rw(get_elem_opt_to_list(xs, i).symm(), Reads::get_elem_opt_eq_get_elem(Array::to_list(xs), i, hl),
+        get_elem_to_list(xs, i, h, hl))
+}
+
+pub proof fn get_elem_opt_eq_none_iff<A: Type(_)>(xs: Array<A>, i: Nat)
+    ensures Array::get_elem_opt(xs, i) == Option::none(A) <-> Array::size(xs) <= i
+by {
+    rw(get_elem_opt_to_list(xs, i).symm(), length_to_list(xs).symm())
+    exact(Reads::get_elem_opt_eq_none_iff(Array::to_list(xs), i))
+}
+
+pub proof fn get_elem_opt_eq_none<A: Type(_)>(xs: Array<A>, i: Nat)
+    requires h: Array::size(xs) <= i
+    ensures Array::get_elem_opt(xs, i) == Option::none(A)
+by { exact(Iff::mpr(get_elem_opt_eq_none_iff(xs, i), h)) }
+
+pub proof fn get_elem_opt_eq_some_iff<A: Type(_)>(xs: Array<A>, i: Nat, x: A)
+    ensures Array::get_elem_opt(xs, i) == Option::some(x) <->
+        exists |h: i < Array::size(xs)| Array::get_elem(xs, i, h) == x
+by {
+    apply(Iff::intro)
+    intro(hit)
+    found: List::get_elem_opt(Array::to_list(xs), i) == Option::some(x) :=
+        Eq::trans(get_elem_opt_to_list(xs, i), hit)
+    apply(Exists::elim, Iff::mp(Reads::get_elem_opt_eq_some_iff(Array::to_list(xs), i, x), found))
+    intro(hl, same)
+    ha: i < Array::size(xs) := array_bound(xs, i, hl)
+    apply(Exists::intro, ha)
+    rw(get_elem_to_list(xs, i, ha, hl).symm(), same)
+    intro(value)
+    apply(Exists::elim, value)
+    intro(bound, eq)
+    rw(get_elem_opt_eq_get_elem(xs, i, bound), eq)
+}
+
+pub proof fn get_elem_opt_push_eq<A: Type(_)>(xs: Array<A>, x: A)
+    ensures Array::get_elem_opt(Array::push(xs, x), Array::size(xs)) == Option::some(x)
+by {
+    rw(get_elem_opt_to_list(Array::push(xs, x), Array::size(xs)).symm(), to_list_push(xs, x),
+        length_to_list(xs).symm())
+    exact(Reads::get_elem_opt_append_cons(Array::to_list(xs), x, List::nil(A)))
+}
+
+pub proof fn get_elem_opt_push_lt<A: Type(_)>(xs: Array<A>, x: A, i: Nat)
+    requires h: i < Array::size(xs)
+    ensures Array::get_elem_opt(Array::push(xs, x), i) == Array::get_elem_opt(xs, i)
+by {
+    rw(get_elem_opt_to_list(Array::push(xs, x), i).symm(), to_list_push(xs, x),
+        get_elem_opt_to_list(xs, i).symm())
+    exact(Reads::get_elem_opt_append_left(Array::to_list(xs), List::cons(x, List::nil(A)), i,
+        list_bound(xs, i, h)))
+}
+
+pub proof fn to_list_set<A: Type(_)>(xs: Array<A>, i: Nat, x: A)
+    requires h: i < Array::size(xs)
+    ensures Array::to_list(Array::set(xs, i, x, h)) == List::set(Array::to_list(xs), i, x)
+by { exact(Eq::refl(List::set(Array::to_list(xs), i, x))) }
+
+pub proof fn size_set<A: Type(_)>(xs: Array<A>, i: Nat, x: A)
+    requires h: i < Array::size(xs)
+    ensures Array::size(Array::set(xs, i, x, h)) == Array::size(xs)
+by {
+    rw(length_to_list(Array::set(xs, i, x, h)).symm(), to_list_set(xs, i, x, h),
+        Reads::length_set(Array::to_list(xs), i, x), length_to_list(xs))
+}
+
+pub proof fn get_elem_opt_set_self<A: Type(_)>(xs: Array<A>, i: Nat, x: A)
+    requires h: i < Array::size(xs)
+    ensures Array::get_elem_opt(Array::set(xs, i, x, h), i) == Option::some(x)
+by {
+    rw(get_elem_opt_to_list(Array::set(xs, i, x, h), i).symm(), to_list_set(xs, i, x, h))
+    exact(Reads::get_elem_opt_set_self(Array::to_list(xs), i, x, list_bound(xs, i, h)))
+}
+
+pub proof fn get_elem_opt_set_ne<A: Type(_)>(xs: Array<A>, i: Nat, x: A, j: Nat)
+    requires h: i < Array::size(xs)
+    requires ne: !(i == j)
+    ensures Array::get_elem_opt(Array::set(xs, i, x, h), j) == Array::get_elem_opt(xs, j)
+by {
+    rw(get_elem_opt_to_list(Array::set(xs, i, x, h), j).symm(), to_list_set(xs, i, x, h),
+        get_elem_opt_to_list(xs, j).symm())
+    exact(Reads::get_elem_opt_set_ne(Array::to_list(xs), i, x, j, ne))
+}

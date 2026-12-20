@@ -57,6 +57,10 @@ pub(in crate::check) fn prove_indexed(
         return Err(error(pos(target), "expected an indexed proposition"));
     };
     let p = &project.modules[m].file.predicates[i];
+    let nat = p
+        .family
+        .as_nat()
+        .ok_or_else(|| error(pos(target), "expected a Nat-indexed proposition"))?;
     let goal = numeral(index, pos(index))?;
     let mut terms = proof.evidence.iter();
     let mut steps = Vec::new();
@@ -75,7 +79,7 @@ pub(in crate::check) fn prove_indexed(
                 "constructor belongs to a different proof family",
             ));
         }
-        match p.family.constructors[tag] {
+        match nat.constructors[tag] {
             PredicateConstructor::Base(..) if ctor.arity == 0 && terms.len() == 0 => break,
             PredicateConstructor::Step { .. } if ctor.arity == 2 => {
                 let arg = terms
@@ -91,19 +95,18 @@ pub(in crate::check) fn prove_indexed(
             }
         }
     }
-    p.family
-        .prove(
-            &project.proof_name(m, p.name),
-            &project.proof_name(owner, proof.name),
-            goal,
-            &steps,
+    nat.prove(
+        &project.proof_name(m, p.name),
+        &project.proof_name(owner, proof.name),
+        goal,
+        &steps,
+    )
+    .map_err(|e| {
+        error(
+            decl.evidence,
+            &format!("cannot prove {}({goal}): {}", target.text, e.root_cause()),
         )
-        .map_err(|e| {
-            error(
-                decl.evidence,
-                &format!("cannot prove {}({goal}): {}", target.text, e.root_cause()),
-            )
-        })
+    })
 }
 
 pub(in crate::check) fn open_equation(

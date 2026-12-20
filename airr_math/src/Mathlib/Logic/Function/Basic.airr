@@ -1,0 +1,116 @@
+use std::proof::rfl
+use crate::Init::Core::flip
+use crate::Init::Prelude::Function::const_fn
+use crate::Init::Data::Function::{curry, uncurry}
+use crate::Init::Prelude::Prod::{fst, snd}
+use crate::Init::Data::Prod
+use crate::Mathlib::Logic::Function::Defs::{onFun, swap}
+
+pub fn eval<α, β, F: Fn(α) -> β>(x: α, f: F) -> β { f(x) }
+
+pub proof fn eval_apply<α: Sort(_), β: fn(α) -> Sort(_)>(x: α, f: fn(x1: α) -> β(x1))
+    ensures eval(x, f) == f(x)
+by { rfl() }
+
+pub proof fn const_def<α: Sort(_), β: Sort(_)>(implicit y: β)
+    ensures (|arg| y) == const_fn(β = α, y)
+by { rfl() }
+
+pub proof fn onFun_apply<α: Sort(_), β: Sort(_), γ: Sort(_)>(
+    f: fn(β, β) -> γ, g: fn(α) -> β, a: α, b: α,
+)
+    ensures onFun(f, g, a, b) == f(g(a), g(b))
+by { rfl() }
+
+pub proof fn onFun_onFun_eq<α: Sort(_), β: Sort(_), γ: Sort(_), δ: Sort(_)>(
+    f: fn(α, α) -> γ, g: fn(β) -> α, h: fn(δ) -> β,
+)
+    ensures onFun(onFun(f, g), h) == onFun(f, comp(g, h))
+by { rfl() }
+
+pub proof fn onFun_comp_eq<α: Sort(_), β: Sort(_), γ: Sort(_), δ: Sort(_)>(
+    f: fn(α, α) -> γ, g: fn(β) -> α, h: fn(δ) -> β,
+)
+    ensures onFun(f, comp(g, h)) == onFun(onFun(f, g), h)
+by { rfl() }
+
+pub proof fn swap_lt<α: Type(_)>(instance inst: LT<α>)
+    ensures swap(LT::lt(inst)) == GT::gt(inst)
+by { rfl() }
+
+pub proof fn swap_le<α: Type(_)>(instance inst: LE<α>)
+    ensures swap(LE::le(inst)) == GE::ge(inst)
+by { rfl() }
+
+pub proof fn swap_gt<α: Type(_)>(instance inst: LT<α>)
+    ensures swap(GT::gt(inst)) == LT::lt(inst)
+by { rfl() }
+
+pub proof fn swap_ge<α: Type(_)>(instance inst: LE<α>)
+    ensures swap(GE::ge(inst)) == LE::le(inst)
+by { rfl() }
+
+pub proof fn uncurry_def<α: Type(_), β: Type(_), γ: Sort(_)>(f: fn(α, β) -> γ)
+    ensures uncurry(f) == (|a| f(fst(a), snd(a)))
+by { rfl() }
+
+pub proof fn uncurry_flip<α: Type(_), β: Type(_), γ: Sort(_)>(f: fn(α, β) -> γ)
+    ensures uncurry(flip(f)) == comp(uncurry(f), Prod::swap(α = β, β = α))
+by { rfl() }
+
+pub proof fn flip_curry<α: Type(_), β: Type(_), γ: Sort(_)>(f: fn((α, β)) -> γ)
+    ensures flip(curry(f)) == curry(comp(f, Prod::swap(α = β, β = α)))
+by { rfl() }
+
+pub mod Pi {
+    use std::proof::rfl
+    use crate::Mathlib::Logic::Function::Defs::Pi::map
+
+    pub proof fn map_id<ι: Type(_), α: fn(ι) -> Type(_)>()
+        ensures map(ι = ι, α = α, β = α, (|i| Function::id(α(i)))) == (|x| x)
+    by { rfl() }
+
+    pub proof fn map_id_prime<ι: Type(_), α: fn(ι) -> Type(_)>()
+        ensures map(ι = ι, α = α, β = α, (|i| (|a| a))) == (|x| x)
+    by { rfl() }
+
+    pub proof fn map_comp_map<ι: Type(_), α: fn(ι) -> Type(_), β: fn(ι) -> Type(_), γ: fn(ι) -> Type(_)>(
+        f: fn(i: ι, arg: α(i)) -> β(i), g: fn(i: ι, arg: β(i)) -> γ(i),
+    )
+        ensures comp(map(g), map(f)) == map(ι = ι, α = α, β = γ, (|i| comp(g(i), f(i))))
+    by { rfl() }
+}
+
+pub mod Bijective {
+    pub proof fn injective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β)
+        requires hf: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+        ensures (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    by { exact(And::left(hf)) }
+
+    pub proof fn surjective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β)
+        requires hf: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+        ensures (forall |y: β| exists |x: α| f(x) == y)
+    by { exact(And::right(hf)) }
+}
+
+pub mod Injective {
+    pub proof fn of_comp<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires I: (forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y)
+        ensures (forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y)
+    by {
+        intro(x, y, e)
+        exact(I(congrArg(f, e)))
+    }
+}
+
+pub mod Surjective {
+    pub proof fn of_comp<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires S: (forall |y: β| exists |x: γ| f(g(x)) == y)
+        ensures (forall |y: β| exists |x: α| f(x) == y)
+    by {
+        intro(y)
+        apply(Exists::elim, S(y))
+        intro(x, e)
+        exact(Exists::intro(g(x), e))
+    }
+}

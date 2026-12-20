@@ -1,0 +1,57 @@
+use std::js::{JsValue, JsPromise, JsUint8Array}
+
+pub struct Url {}
+pub struct SearchParams {}
+pub struct Headers {}
+pub struct Request {}
+pub struct Response {}
+pub struct AbortController {}
+pub struct AbortSignal {}
+
+pub fn url_parse(text: String) raises JsError -> Url
+pub fn url_resolve(base: Url, relative: String) raises JsError -> Url
+pub fn url_href(url: Url) raises JsError -> String
+pub fn url_origin(url: Url) raises JsError -> String
+pub fn url_pathname(url: Url) raises JsError -> String
+pub fn url_params(url: Url) raises JsError -> SearchParams
+
+pub fn params_parse(text: String) raises JsError -> SearchParams
+pub fn params_get(params: SearchParams, name: String) raises JsError -> Option<String>
+pub fn params_get_all(params: SearchParams, name: String) raises JsError -> Vec<String>
+pub fn params_has(params: SearchParams, name: String) raises JsError -> bool
+pub fn params_append(params: SearchParams, name: String, value: String) raises JsError -> Null
+pub fn params_set(params: SearchParams, name: String, value: String) raises JsError -> Null
+pub fn params_delete(params: SearchParams, name: String) raises JsError -> Null
+pub fn params_encode(params: SearchParams) raises JsError -> String
+
+pub fn headers_new() raises JsError -> Headers
+pub fn headers_get(headers: Headers, name: String) raises JsError -> Option<String>
+pub fn headers_has(headers: Headers, name: String) raises JsError -> bool
+pub fn headers_append(headers: Headers, name: String, value: String) raises JsError -> Null
+pub fn headers_set(headers: Headers, name: String, value: String) raises JsError -> Null
+pub fn headers_delete(headers: Headers, name: String) raises JsError -> Null
+
+pub fn controller_new() raises JsError -> AbortController
+pub fn controller_signal(controller: AbortController) raises JsError -> AbortSignal
+pub fn controller_abort(controller: AbortController) raises JsError -> Null
+pub fn signal_aborted(signal: AbortSignal) raises JsError -> bool
+
+pub fn request_get(url: String) raises JsError -> Request
+pub fn request_text(url: String, method: String, body: String) raises JsError -> Request
+pub fn request_headers(request: Request) raises JsError -> Headers
+pub fn request_send(request: Request) raises JsError -> JsPromise
+pub fn request_send_with_signal(request: Request, signal: AbortSignal) raises JsError -> JsPromise
+
+pub fn as_response(value: JsValue) raises JsError -> Response
+pub fn response_status(response: Response) raises JsError -> i64
+pub fn response_ok(response: Response) raises JsError -> bool
+pub fn response_url(response: Response) raises JsError -> String
+pub fn response_headers(response: Response) raises JsError -> Headers
+pub fn response_body_used(response: Response) raises JsError -> bool
+pub fn response_copy(response: Response) raises JsError -> Response
+pub async fn response_text(response: Response) raises JsError -> String
+pub async fn response_json(response: Response) raises JsError -> JsValue
+pub async fn response_bytes(response: Response) raises JsError -> JsUint8Array
+
+pub fn encode_utf8(text: String) raises JsError -> JsUint8Array
+pub fn decode_utf8(bytes: JsUint8Array) raises JsError -> String

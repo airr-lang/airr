@@ -1,6 +1,6 @@
 # Edit AirR beside the Rust it generates
 
-[Guide](README.md) · [Glossary](glossary.md) · [Extension overview](../vscode-airr/README.md) · [Settings](#editor-settings)
+[Guide](README.md) · [Glossary](glossary.md) · [Extension overview](../vscode-airr/README.md) · [Settings](#editor-settings) · [Debug with LLDB](lldb.md#use-f5-in-vs-code)
 
 A buyer pays 50 for three items at 12 each. Change the quantity to four. Can you see the new value in Rust while the terminal still prints the old change of 14?
 

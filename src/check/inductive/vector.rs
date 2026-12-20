@@ -6,7 +6,7 @@ use super::{Diagnostic, Project, error};
 #[cfg(feature = "compiler")]
 use crate::{
     modules::Item,
-    parser::{ConstLiteral, Expr, Function, Statement, TypeName},
+    parser::{ConstLiteral, DefaultArgument, Expr, Function, Statement, TypeName},
 };
 use airr_proof_ir::ListConstructor::{self, Cons, Nil};
 
@@ -49,9 +49,8 @@ pub(super) fn head(
         || f.infer_raises
         || !f.const_parameters.is_empty()
         || !f.bounds.is_empty()
-        || f.parameters
-            .iter()
-            .any(|p| p.mutable || p.reference || p.default.is_some())
+        || f.parameters.iter().any(|p| p.mutable || p.reference)
+        || xs.default.is_some()
         || !n.ty.as_ref().is_some_and(TypeName::is_nat)
         || !single(&f.body)
     {
@@ -101,7 +100,15 @@ pub(super) fn head(
     {
         return Err(invalid());
     }
-    airr_proof_ir::emit_vector_head(
+    let emit = match n.default.as_deref() {
+        None => airr_proof_ir::emit_vector_head,
+        Some(DefaultArgument::VectorLength {
+            vector: 1,
+            offset: 1,
+        }) => airr_proof_ir::emit_vector_head_implicit,
+        _ => return Err(invalid()),
+    };
+    emit(
         &project.proof_name(m, decl.name),
         constructors(decl, cons),
         &project.proof_name(owner, f.name),

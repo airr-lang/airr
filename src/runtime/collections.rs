@@ -4,6 +4,7 @@ use crate::value::{BigOp, CharOp, NatOp, NatResult, Pattern, RegexOp, UnicodeSca
 use crate::value::{Element, HashOp, IoOp, Operator, OwnerAction, Stream, Text, Ty, Value, Values};
 use indexmap::IndexSet;
 use num_bigint::BigInt;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 /// A frame owns its column headers and shares immutable UTF-8 allocations.
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -21,21 +22,73 @@ pub struct Heap {
     tables: Tables,
 }
 
+// One table has a fixed key layout. Frame variable-length fields and include
+// the active tag, so distinct keys never alias even when their bytes concatenate
+// to the same string. Heap handles and inactive variant storage are irrelevant.
+fn write_key(strings: &IndexSet<Text>, buffers: &Buffers, ty: &Ty, id: u64, out: &mut Vec<u8>) {
+    let mut blob = |bytes: &[u8]| {
+        out.extend_from_slice(&bytes.len().to_le_bytes());
+        out.extend_from_slice(bytes);
+    };
+    match ty {
+        Ty::String => blob(strings[id as usize].as_bytes()),
+        Ty::ByteView | Ty::Vector(Element::U8) => {
+            blob(buffers.elements(id as usize).expect("checked key").bytes());
+        }
+        Ty::Vector(el) => {
+            let words = &buffers[id as usize];
+            out.extend_from_slice(&words.len().to_le_bytes());
+            let item = el.ty();
+            for &word in words {
+                write_key(strings, buffers, &item, word, out);
+            }
+        }
+        Ty::Struct(s) => {
+            for (field, &word) in s.0.fields.iter().zip(&buffers[id as usize][..]) {
+                write_key(strings, buffers, &field.ty, word, out);
+            }
+        }
+        Ty::Enum(e) => {
+            let words = &buffers[id as usize];
+            out.extend_from_slice(&words[0].to_le_bytes());
+            for (field, &word) in e.0.variants[words[0] as usize]
+                .fields
+                .iter()
+                .zip(&words[1..])
+            {
+                write_key(strings, buffers, field, word, out);
+            }
+        }
+        _ => out.extend_from_slice(&id.to_le_bytes()),
+    }
+}
+
 fn key_bytes<'a>(
     strings: &'a IndexSet<Text>,
     buffers: &'a Buffers,
     ty: &Ty,
     id: u64,
     scalar: &'a [u8; 8],
-) -> &'a [u8] {
-    match ty {
+) -> Cow<'a, [u8]> {
+    Cow::Borrowed(match ty {
         Ty::String => strings[id as usize].as_bytes(),
         Ty::ByteView | Ty::Vector(Element::U8) => {
             buffers.elements(id as usize).expect("checked key").bytes()
         }
-        Ty::Bool | Ty::U8 | Ty::I64 => scalar,
-        _ => unreachable!("checked hash key"),
-    }
+        Ty::Vector(_) | Ty::Struct(_) | Ty::Enum(_) => {
+            let mut out = Vec::new();
+            // An array and its borrowed slice must use the same table key.
+            if let Some((element, len)) = ty.array_parts() {
+                if element == &Ty::U8 {
+                    return Cow::Owned(buffers[id as usize].iter().map(|&word| word as u8).collect());
+                }
+                out.extend_from_slice(&len.to_le_bytes());
+            }
+            write_key(strings, buffers, ty, id, &mut out);
+            return Cow::Owned(out);
+        }
+        _ => scalar,
+    })
 }
 
 #[cfg_attr(feature = "compiler", unsafe(export_name = "airr_word_entry_v1"))]
@@ -259,7 +312,7 @@ impl Heap {
                     let value = entry.get(1).map_or(0, |v| self.encode(v));
                     table = self.tables.set(
                         table,
-                        key_bytes(
+                        &key_bytes(
                             &self.strings,
                             &self.buffers,
                             t.key(),
@@ -280,6 +333,10 @@ impl Heap {
             Value::Usize(n) => *n as u64,
             Value::I64(n) => *n as u64,
             Value::I32(n) => i64::from(*n) as u64,
+            Value::I8(_) | Value::I16(_) | Value::Isize(_) | Value::I128(_)
+            | Value::U16(_) | Value::U128(_) | Value::F32(_) => {
+                unreachable!("native scalar values stay in generated Rust")
+            }
             Value::U64(n) => *n,
             Value::U32(n) => u64::from(*n),
             Value::F64(bits) => *bits,
@@ -431,7 +488,7 @@ impl Heap {
                     && self.tables.pairs(a).all(|p| {
                         let scalar = p.key.to_le_bytes();
                         let key = key_bytes(&self.strings, &self.buffers, t.key(), p.key, &scalar);
-                        self.tables.get(b, key).is_some_and(|other| {
+                        self.tables.get(b, &key).is_some_and(|other| {
                             t.value()
                                 .is_none_or(|ty| self.equal(ty, p.value, other.value))
                         })
@@ -669,6 +726,15 @@ impl Kernel {
                 super::scalars::bigint(*op, &mut heap.numbers, args)
             }
             Self::Hash(op, key_ty) => match op {
+                HashOp::Finish => crate::host_std::hash_finish(heap.borrow_bytes(args[0])),
+                HashOp::Bytes => {
+                    let mut out = vec![];
+                    heap.decode(key_ty.as_ref().expect("checked hash input"), args[0])
+                        .and_then(|v| v.hash_input(&mut out))
+                        .ok_or("invalid hash input")?;
+                    heap.bytes(out)
+                }
+                HashOp::Keys => heap.words(heap.tables.pairs(args[0]).map(|p| p.key).collect()),
                 HashOp::New(_) => heap.tables.empty(),
                 HashOp::Rebind => heap.tables.renew(args[0]),
                 HashOp::Entries => {
@@ -694,8 +760,17 @@ impl Kernel {
                         args[1],
                         &scalar,
                     );
+                    let key = key.as_ref();
                     match op {
                         HashOp::Contains => u64::from(heap.tables.get(args[0], key).is_some()),
+                        HashOp::SetInsert | HashOp::SetRemove => {
+                            let item = matches!(op, HashOp::SetInsert).then_some(Pair {
+                                key: args[1],
+                                value: 0,
+                            });
+                            let (next, changed) = heap.tables.edit(args[0], key, item, false);
+                            heap.buffers.insert(vec![u64::from(changed), next])
+                        }
                         HashOp::GetOrDefault => heap
                             .tables
                             .get(args[0], key)

@@ -1,0 +1,7 @@
+pub proof fn data_mk<A: Type(_)>(x: A)
+    ensures Slice::data(Slice::mk(x)) == x
+by { exact(Eq::refl(x)) }
+
+pub proof fn eta<A: Type(_)>(s: Slice<A>)
+    ensures Slice::mk(Slice::data(s)) == s
+by { exact(Eq::refl(s)) }

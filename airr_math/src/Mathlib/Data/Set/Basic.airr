@@ -1,38 +1,244 @@
-pub mod Subset {
-    # Work with inclusions so no set extensionality axiom is needed.
-    pub proof fn rfl<U: Type>(A: Set<U>)
-        ensures subset(A, A)
+#[cfg(feature = "mathlib")]
+use std::proof::rfl
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_of_mem_of_subset<α: Type(_)>(implicit x: α, implicit s: Set<α>, implicit t: Set<α>)
+    requires hx: member(x, s)
+    requires h: subset(s, t)
+    ensures member(x, t)
+by { exact(h(x, hx)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_ofPred<α: Type(_)>(implicit p: fn(α) -> Prop, implicit s: Set<α>)
+    ensures subset(s, Set::ofPred(p)) <-> (forall |x: α| (member(x, s) -> p(x)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_subset<α: Type(_)>(implicit p: fn(α) -> Prop, implicit s: Set<α>)
+    ensures subset(Set::ofPred(p), s) <-> (forall |x: α| (p(x) -> member(x, s)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_subset_ofPred<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures subset(Set::ofPred(p), Set::ofPred(q)) <-> (forall |a: α| (p(a) -> q(a)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_and<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures Set::ofPred(α = α, (|a| (p(a) && q(a)))) == inter(Set::ofPred(p), Set::ofPred(q))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_or<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures Set::ofPred(α = α, (|a| (p(a) || q(a)))) == union(Set::ofPred(p), Set::ofPred(q))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn nonempty_def<α: Type(_)>(implicit s: Set<α>)
+    ensures Set::Nonempty(s) <-> (exists |x: α| member(x, s))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn nonempty_of_mem<α: Type(_)>(implicit s: Set<α>, implicit x: α)
+    requires h: member(x, s)
+    ensures Set::Nonempty(s)
+by { exact(Exists::intro(x, h)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_nonempty<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures Set::Nonempty(inter(s, t)) <-> (exists |a: α| (member(a, s) && member(a, t)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn empty_def<α: Type(_)>()
+    ensures Set::empty == Set::ofPred(α = α, (|_a| False))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_empty_iff_false<α: Type(_)>(x: α)
+    ensures member(x, Set::empty) <-> False
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_false<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_a| False)) == Set::empty
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn forall_mem_ofPred<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures (forall |x: α| (member(x, Set::ofPred(q)) -> p(x))) <-> (forall |x: α| (q(x) -> p(x)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn exists_mem_ofPred<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures (exists |x: α| (member(x, Set::ofPred(q)) && p(x))) <-> (exists |x: α| (q(x) && p(x)))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn union_def<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>)
+    ensures union(s₁, s₂) == Set::ofPred(α = α, (|a| (member(a, s₁) || member(a, s₂))))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_union_left<α: Type(_)>(implicit x: α, implicit a: Set<α>, b: Set<α>)
+    requires arg: member(x, a)
+    ensures member(x, union(a, b))
+by { exact(Or::inl(arg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_union_right<α: Type(_)>(implicit x: α, implicit b: Set<α>, a: Set<α>)
+    requires arg: member(x, b)
+    ensures member(x, union(a, b))
+by { exact(Or::inr(arg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_or_mem_of_mem_union<α: Type(_)>(implicit x: α, implicit a: Set<α>, implicit b: Set<α>)
+    requires H: member(x, union(a, b))
+    ensures (member(x, a) || member(x, b))
+by { exact(H) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_union<α: Type(_)>(x: α, a: Set<α>, b: Set<α>)
+    ensures member(x, union(a, b)) <-> (member(x, a) || member(x, b))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_def<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>)
+    ensures inter(s₁, s₂) == Set::ofPred(α = α, (|a| (member(a, s₁) && member(a, s₂))))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_inter_iff<α: Type(_)>(x: α, a: Set<α>, b: Set<α>)
+    ensures member(x, inter(a, b)) <-> (member(x, a) && member(x, b))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_inter<α: Type(_)>(implicit x: α, implicit a: Set<α>, implicit b: Set<α>)
+    requires ha: member(x, a)
+    requires hb: member(x, b)
+    ensures member(x, inter(a, b))
+by { exact(And::intro(ha, hb)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_of_mem_inter_left<α: Type(_)>(implicit x: α, implicit a: Set<α>, implicit b: Set<α>)
+    requires h: member(x, inter(a, b))
+    ensures member(x, a)
+by { exact(And::left(h)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_of_mem_inter_right<α: Type(_)>(implicit x: α, implicit a: Set<α>, implicit b: Set<α>)
+    requires h: member(x, inter(a, b))
+    ensures member(x, b)
+by { exact(And::right(h)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_ofPred_eq_sep<α: Type(_)>(s: Set<α>, p: fn(α) -> Prop)
+    ensures inter(s, Set::ofPred(p)) == Set::ofPred(α = α, (|a| (member(a, s) && p(a))))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_sep<α: Type(_)>(implicit s: Set<α>, implicit p: fn(α) -> Prop, implicit x: α)
+    requires xs: member(x, s)
+    requires px: p(x)
+    ensures member(x, Set::ofPred(α = α, (|x1| (member(x1, s) && p(x1)))))
+by { exact(And::intro(xs, px)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sep_mem_eq<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures Set::ofPred(α = α, (|a| (member(a, s) && member(a, t)))) == inter(s, t)
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_sep_iff<α: Type(_)>(implicit s: Set<α>, implicit p: fn(α) -> Prop, implicit x: α)
+    ensures member(x, Set::ofPred(α = α, (|x1| (member(x1, s) && p(x1))))) <-> (member(x, s) && p(x))
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sep_ofPred<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    ensures Set::ofPred(α = α, (|x| (member(x, Set::ofPred(p)) && q(x)))) == Set::ofPred(α = α, (|a| (p(a) && q(a))))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_powerset_iff<α: Type(_)>(x: Set<α>, s: Set<α>)
+    ensures member(x, powerset(s)) <-> subset(x, s)
+by { exact(Iff::rfl) }
+
+#[cfg(feature = "mathlib")]
+pub mod Subtype {
+    pub proof fn mem<α: Type(_)>(implicit s: Set<α>, p: Subtype<s>)
+        ensures member(p.val, s)
+    by { exact(p.property) }
+}
+
+#[cfg(feature = "mathlib")]
+pub mod SetCoe {
+    pub proof fn ext<α: Type(_)>(implicit s: Set<α>, implicit a: Subtype<s>, implicit b: Subtype<s>)
+        requires arg: a.val == b.val
+        ensures a == b
+    by { exact(Subtype::ext(arg)) }
+
+    pub proof fn ext_iff<α: Type(_)>(implicit s: Set<α>, implicit a: Subtype<s>, implicit b: Subtype<s>)
+        ensures (a.val == b.val) <-> (a == b)
     by {
-        intro(x)
-        intro(hx)
+        apply(Iff::intro)
+        intro(h)
+        exact(Subtype::ext(h))
+        intro(e)
+        rw(e)
+    }
+}
+
+#[cfg(feature = "mathlib")]
+pub mod Nonempty {
+    pub proof fn mono<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires ht: subset(s, t)
+        requires hs: Set::Nonempty(s)
+        ensures Set::Nonempty(t)
+    by {
+        apply(Exists::elim, hs)
+        intro(x, hx)
+        exact(Exists::intro(x, ht(x, hx)))
+    }
+}
+
+pub mod Subset {
+    #[cfg(feature = "mathlib")]
+    pub proof fn refl<α: Type(_)>(a: Set<α>)
+        ensures subset(a, a)
+    by {
+        intro(x, hx)
         exact(hx)
     }
 
-    pub proof fn trans<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
-        requires ab: subset(A, B)
-        requires bc: subset(B, C)
-        ensures subset(A, C)
+    pub proof fn rfl<α: Type(_)>(implicit s: Set<α>)
+        ensures subset(s, s)
     by {
-        intro(x)
-        intro(hx)
+        intro(x, hx)
+        exact(hx)
+    }
+
+    pub proof fn trans<α: Type(_)>(implicit a: Set<α>, implicit b: Set<α>, implicit c: Set<α>)
+        requires ab: subset(a, b)
+        requires bc: subset(b, c)
+        ensures subset(a, c)
+    by {
+        intro(x, hx)
         exact(bc(x, ab(x, hx)))
     }
 }
 
-pub proof fn inter_subset_left<U: Type>(A: Set<U>, B: Set<U>)
-    ensures subset(inter(A, B), A)
+pub proof fn inter_subset_left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures subset(inter(s, t), s)
 by {
-    intro(x)
-    intro(both)
-    exact(And::left(both))
+    intro(x, hx)
+    exact(And::left(hx))
 }
 
-pub proof fn inter_subset_right<U: Type>(A: Set<U>, B: Set<U>)
-    ensures subset(inter(A, B), B)
+pub proof fn inter_subset_right<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures subset(inter(s, t), t)
 by {
-    intro(x)
-    intro(both)
-    exact(And::right(both))
+    intro(x, hx)
+    exact(And::right(hx))
 }
 
 pub proof fn subset_inter<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
@@ -45,40 +251,40 @@ by {
     exact(And::intro(ab(x, hx), ac(x, hx)))
 }
 
-pub proof fn subset_union_left<U: Type>(A: Set<U>, B: Set<U>)
-    ensures subset(A, union(A, B))
+pub proof fn subset_union_left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures subset(s, union(s, t))
 by {
-    intro(x)
-    intro(hx)
+    intro(x, hx)
     exact(Or::inl(hx))
 }
 
-pub proof fn subset_union_right<U: Type>(A: Set<U>, B: Set<U>)
-    ensures subset(B, union(A, B))
+pub proof fn subset_union_right<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures subset(t, union(s, t))
 by {
-    intro(x)
-    intro(hx)
+    intro(x, hx)
     exact(Or::inr(hx))
 }
 
-pub proof fn union_subset<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>)
-    requires ac: subset(A, C)
-    requires bc: subset(B, C)
-    ensures subset(union(A, B), C)
+pub proof fn union_subset<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit r: Set<α>)
+    requires sr: subset(s, r)
+    requires tr: subset(t, r)
+    ensures subset(union(s, t), r)
 by {
-    intro(x)
-    intro(either)
-    exact(Or::elim(either, ac(x), bc(x)))
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(left)
+    exact(sr(x, left))
+    intro(right)
+    exact(tr(x, right))
 }
 
-pub proof fn inter_subset_inter<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>, D: Set<U>)
-    requires ac: subset(A, C)
-    requires bd: subset(B, D)
-    ensures subset(inter(A, B), inter(C, D))
+pub proof fn inter_subset_inter<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<α>, implicit t₂: Set<α>)
+    requires h₁: subset(s₁, t₁)
+    requires h₂: subset(s₂, t₂)
+    ensures subset(inter(s₁, s₂), inter(t₁, t₂))
 by {
-    intro(x)
-    intro(both)
-    exact(And::intro(ac(x, And::left(both)), bd(x, And::right(both))))
+    intro(x, hx)
+    exact(And::intro(h₁(x, And::left(hx)), h₂(x, And::right(hx))))
 }
 
 pub proof fn union_subset_union<U: Type>(A: Set<U>, B: Set<U>, C: Set<U>, D: Set<U>)
@@ -93,4 +299,197 @@ by {
     exact(Or::inl(ac(x, left)))
     intro(right)
     exact(Or::inr(bd(x, right)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn empty_subset<α: Type(_)>(s: Set<α>)
+    ensures subset(Set::empty, s)
+by {
+    intro(x, hx)
+    exact(False::elim(hx))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_of_subset_of_mem<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit a: α)
+    requires h: subset(s₁, s₂)
+    requires arg: member(a, s₁)
+    ensures member(a, s₂)
+by { exact(h(a, arg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn notMem_empty<α: Type(_)>(x: α)
+    ensures !member(x, Set::empty)
+by { intro(h) exact(h) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sep_subset<α: Type(_)>(s: Set<α>, p: fn(α) -> Prop)
+    ensures subset(inter(s, Set::ofPred(p)), s)
+by {
+    intro(x, hx)
+    exact(And::left(hx))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn exists_mem_univ<α: Type(_)>(implicit p: fn(α) -> Prop)
+    ensures (exists |x: α| (member(x, Set::univ(α)) && p(x))) <-> (exists |x: α| p(x))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, h)
+    intro(x, hx)
+    exact(Exists::intro(x, And::right(hx)))
+    intro(h1)
+    apply(Exists::elim, h1)
+    intro(x1, hx1)
+    exact(Exists::intro(x1, And::intro(True::intro, hx1)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn forall_mem_univ<α: Type(_)>(implicit p: fn(α) -> Prop)
+    ensures (forall |x: α| (member(x, Set::univ(α)) -> p(x))) <-> (forall |x: α| p(x))
+by {
+    apply(Iff::intro)
+    intro(h, x)
+    exact(h(x, True::intro))
+    intro(h1, x1, arg)
+    exact(h1(x1))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_top<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_x| True)) == Set::univ(α)
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_true<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_a| True)) == Set::univ(α)
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_univ<α: Type(_)>(s: Set<α>)
+    ensures subset(s, Set::univ(α))
+by {
+    intro(x, hx)
+    exact(True::intro)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn bot_eq_empty<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_x| False)) == Set::empty
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_bot<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_x| False)) == Set::empty
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn top_eq_univ<α: Type(_)>()
+    ensures Set::ofPred(α = α, (|_x| True)) == Set::univ(α)
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_subset_inter_left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, u: Set<α>)
+    requires H: subset(s, t)
+    ensures subset(inter(s, u), inter(t, u))
+by {
+    intro(x, hx)
+    exact(And::intro(H(x, And::left(hx)), And::right(hx)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_subset_inter_right<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, u: Set<α>)
+    requires H: subset(s, t)
+    ensures subset(inter(u, s), inter(u, t))
+by {
+    intro(x, hx)
+    exact(And::intro(And::left(hx), H(x, And::right(hx))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn notMem_subset<α: Type(_)>(implicit a: α, implicit s: Set<α>, implicit t: Set<α>)
+    requires h: subset(s, t)
+    requires arg: !member(a, t)
+    ensures !member(a, s)
+by { intro(hx) exact(arg(h(a, hx))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ofPred_subset_ofPred_of_imp<α: Type(_)>(implicit p: fn(α) -> Prop, implicit q: fn(α) -> Prop)
+    requires arg: (forall |a: α| (p(a) -> q(a)))
+    ensures subset(Set::ofPred(p), Set::ofPred(q))
+by { exact(arg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_def<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures subset(s, t) == (forall |x: α| (member(x, s) -> member(x, t)))
+by { rfl() }
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_inter_iff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit r: Set<α>)
+    ensures subset(r, inter(s, t)) <-> (subset(r, s) && subset(r, t))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    intro(x, hx)
+    exact(And::left(h(x, hx)))
+    intro(y, hy)
+    exact(And::right(h(y, hy)))
+    intro(both, z, hz)
+    exact(And::intro(And::left(both)(z, hz), And::right(both)(z, hz)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn union_subset_iff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit u: Set<α>)
+    ensures subset(union(s, t), u) <-> (subset(s, u) && subset(t, u))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    intro(x, hx)
+    exact(h(x, Or::inl(hx)))
+    intro(y, hy)
+    exact(h(y, Or::inr(hy)))
+    intro(both, z, hz)
+    apply(Or::elim, hz)
+    intro(left)
+    exact(And::left(both)(z, left))
+    intro(right)
+    exact(And::right(both)(z, right))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn union_subset_union_left<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, t: Set<α>)
+    requires h: subset(s₁, s₂)
+    ensures subset(union(s₁, t), union(s₂, t))
+by {
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(left)
+    exact(Or::inl(h(x, left)))
+    intro(right)
+    exact(Or::inr(right))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn union_subset_union_right<α: Type(_)>(implicit t₁: Set<α>, implicit t₂: Set<α>, s: Set<α>)
+    requires h: subset(t₁, t₂)
+    ensures subset(union(s, t₁), union(s, t₂))
+by {
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(left)
+    exact(Or::inl(left))
+    intro(right)
+    exact(Or::inr(h(x, right)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_of_eq_of_mem<α: Type(_)>(implicit x: α, implicit y: α, implicit s: Set<α>)
+    requires hx: x == y
+    requires h: member(y, s)
+    ensures member(x, s)
+by {
+    rw(hx)
+    exact(h)
 }

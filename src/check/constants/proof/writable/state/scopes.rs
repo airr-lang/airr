@@ -4,14 +4,14 @@ use super::*;
 use ProofOp::*;
 
 pub(super) struct Scope {
-    op: ProofOp,
+    pub(super) op: ProofOp,
     pub(super) mark: usize,
     retry: bool,
-    failure: Option<hints::Failure>,
+    pub(super) failure: Option<hints::Failure>,
 }
 
 impl Writable {
-    fn steps(&mut self) -> Checked<&mut Refinement> {
+    pub(super) fn steps(&mut self) -> Checked<&mut Refinement> {
         let Backend::Steps(steps) = &mut self.backend else {
             bail!("proof callback requires a refinement step")
         };
@@ -21,6 +21,9 @@ impl Writable {
     pub(super) fn begin_scope(&mut self, op: ProofOp) -> Checked<bool> {
         let mark = self.snapshot()?;
         let ready = matches!(op, OrElse | WithoutModifyingState) || self.steps()?.begin_focus();
+        if ready && matches!(op, IntrosAndDone | SearchTree) {
+            self.steps()?.introduce_all()?;
+        }
         self.scopes.push(Scope {
             op,
             mark,
@@ -62,10 +65,14 @@ impl Writable {
                     .map_err(hints::Failure::plain))
             }
             ("Ok", [Value::Null]) if op != LiftMetaTactic => {
-                if op == FocusAndDone && self.steps()?.unsolved_goals().next().is_some() {
-                    return Ok(Err(hints::Failure::plain(
-                        "unsolved proof goal in focus_and_done",
-                    )));
+                if matches!(op, FocusAndDone | IntrosAndDone)
+                    && self.steps()?.unsolved_goals().next().is_some()
+                {
+                    return Ok(Err(hints::Failure::plain(if op == IntrosAndDone {
+                        "unsolved proof goal in intros_and_done"
+                    } else {
+                        "unsolved proof goal in focus_and_done"
+                    })));
                 }
                 Ok(Ok(()))
             }
@@ -75,7 +82,13 @@ impl Writable {
 
     pub(super) fn accept_callback(&mut self, result: &Value) -> Checked<bool> {
         let op = self.scopes.last().context("missing proof callback")?.op;
-        let outcome = self.callback_outcome(op, result)?;
+        let mut outcome = self.callback_outcome(op, result)?;
+        if op == SearchTree {
+            self.steps()?.clear_frontier();
+            if let Some(why) = self.tree.as_ref().and_then(|t| t.exhausted) {
+                outcome = Err(hints::Failure::plain(why));
+            }
+        }
         let scope = self.scopes.last_mut().unwrap();
         if let Err(mut why) = outcome {
             if scope.retry {
@@ -84,17 +97,25 @@ impl Writable {
                 self.restore(mark)?;
                 return Ok(true);
             }
-            if op == AllGoals
+            if matches!(op, AllGoals | SearchTree)
                 && let Backend::Steps(steps) = &mut self.backend
                 && let Some(goal) = steps.describe_target()?
             {
-                why.message.push_str(&format!("\n  all_goals: ⊢ {goal}"));
+                let context = if op == AllGoals {
+                    "all_goals"
+                } else {
+                    "search"
+                };
+                why.message.push_str(&format!("\n  {context}: ⊢ {goal}"));
             }
             scope.failure = Some(why);
             return Ok(false);
         }
         let mark = scope.mark;
         self.discard_local_state(mark, true)?;
+        if op == SearchTree {
+            return self.advance_search();
+        }
         Ok(op == AllGoals && self.steps()?.next_focus())
     }
 
@@ -118,6 +139,12 @@ impl Writable {
 
     pub(super) fn end_scope(&mut self) -> Checked<Result<(), String>> {
         let scope = self.scopes.pop().context("missing proof callback")?;
+        if scope.op == SearchTree {
+            let tree = self.tree.take().context("missing search tree")?;
+            for _ in 0..tree.depth {
+                self.steps()?.end_focus();
+            }
+        }
         if !matches!(scope.op, OrElse | WithoutModifyingState) {
             self.steps()?.end_focus();
         }

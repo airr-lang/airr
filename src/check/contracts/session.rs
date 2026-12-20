@@ -309,9 +309,9 @@ impl ContractSession {
         &self,
         owner: usize,
         f: &Function<'_>,
-    ) -> Option<(&[(V, usize)], &[V])> {
-        let verified = self.verified(owner, f)?;
-        Some((&verified.guard_inputs, &verified.guards))
+    ) -> Option<&EntryGuards> {
+        let guards = &self.verified(owner, f)?.guards;
+        (guards.conditions.len() == f.contract.requires.len()).then_some(guards)
     }
     pub(super) fn check(
         &mut self,
@@ -653,7 +653,7 @@ impl ContractSession {
                             }
                             Err(e) => {
                                 let example = counterexample::find(body, g);
-                                let note = failure_note(project.cfg, mode, law, example.is_some());
+                                let note = failure_note(&project.cfg, mode, law, example.is_some());
                                 let mut why =
                                     format!("{name}: cannot prove {} ({e}){note}", g.kind);
                                 if let Some(example) = example {
@@ -1097,7 +1097,8 @@ impl ContractSession {
                 )
             })
             .collect::<Vec<_>>();
-        let mut context = json!({"sources": sources, "cfg": project.cfg.flags(),
+        let mut context = json!({"sources": sources, "cfg": project.cfg.cache_flags(),
+            "debug_assertions": project.cfg.debug_assertions(),
             "skip_panic_check": project.cfg.skip_panic_check});
         if let Some(task) = &self.protected_task {
             context["protected_task"] = json!(task);

@@ -10,6 +10,16 @@ pub(super) struct Focus {
     pending: Vec<(Id, Id)>,
     output: Vec<(Id, Id)>,
     first_part: usize,
+    outer: usize,
+    hypotheses: usize,
+}
+
+impl Focus {
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + std::mem::size_of_val(self.pending.as_slice())
+            + std::mem::size_of_val(self.output.as_slice())
+    }
 }
 
 impl Refinement {
@@ -57,12 +67,19 @@ impl Refinement {
             pending: std::mem::take(&mut self.goals),
             output: vec![],
             first_part: self.parts.len(),
+            outer: self.slots.len(),
+            hypotheses: self.hypotheses.len(),
         });
         self.next_focus()
     }
 
     pub fn next_focus(&mut self) -> bool {
         let scope = self.focused.last_mut().expect("active proof focus");
+        // A search callback can introduce new locals for each child.
+        self.locals.truncate(scope.outer);
+        self.telescope.truncate(scope.outer);
+        self.slots.truncate(scope.outer);
+        self.hypotheses.truncate(scope.hypotheses);
         scope.output.extend(self.goals.drain(..).rev());
         while let Some((g, ty)) = scope.pending.pop() {
             if matches!(self.parts[g], Part::Hole(None)) {
@@ -75,12 +92,60 @@ impl Refinement {
 
     pub fn end_focus(&mut self) {
         let mut scope = self.focused.pop().expect("active proof focus");
+        self.locals.truncate(scope.outer);
+        self.telescope.truncate(scope.outer);
+        self.slots.truncate(scope.outer);
+        self.hypotheses.truncate(scope.hypotheses);
         scope.pending.extend(self.goals.drain(..));
         scope.pending.extend(scope.output.into_iter().rev());
         scope
             .pending
             .retain(|&(g, _)| matches!(self.parts[g], Part::Hole(None)));
         self.goals = scope.pending;
+    }
+
+    /// Introduce the leading binders of a focused goal. The host requires
+    /// the callback to finish the body before releasing any siblings.
+    pub fn introduce_all(&mut self) -> Result<()> {
+        ensure!(
+            self.goals.len() == 1 && !self.focused.is_empty(),
+            "expected a focused goal"
+        );
+        if self.has_mvars(self.goals[0].1)? {
+            return Ok(());
+        }
+        let mut slots = std::mem::take(&mut self.slots);
+        let outer = slots.len();
+        self.with_attempt(|a, _| {
+            loop {
+                let (slot, want) = a.goals[0];
+                let id = a.root(want)?;
+                match a.parts[id] {
+                    Part::Arrow(..) => (),
+                    Part::Quantified(q, ..) if !q.is_exists() => (),
+                    _ => break,
+                }
+                let (domain, result, universal, ty) = a.introduction(id)?;
+                let body = a.push(Part::Hole(None))?;
+                let outer = slots.len();
+                let lambda = a.push(Part::Intro {
+                    outer,
+                    domain,
+                    body,
+                })?;
+                a.assign(slot, lambda)?;
+                a.bind(&format!("#intro{outer}"), ty, &mut slots)?;
+                let result = if universal {
+                    a.instantiate(result, slots[outer], 0, 0)?
+                } else {
+                    result
+                };
+                a.goals[0] = (body, result);
+            }
+            Ok(())
+        })?;
+        self.slots = slots;
+        self.extend_hypotheses(outer)
     }
 
     /// Drop the internal checkpoint and all callback-local saved states.

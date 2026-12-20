@@ -1,0 +1,146 @@
+use std::proof::rfl
+
+pub proof fn insert_def<α: Type(_)>(x: α, s: Set<α>)
+    ensures insert(x, s) == Set::ofPred(α = α, (|y| ((y == x) || member(y, s))))
+by { rfl() }
+
+pub proof fn mem_insert<α: Type(_)>(x: α, s: Set<α>)
+    ensures member(x, insert(x, s))
+by { exact(Or::inl(Eq::refl(x))) }
+
+pub proof fn mem_insert_of_mem<α: Type(_)>(implicit x: α, implicit s: Set<α>, y: α)
+    requires arg: member(x, s)
+    ensures member(x, insert(y, s))
+by { exact(Or::inr(arg)) }
+
+pub proof fn eq_or_mem_of_mem_insert<α: Type(_)>(implicit x: α, implicit a: α, implicit s: Set<α>)
+    requires arg: member(x, insert(a, s))
+    ensures ((x == a) || member(x, s))
+by { exact(arg) }
+
+pub proof fn mem_insert_iff<α: Type(_)>(implicit x: α, implicit a: α, implicit s: Set<α>)
+    ensures member(x, insert(a, s)) <-> ((x == a) || member(x, s))
+by { exact(Iff::rfl) }
+
+pub proof fn insert_nonempty<α: Type(_)>(a: α, s: Set<α>)
+    ensures Set::Nonempty(insert(a, s))
+by { exact(Exists::intro(a, mem_insert(a, s))) }
+
+pub proof fn mem_singleton_iff<α: Type(_)>(implicit a: α, implicit b: α)
+    ensures member(a, singleton(b)) <-> (a == b)
+by { exact(Iff::rfl) }
+
+pub proof fn notMem_singleton_iff<α: Type(_)>(implicit a: α, implicit b: α)
+    ensures !member(a, singleton(b)) <-> !(a == b)
+by { exact(Iff::rfl) }
+
+pub proof fn ofPred_eq_eq_singleton<α: Type(_)>(implicit a: α)
+    ensures Set::ofPred(α = α, (|n| (n == a))) == singleton(a)
+by { rfl() }
+
+pub proof fn mem_singleton<α: Type(_)>(a: α)
+    ensures member(a, singleton(a))
+by { exact(Eq::refl(a)) }
+
+pub proof fn eq_of_mem_singleton<α: Type(_)>(implicit x: α, implicit y: α)
+    requires h: member(x, singleton(y))
+    ensures x == y
+by { exact(h) }
+
+pub proof fn mem_singleton_of_eq<α: Type(_)>(implicit x: α, implicit y: α)
+    requires H: x == y
+    ensures member(x, singleton(y))
+by { exact(H) }
+
+pub proof fn insert_eq<α: Type(_)>(x: α, s: Set<α>)
+    ensures insert(x, s) == union(singleton(x), s)
+by { rfl() }
+
+pub proof fn singleton_nonempty<α: Type(_)>(a: α)
+    ensures Set::Nonempty(singleton(a))
+by { exact(Exists::intro(a, Eq::refl(a))) }
+
+pub proof fn set_compr_eq_eq_singleton<α: Type(_)>(implicit a: α)
+    ensures Set::ofPred(α = α, (|n| (n == a))) == singleton(a)
+by { rfl() }
+
+pub proof fn singleton_union<α: Type(_)>(implicit s: Set<α>, implicit a: α)
+    ensures union(singleton(a), s) == insert(a, s)
+by { rfl() }
+
+pub proof fn subset_singleton_iff<α: Type(_)>(implicit s: Set<α>, implicit x: α)
+    ensures subset(s, singleton(x)) <-> (forall |y: α| (member(y, s) -> (y == x)))
+by { exact(Iff::rfl) }
+
+pub proof fn subset_insert<α: Type(_)>(x: α, s: Set<α>)
+    ensures subset(s, insert(x, s))
+by {
+    intro(x1, hx)
+    exact(Or::inr(hx))
+}
+
+pub proof fn singleton_subset_iff<α: Type(_)>(implicit a: α, implicit s: Set<α>)
+    ensures subset(singleton(a), s) <-> member(a, s)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(a, Eq::refl(a)))
+    intro(k, x, hx)
+    rw(hx)
+    exact(k)
+}
+
+pub proof fn singleton_subset_singleton<α: Type(_)>(implicit a: α, implicit b: α)
+    ensures subset(singleton(a), singleton(b)) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(a, Eq::refl(a)))
+    intro(k, x, hx)
+    rw(hx)
+    exact(k)
+}
+
+pub proof fn insert_subset<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit a: α)
+    requires ha: member(a, t)
+    requires hs: subset(s, t)
+    ensures subset(insert(a, s), t)
+by {
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(e)
+    rw(e)
+    exact(ha)
+    intro(k)
+    exact(hs(x, k))
+}
+
+pub proof fn insert_subset_iff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit a: α)
+    ensures subset(insert(a, s), t) <-> (member(a, t) && subset(s, t))
+by {
+    apply(Iff::intro)
+    intro(f)
+    apply(And::intro)
+    exact(f(a, Or::inl(Eq::refl(a))))
+    intro(y, hy)
+    exact(f(y, Or::inr(hy)))
+    intro(both, x, hx)
+    apply(Or::elim, hx)
+    intro(e)
+    rw(e)
+    exact(And::left(both))
+    intro(k)
+    exact(And::right(both)(x, k))
+}
+
+pub proof fn insert_subset_insert<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit a: α)
+    requires h: subset(s, t)
+    ensures subset(insert(a, s), insert(a, t))
+by {
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(e)
+    exact(Or::inl(e))
+    intro(k)
+    exact(Or::inr(h(x, k)))
+}

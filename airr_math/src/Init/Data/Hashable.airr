@@ -1,0 +1,51 @@
+use crate::Init::Prelude::Hashable
+
+pub proof fn hash_congr<T: Hashable>(x: T, y: T)
+    requires h: x == y
+    ensures T::hash(x) == T::hash(y)
+by { rw(h) }
+
+pub proof fn hash_nat(n: Nat)
+    ensures Hashable::hash(n) == UInt64::ofNat(n)
+by { exact(Eq::refl(UInt64::ofNat(n))) }
+
+pub proof fn hash_bool_true()
+    ensures Hashable::hash(Bool::true) == UInt64::ofNat(11)
+by { exact(Eq::refl(UInt64::ofNat(11))) }
+
+pub proof fn hash_bool_false()
+    ensures Hashable::hash(Bool::false) == UInt64::ofNat(13)
+by { exact(Eq::refl(UInt64::ofNat(13))) }
+
+pub proof fn hash_uint64(x: UInt64)
+    ensures Hashable::hash(x) == x
+by { exact(Eq::refl(x)) }
+
+pub proof fn hash_nat_to_nat(n: Nat)
+    ensures UInt64::toNat(Hashable::hash(n)) == n % Nat::pow(2, 64)
+by { exact(Eq::refl(n % Nat::pow(2, 64))) }
+
+pub proof fn hash_prod<A: Hashable, B: Hashable>(p: (A, B))
+    ensures Hashable::hash(p) == mixHash(A::hash(p.0), B::hash(p.1))
+by { exact(Eq::refl(mixHash(A::hash(p.0), B::hash(p.1)))) }
+
+pub proof fn hash_none<A: Hashable>()
+    ensures Hashable::hash(Option::none(A)) == UInt64::ofNat(11)
+by { exact(Eq::refl(UInt64::ofNat(11))) }
+
+pub proof fn hash_some<A: Hashable>(x: A)
+    ensures Hashable::hash(Option::some(x)) == mixHash(A::hash(x), UInt64::ofNat(13))
+by { exact(Eq::refl(mixHash(A::hash(x), UInt64::ofNat(13)))) }
+
+pub proof fn hash_list<A: Hashable>(xs: List<A>)
+    ensures Hashable::hash(xs) ==
+        List::foldl(|r, x| mixHash(r, A::hash(x)), UInt64::ofNat(7), xs)
+by { exact(Eq::refl(List::foldl(|r, x| mixHash(r, A::hash(x)), UInt64::ofNat(7), xs))) }
+
+pub proof fn hash_nil<A: Hashable>()
+    ensures Hashable::hash(List::nil(A)) == UInt64::ofNat(7)
+by { exact(Eq::refl(UInt64::ofNat(7))) }
+
+pub proof fn hash_singleton<A: Hashable>(x: A)
+    ensures Hashable::hash(List::cons(x, List::nil(A))) == mixHash(UInt64::ofNat(7), A::hash(x))
+by { exact(Eq::refl(mixHash(UInt64::ofNat(7), A::hash(x)))) }

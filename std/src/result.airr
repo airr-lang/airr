@@ -2,7 +2,7 @@
 use std::ops::Callable
 use std::option::Option
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Result<T, E> { Ok(T), Err(E) }
 
 pub trait ResultExt<T, E> {

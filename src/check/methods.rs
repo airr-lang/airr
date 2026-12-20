@@ -179,9 +179,29 @@ impl Compiler<'_, '_> {
         self.check_owner_arguments(module, &ids, call, names)?;
         self.note_map_use(module, receiver, names, call.pos);
         let ty = self.steps[receiver].ty.clone();
+        if let Ty::Hash(_) = &ty
+            && matches!(
+                call.name,
+                "get" | "contains" | "contains_key" | "remove" | "entry" | "insert"
+            )
+        {
+            let index = call
+                .arguments
+                .iter()
+                .position(|a| a.label == Some("key"))
+                .or_else(|| call.arguments.iter().position(|a| a.label.is_none()));
+            if let Some(index) = index
+                && let Some(key) = ids.get_mut(index)
+            {
+                let query = !matches!(call.name, "entry" | "insert");
+                let temporary = call.places.get(index).is_none_or(Option::is_none);
+                *key = self.hash_operand(module, receiver, *key, query, temporary, call.pos)?;
+            }
+        }
         // Keep the existing std trait identity for parallel callbacks and
         // checked i64 range analysis. Verified bodies use primitive methods.
-        let standard_arithmetic = matches!(&ids[..], [id] if self.steps[*id].ty == ty)
+        let standard_arithmetic = !self.project.cfg.is_ts()
+            && matches!(&ids[..], [id] if self.steps[*id].ty == ty)
             && (matches!(ty, Ty::I64 | Ty::Usize)
                 && matches!(call.name, "wrapping_add" | "wrapping_sub" | "wrapping_mul")
                 || ty == Ty::I64
@@ -439,7 +459,7 @@ impl Compiler<'_, '_> {
         {
             return self.lending_next(module, receiver, place, call, names);
         }
-        if matches!(call.name, "get" | "get_mut" | "first" | "first_mut")
+        if matches!(call.name, "get" | "get_mut" | "first" | "first_mut" | "last" | "last_mut")
             && matches!(self.steps[receiver].ty, Ty::Vector(_))
         {
             return self.slice_lookup(module, receiver, place.as_ref(), call, &ids, names);
@@ -1199,6 +1219,18 @@ impl Compiler<'_, '_> {
         names: &mut Locals,
     ) -> Result<usize, Diagnostic> {
         let (owner, f) = self.project.function(definition);
+        #[cfg(all(feature = "compiler", feature = "ts"))]
+        if self.project.ts_exports.has_constraints()
+            && (self.checking_body != Some(definition) || !self.calls.is_empty())
+        {
+            crate::ts::policy::validate(
+                self.project, definition, module, call.pos,
+                self.calls.iter().rev().map(|frame| frame.function), self.current,
+                |name| names.values.contains_key(name) || names.aliases.contains_key(name),
+            ).map_err(|e| crate::ts::callback::at_caller(
+                self.project, self.inline_site.as_deref(), e,
+            ))?;
+        }
         let defaults = f.omitted_defaults(call.arguments.iter().map(|a| a.label), false);
         let mut filled;
         let mut places;
@@ -1210,7 +1242,7 @@ impl Compiler<'_, '_> {
             places.resize(ids.len(), None);
             for (i, name, default) in defaults {
                 let value = match default {
-                    DefaultArgument::VectorLength(vector) => {
+                    DefaultArgument::VectorLength { vector, offset } => {
                         let source = f.length_source(*vector, call.arguments, &ids, call.pos)?;
                         let Some((_, len)) = self.steps[source].ty.array_parts() else {
                             return Err(Diagnostic::new(
@@ -1219,9 +1251,19 @@ impl Compiler<'_, '_> {
                                 "cannot infer the implicit length without a vector",
                             ));
                         };
-                        Value::I64(i64::try_from(len).map_err(|_| {
+                        let length = i64::try_from(len).map_err(|_| {
                             Diagnostic::new("ShapeError", call.pos, "length index overflow")
-                        })?)
+                        })?;
+                        if length < *offset {
+                            return Err(Diagnostic::new(
+                                "ShapeError",
+                                call.pos,
+                                format!(
+                                    "cannot infer {name}: vector length {length} is less than {offset}"
+                                ),
+                            ));
+                        }
+                        Value::I64(length - offset)
                     }
                     DefaultArgument::Integer(n) => Value::I64(*n),
                     DefaultArgument::Float(n) => Value::F64(n.to_bits()),
@@ -1334,6 +1376,15 @@ impl Compiler<'_, '_> {
         let project = self.project;
         let pos = call.pos;
         let (owner, function) = project.function(definition);
+        #[cfg(feature = "ts")]
+        if project.cfg.is_ts() && function.is_async
+            && (function.return_origins.is_reference()
+                || function.parameters.iter().any(|p| p.reference))
+        {
+            return Err(Diagnostic::new(
+                "BackendError", pos, "TypeScript async functions require by-value inputs and results",
+            ));
+        }
         if function.is_async
             && (function.is_generic()
                 || function

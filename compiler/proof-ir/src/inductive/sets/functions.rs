@@ -2,6 +2,40 @@
 use super::*;
 
 impl Sets<'_> {
+    // Infer the type of |x| x from the set. Only reduce |x| f(x) when
+    // f is an outer function and its sole argument is the bound variable.
+    pub(super) fn image_arguments<'t>(
+        &mut self,
+        input: &mut &'t [ProofPath],
+        depth: usize,
+    ) -> Result<(Term<'t>, Term<'t>)> {
+        let Some(x) = input.first().and_then(ProofPath::closure_parameter) else {
+            return Ok((self.parse(input, depth)?, self.parse(input, depth)?));
+        };
+        let (closure, rest) = input.split_at(ProofPath::term_len(input)?);
+        *input = rest;
+        let set = self.parse(input, depth)?;
+        let f = match &closure[1..] {
+            [v] if v.arity == 0 && v.text == x => {
+                let ty = set.ty.element()?;
+                ensure!(ty.base != Base::Infer, "cannot infer identity domain");
+                Term {
+                    ty: self.arrow(ty, ty),
+                    value: Value::Identity,
+                }
+            }
+            [f, v] if f.arity == 1 && f.text != x && v.arity == 0 && v.text == x => {
+                let (slot, domain) = self.local(&f.text).context("expected a local function")?;
+                Term {
+                    ty: self.data_type(domain, slot, 0)?,
+                    value: Value::Local(slot),
+                }
+            }
+            _ => anyhow::bail!("expected an identity or function applied to the bound variable"),
+        };
+        Ok((f, set))
+    }
+
     pub(super) fn arrow(&mut self, a: Ty, b: Ty) -> Ty {
         Ty {
             base: Base::Function(self.types.insert_full((a, b)).0),
@@ -47,7 +81,7 @@ impl Sets<'_> {
         let ty = self.domain(b.ty, len)?;
         let value = self.value(&self.call(f, a)?, len)?;
         let out = self.value(b, len)?;
-        let eq = self.b.exists_const("Eq")?;
+        let eq = self.equality(b.ty)?;
         Ok(self.b.apply(eq, &[ty, value, out]))
     }
 
@@ -59,19 +93,25 @@ impl Sets<'_> {
                 self.output_eq(f, &a, &b, len)
             }
             Value::Preimage(f, range) => self.member(&self.call(f, x)?, range, len),
-            Value::Image(f, source) => {
-                let ty = source.ty.element()?;
+            Value::Image(f, _) | Value::Range(f) => {
+                let (ty, _) = self.signature(f.ty)?;
                 let domain = self.domain(ty, len)?;
                 let name = self.bind(ty);
                 let witness = Term {
                     ty,
                     value: Value::Local(len),
                 };
-                let input = self.member(&witness, source, len + 1)?;
                 let output = self.output_eq(f, &witness, x, len + 1)?;
+                let body = if let Value::Image(_, source) = &set.value {
+                    let input = self.member(&witness, source, len + 1)?;
+                    self.connective("And", input, output)?
+                } else {
+                    output
+                };
                 self.bound.pop();
-                let body = self.connective("And", input, output)?;
-                self.b.quantifier(Quantifier::Exists, name, domain, body)
+                let u = self.sort(ty)?;
+                self.b
+                    .quantifier(Quantifier::ExistsAt(u), name, domain, body)
             }
             Value::ClosedSupersets(f, source) => {
                 // A binary operation needs a second input from the same

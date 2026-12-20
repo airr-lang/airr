@@ -1,0 +1,103 @@
+use std::proof::rfl
+use crate::Init::Prelude::Prod::{fst, snd}
+
+pub proof fn mem_ofPred_eq<α: Type(_)>(implicit x: α, implicit p: fn(α) -> Prop)
+    ensures member(x, Set::ofPred(p)) == p(x)
+by { rfl() }
+
+pub proof fn eq_mem_ofPred<α: Type(_)>(p: fn(α) -> Prop)
+    ensures p == (|arg| member(arg, Set::ofPred(p)))
+by { rfl() }
+
+pub proof fn mem_ofPred<α: Type(_)>(implicit a: α, implicit p: fn(α) -> Prop)
+    ensures member(a, Set::ofPred(p)) <-> p(a)
+by { exact(Iff::rfl) }
+
+pub proof fn notMem_ofPred_iff<α: Type(_)>(implicit a: α, implicit p: fn(α) -> Prop)
+    ensures !member(a, Set::ofPred(p)) <-> !p(a)
+by { exact(Iff::rfl) }
+
+pub proof fn ofPred_mem_eq<α: Type(_)>(implicit s: Set<α>)
+    ensures Set::ofPred(α = α, (|x| member(x, s))) == s
+by { rfl() }
+
+pub proof fn mem_compl_iff<α: Type(_)>(s: Set<α>, x: α)
+    ensures member(x, compl(s)) <-> !member(x, s)
+by { exact(Iff::rfl) }
+
+pub proof fn sdiff_eq<α: Type(_)>(s: Set<α>, t: Set<α>)
+    ensures diff(s, t) == inter(s, compl(t))
+by { rfl() }
+
+pub proof fn mem_sdiff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, x: α)
+    ensures member(x, diff(s, t)) <-> (member(x, s) && !member(x, t))
+by { exact(Iff::rfl) }
+
+pub proof fn mem_sdiff_of_mem<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit x: α)
+    requires h1: member(x, s)
+    requires h2: !member(x, t)
+    ensures member(x, diff(s, t))
+by { exact(And::intro(h1, h2)) }
+
+pub proof fn mem_preimage<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit s: Set<β>, implicit a: α)
+    ensures member(a, inverse_image(f, s)) <-> member(f(a), s)
+by { exact(Iff::rfl) }
+
+pub proof fn mem_image<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>, y: β)
+    ensures member(y, image(f, s)) <-> (exists |a: α| (member(a, s) && (f(a) == y)))
+by { exact(Iff::rfl) }
+
+pub proof fn mem_image_of_mem<α: Type(_), β: Type(_)>(f: fn(α) -> β, implicit x: α, implicit a: Set<α>)
+    requires h: member(x, a)
+    ensures member(f(x), image(f, a))
+by { exact(Exists::intro(x, And::intro(h, Eq::refl(f(x))))) }
+
+pub proof fn mem_range<α: Type(_), ι: Sort(_)>(implicit f: fn(ι) -> α, implicit x: α)
+    ensures member(x, Set::range(f)) <-> (exists |y: ι| (f(y) == x))
+by { exact(Iff::rfl) }
+
+pub proof fn mem_range_self<α: Type(_), ι: Sort(_)>(implicit f: fn(ι) -> α, i: ι)
+    ensures member(f(i), Set::range(f))
+by { exact(Exists::intro(i, Eq::refl(f(i)))) }
+
+pub proof fn prod_eq<α: Type(_), β: Type(_)>(s: Set<α>, t: Set<β>)
+    ensures Set::prod(s, t) == Set::ofPred(α = (α, β), (|p| member(fst(p), s) && member(snd(p), t)))
+by { rfl() }
+
+pub proof fn mem_prod_eq<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit p: (α, β))
+    ensures member(p, Set::prod(s, t)) == (member(fst(p), s) && member(snd(p), t))
+by { rfl() }
+
+pub proof fn mem_prod<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit p: (α, β))
+    ensures member(p, Set::prod(s, t)) <-> (member(fst(p), s) && member(snd(p), t))
+by { exact(Iff::rfl) }
+
+pub proof fn prodMk_mem_set_prod_eq<α: Type(_), β: Type(_)>(
+    implicit a: α, implicit b: β, implicit s: Set<α>, implicit t: Set<β>,
+)
+    ensures member((a, b), Set::prod(s, t)) == (member(a, s) && member(b, t))
+by { rfl() }
+
+pub proof fn mk_mem_prod<α: Type(_), β: Type(_)>(
+    implicit a: α, implicit b: β, implicit s: Set<α>, implicit t: Set<β>,
+)
+    requires ha: member(a, s)
+    requires hb: member(b, t)
+    ensures member((a, b), Set::prod(s, t))
+by { exact(And::intro(ha, hb)) }
+
+pub proof fn mem_diagonal<α: Type(_)>(x: α)
+    ensures member((x, x), Set::ofPred(α = (α, α), (|p| p.0 == p.1)))
+by { exact(Eq::refl(fst((x, x)))) }
+
+pub proof fn mem_diagonal_iff<α: Type(_)>(implicit x: (α, α))
+    ensures member(x, Set::ofPred(α = (α, α), (|p| p.0 == p.1))) <-> (fst(x) == snd(x))
+by { exact(Iff::rfl) }
+
+pub proof fn mem_offDiag<α: Type(_)>(implicit x: (α, α), implicit s: Set<α>)
+    ensures member(x, Set::ofPred(α = (α, α), (|p| member(p.0, s) && (member(p.1, s) && !(p.0 == p.1))))) <-> (member(fst(x), s) && (member(snd(x), s) && !(fst(x) == snd(x))))
+by { exact(Iff::rfl) }
+
+pub proof fn mem_univ<α: Type(_)>(x: α)
+    ensures member(x, Set::univ(α))
+by { exact(True::intro) }

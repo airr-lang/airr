@@ -1,0 +1,91 @@
+use crate::Init::Core::add_zero
+use crate::Init::Prelude::{le_refl, lt_of_lt_of_le, zero_lt_succ}
+use crate::Init::Data::Nat::Basic::{
+    add_sub_cancel, add_sub_cancel_left, add_sub_of_le, le_add_right,
+    not_lt_of_ge, sub_eq_zero_of_le, sub_self, zero_add
+}
+use crate::Init::Data::Nat::Div::Basic::{div_add_mod, div_eq_of_lt, div_one, mul_mod_left, zero_mod}
+use crate::Init::Data::Nat::Lemmas::sub_lt
+
+pub proof fn step_positive(r: Range)
+    ensures 0 < Range::step(r)
+by { exact(Range::step_pos(r)) }
+
+pub proof fn size_eq(r: Range)
+    ensures Range::size(r) == (Range::stop(r) - Range::start(r) + Range::step(r) - 1) / Range::step(r)
+by { exact(Eq::refl(Range::size(r))) }
+
+pub proof fn size_eq_zero_of_le(r: Range)
+    requires h: Range::stop(r) <= Range::start(r)
+    ensures Range::size(r) == 0
+by {
+    rw(size_eq(r), sub_eq_zero_of_le(h), zero_add(Range::step(r)))
+    exact(div_eq_of_lt(sub_lt(step_positive(r), zero_lt_succ(0))))
+}
+
+pub proof fn size_step_one(r: Range)
+    requires h: Range::step(r) == 1
+    ensures Range::size(r) == Range::stop(r) - Range::start(r)
+by {
+    rw(size_eq(r), h, add_sub_cancel(Range::stop(r) - Range::start(r), 1),
+        div_one(Range::stop(r) - Range::start(r)))
+}
+
+pub proof fn mem_iff(r: Range, i: Nat)
+    ensures Range::mem(r, i) <-> Range::start(r) <= i &&
+        (i < Range::stop(r) && (i - Range::start(r)) % Range::step(r) == 0)
+by { apply(Iff::intro) intro(h) exact(h) intro(k) exact(k) }
+
+pub proof fn lower(implicit r: Range, implicit i: Nat)
+    requires h: Range::mem(r, i)
+    ensures Range::start(r) <= i
+by { exact(And::left(h)) }
+
+pub proof fn upper(implicit r: Range, implicit i: Nat)
+    requires h: Range::mem(r, i)
+    ensures i < Range::stop(r)
+by { exact(And::left(And::right(h))) }
+
+pub proof fn aligned(implicit r: Range, implicit i: Nat)
+    requires h: Range::mem(r, i)
+    ensures (i - Range::start(r)) % Range::step(r) == 0
+by { exact(And::right(And::right(h))) }
+
+pub proof fn start_mem(r: Range)
+    requires h: Range::start(r) < Range::stop(r)
+    ensures Range::mem(r, Range::start(r))
+by {
+    apply(And::intro, le_refl(Range::start(r)))
+    apply(And::intro, h)
+    rw(sub_self(Range::start(r)), zero_mod(Range::step(r)))
+}
+
+pub proof fn stop_not_mem(r: Range)
+    ensures !Range::mem(r, Range::stop(r))
+by { intro(h) exact(not_lt_of_ge(le_refl(Range::stop(r)), upper(h))) }
+
+pub proof fn mem_at(r: Range, k: Nat)
+    requires fits: Range::start(r) + Range::step(r) * k < Range::stop(r)
+    ensures Range::mem(r, Range::start(r) + Range::step(r) * k)
+by {
+    apply(And::intro, le_add_right(Range::start(r), Range::step(r) * k))
+    apply(And::intro, fits)
+    rw(add_sub_cancel_left(Range::start(r), Range::step(r) * k), mul_mod_left(Range::step(r), k))
+}
+
+pub proof fn index_of_mem(implicit r: Range, implicit i: Nat)
+    requires h: Range::mem(r, i)
+    ensures Range::start(r) + Range::step(r) * ((i - Range::start(r)) / Range::step(r)) == i
+by {
+    split: Range::step(r) * ((i - Range::start(r)) / Range::step(r)) +
+        (i - Range::start(r)) % Range::step(r) == i - Range::start(r) :=
+        div_add_mod(i - Range::start(r), Range::step(r))
+    rw(add_zero(Range::step(r) * ((i - Range::start(r)) / Range::step(r))).symm(),
+        aligned(h).symm(), split, add_sub_of_le(lower(h)))
+}
+
+pub proof fn array_bound<A: Type(_)>(implicit r: Range, implicit i: Nat, xs: Array<A>)
+    requires h: Range::mem(r, i)
+    requires fits: Range::stop(r) <= Array::size(xs)
+    ensures i < Array::size(xs)
+by { exact(lt_of_lt_of_le(upper(h), fits)) }

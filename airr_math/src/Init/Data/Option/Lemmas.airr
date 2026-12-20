@@ -1,0 +1,59 @@
+use crate::Init::Core::{LawfulBEq, ReflBEq}
+use crate::Init::Prelude::BEq
+
+pub proof fn some_beq_some<A: BEq>(x: A, y: A)
+    ensures Option::beq(A::beq, Option::some(x), Option::some(y)) == A::beq(x, y)
+by { exact(Eq::refl(A::beq(x, y))) }
+
+pub proof fn beq_refl<A: ReflBEq>(x: Option<A>)
+    ensures Option::beq(A::beq, x, x) == Bool::true
+by {
+    cases(x) {
+        none => { exact(Eq::refl(Bool::true)) },
+        some(a) => { rw(some_beq_some(A, A::beq, a, a), A::rfl(a)) },
+    }
+}
+
+proof fn none_beq_some<A: BEq>(a: A)
+    ensures Option::beq(A::beq, Option::none, Option::some(a)) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn some_beq_none<A: BEq>(a: A)
+    ensures Option::beq(A::beq, Option::some(a), Option::none) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn option_eq_of_beq_imp<A: LawfulBEq>(x: Option<A>, y: Option<A>)
+    ensures Option::beq(A::beq, x, y) == Bool::true -> x == y
+by {
+    cases(x) {
+        none => {
+            cases(y) {
+                none => { intro(h) exact(Eq::refl(Option::none(A))) },
+                some(b) => {
+                    rw(none_beq_some(A, A::beq, b))
+                    intro(h)
+                    exact(False::elim(Bool::false_ne_true(h)))
+                },
+            }
+        },
+        some(a) => {
+            cases(y) {
+                none => {
+                    rw(some_beq_none(A, A::beq, a))
+                    intro(h)
+                    exact(False::elim(Bool::false_ne_true(h)))
+                },
+                some(b) => {
+                    rw(some_beq_some(A, A::beq, a, b))
+                    intro(h)
+                    rw(A::eq_of_beq(a, b, h))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn eq_of_beq<A: LawfulBEq>(x: Option<A>, y: Option<A>)
+    requires h: Option::beq(A::beq, x, y) == Bool::true
+    ensures x == y
+by { exact(option_eq_of_beq_imp(A, A::beq, A::instance, x, y, h)) }

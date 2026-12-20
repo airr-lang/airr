@@ -154,7 +154,7 @@ impl Batch {
             .get(&id)
             .with_context(|| format!("missing bootstrap dependency {path}"))?;
         if matches!(&seed.exprs[d.ty.0],Expr::Forall(b) if b.info==Implicit) {
-            seed.implicit_claims.insert(path.into());
+            seed.implicit_claims.insert(path.into(), None);
         }
         Ok(())
     }

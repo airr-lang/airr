@@ -26,11 +26,13 @@ impl<T: Clone> ToVec<T> for Vec<T> {
 
 pub trait ByteViewExt {
     fn len(self) -> i64
+    fn is_empty(self) -> bool
     fn to_vec(self) -> Vec<u8>
 }
 
 impl ByteViewExt for ByteView {
     fn len(self) -> i64 { length(self) }
+    fn is_empty(self) -> bool { length(self) == 0 }
     fn to_vec(self) -> Vec<u8> { copy_bytes(self) }
 }
 

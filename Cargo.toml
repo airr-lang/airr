@@ -20,6 +20,7 @@ path = "examples/tour.rs"
 # Backend profiles, CLI queries and editor support are independent.
 default = ["core", "lsp", "query"]
 core = ["compiler"]
+ts = ["frontend"]
 wasm = ["frontend", "dep:wasm-bindgen"]
 frontend = [
     "dep:airr-embed", "dep:airr-lexer", "dep:airr-proof-ir", "dep:anyhow",

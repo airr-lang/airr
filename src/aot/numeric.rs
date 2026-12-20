@@ -94,7 +94,7 @@ pub(super) fn expression<'a>(
             format!("({} {symbol} {})", value(0), value(1))
         }
         BitNot | Not => format!("(!{})", value(0)),
-        IntegerCast(t) => format!("({} as {t:?})", value(0)),
+        ScalarCast(t) => format!("({} as {t:?})", value(0)),
         LeadingZeros => format!("({}).leading_zeros()", value(0)),
         TrailingZeros => format!("({}).trailing_zeros()", value(0)),
         ShiftLeft | ShiftRight => checked_shift(

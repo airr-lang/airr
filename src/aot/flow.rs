@@ -228,7 +228,10 @@ pub(super) fn write<E>(
                     let params = &params[..carried.len()];
                     values.assign(rust, indent, id, params, carried);
                     let item = values.name(range.item);
-                    let cursor = values.name(*cursor);
+                    let cursor_field = |index| {
+                        let field = super::host::cursor_field(&values.0[*cursor].ty, index);
+                        format!("{}.{field}", values.name(*cursor))
+                    };
                     let inside = format!("{indent}    ");
                     let mut body = |rust: &mut String, binding| {
                         steps(rust, range.body, &inside, binding)?;
@@ -240,13 +243,13 @@ pub(super) fn write<E>(
                         chunk.write(
                             rust,
                             indent,
-                            &cursor,
+                            cursor_field,
                             &item,
                             &values.0[chunk.cursor.width],
                             body,
                         )?;
                     } else {
-                        writeln!(rust, "{indent}for {item} in {cursor}.0..{cursor}.1 {{").unwrap();
+                        writeln!(rust, "{indent}for {item} in {}..{} {{", cursor_field(0), cursor_field(1)).unwrap();
                         body(rust, LoopItem::None)?;
                     }
                     edges.write_jump(rust, indent, range.exit);

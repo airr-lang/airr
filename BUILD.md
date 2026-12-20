@@ -14,9 +14,15 @@ Use a compatible NVIDIA driver to run CUDA programs.
 ./tools/upstream.rs build full
 ```
 
-This builds LLVM, AirR with all Cargo features, the [XLA](docs/glossary.md#xla) CPU plugin and
+This builds LLVM, the full AirR profile, the [XLA](docs/glossary.md#xla) CPU plugin and
 [StableHLO](docs/glossary.md#stablehlo) tools, the cuTile writer, [TensorIR](docs/glossary.md#tensorir) and [Lean](docs/glossary.md#lean). Set the runtime
 variables below for the tools you use. Each section can also run separately.
+
+## TypeScript and Bun
+
+TypeScript is opt-in, including for the `full` profile. Use
+`./tools/build-airr.rs core --ts` for the CLI or `./tools/build-airr.rs wasm --ts`
+for WebAssembly bindings with `preview_ts`. See the [TypeScript guide](docs/typescript.md).
 
 ## LLVM and MLIR
 

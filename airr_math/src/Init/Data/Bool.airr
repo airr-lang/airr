@@ -1,0 +1,25 @@
+pub use crate::Init::Core::{false_and, true_and}
+
+pub proof fn and_true(x: Bool) ensures Bool::and(x, Bool::true) == x
+by {
+    cases(x) {
+        false => { exact(Eq::refl(Bool::false)) },
+        true => { exact(Eq::refl(Bool::true)) },
+    }
+}
+
+pub proof fn and_false(x: Bool) ensures Bool::and(x, Bool::false) == Bool::false
+by {
+    cases(x) {
+        false => { exact(Eq::refl(Bool::false)) },
+        true => { exact(Eq::refl(Bool::false)) },
+    }
+}
+
+pub proof fn and_self(x: Bool) ensures Bool::and(x, x) == x
+by {
+    cases(x) {
+        false => { exact(Eq::refl(Bool::false)) },
+        true => { exact(Eq::refl(Bool::true)) },
+    }
+}

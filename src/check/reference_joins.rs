@@ -2,7 +2,43 @@
 //! selects among them. Neither the predicate nor the subscript is re-evaluated.
 use super::references::{LocalReference, Locals, Projection, StoragePath};
 use super::{Compiler, Diagnostic, Instruction, Operator, Position, Ty, Value};
+use crate::value::{RustNumber, UnicodeScalar, Values};
 use std::collections::{BTreeSet, HashMap};
+
+// An inactive SSA edge needs the key's representation, but the selected
+// projection never observes this value. Do not require Default on the key.
+fn inactive_key(ty: &Ty) -> Option<Value> {
+    Some(match ty {
+        Ty::I64 => Value::I64(0),
+        Ty::U8 => Value::U8(0),
+        Ty::Usize => Value::Usize(0),
+        Ty::RustNumber(RustNumber::I32) => Value::I32(0),
+        Ty::RustNumber(RustNumber::U32) => Value::U32(0),
+        Ty::RustNumber(RustNumber::U64) => Value::U64(0),
+        Ty::Char => Value::Char(UnicodeScalar('\0')),
+        Ty::Null => Value::Null,
+        Ty::Bool => Value::Bool(false),
+        Ty::String => Value::String(String::new().into()),
+        Ty::ByteView => Value::ByteView(String::new().into(), 0, 0),
+        Ty::Vector(e) => Value::Vector(e.clone(), Values(vec![])),
+        Ty::Struct(s) => Value::Struct(
+            s.clone(),
+            Values(
+                s.0.fields
+                    .iter()
+                    .map(|field| inactive_key(&field.ty))
+                    .collect::<Option<_>>()?,
+            ),
+        ),
+        Ty::Enum(e) => {
+            let (tag, fields) = e.0.variants.iter().enumerate().find_map(|(i, v)| {
+                Some((i, v.fields.iter().map(inactive_key).collect::<Option<_>>()?))
+            })?;
+            Value::Variant(e.clone(), tag, Values(fields))
+        }
+        _ => return None,
+    })
+}
 
 impl Compiler<'_, '_> {
     pub(super) fn merge_reference(
@@ -70,20 +106,9 @@ impl Compiler<'_, '_> {
                                     values.push(if j == i {
                                         *key
                                     } else {
-                                        let value = match &ty {
-                                            Ty::I64 => Value::I64(0),
-                                            Ty::U8 => Value::U8(0),
-                                            Ty::Bool => Value::Bool(false),
-                                            Ty::String => Value::String(String::new().into()),
-                                            Ty::ByteView => {
-                                                Value::ByteView(String::new().into(), 0, 0)
-                                            }
-                                            Ty::Vector(e) => Value::Vector(
-                                                e.clone(),
-                                                crate::value::Values(vec![]),
-                                            ),
-                                            _ => unreachable!("checked map key type"),
-                                        };
+                                        let value = inactive_key(&ty).ok_or_else(|| Diagnostic::new(
+                                            "TypeError", pos, format!("cannot merge entry references with key {ty:?}")
+                                        ))?;
                                         self.push(module, Instruction::Literal(value), pos)?
                                     });
                                 }

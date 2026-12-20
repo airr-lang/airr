@@ -5,6 +5,8 @@ use super::*;
 use anyhow::bail;
 use state::Quantifier;
 mod classical;
+mod comparison;
+pub use comparison::ComparisonRequest;
 mod context;
 pub use context::Refinement;
 mod functions;
@@ -20,6 +22,7 @@ mod products;
 mod quantifiers;
 mod reals;
 mod rewrite;
+mod slices;
 mod subtypes;
 mod suggest;
 
@@ -35,7 +38,7 @@ struct ApplicationSite<'a> {
     locals: &'a [Id],
 }
 
-type Annotation<'a> = dyn Fn(&mut Builder, &[ProofPath], &IndexMap<String, usize>, &[(NameId, ExprId)]) -> Result<ExprId>
+pub(super) type Annotation<'a> = dyn Fn(&mut Builder, &[ProofPath], &IndexMap<String, usize>, &[(NameId, ExprId)]) -> Result<ExprId>
     + 'a;
 type Observe<'a> = dyn FnMut(&str, StepEvent<'_>, &dyn Fn() -> ProofState) + 'a;
 pub(super) struct Select<'a> {
@@ -113,6 +116,29 @@ impl std::fmt::Display for Mismatch {
 }
 impl std::error::Error for Mismatch {}
 
+// While checking a proposition no proof step is active. Carry the innermost
+// failing import back to the declaration that owns the source tokens.
+#[derive(Debug)]
+struct ImportSite(usize);
+
+impl std::fmt::Display for ImportSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "imported application at token {}", self.0)
+    }
+}
+
+pub(super) fn locate_import(error: anyhow::Error, path: &str) -> anyhow::Error {
+    let Some(&ImportSite(token)) = error.downcast_ref() else {
+        return error;
+    };
+    error.context(ProofStepLocation {
+        declaration: path.into(),
+        token,
+        insertion: false,
+        state: None,
+    })
+}
+
 struct Script<'a, 'b> {
     path: &'a str,
     // The conclusion and its telescope before any branch-local bindings.
@@ -130,6 +156,7 @@ struct Attempt<'a> {
     opening: Option<ExprId>,
     nat: ExprId,
     parts: Vec<Part>,
+    diagnostic_constants: Vec<(Id, ExprId)>,
     goals: Vec<(Id, Id)>,
     active: Option<Id>,
     fuel: &'a mut usize,
@@ -153,6 +180,7 @@ impl<'a> Attempt<'a> {
             opening: None,
             nat,
             parts: Vec::new(),
+            diagnostic_constants: Vec::new(),
             goals: Vec::new(),
             active: None,
             fuel,
@@ -300,15 +328,6 @@ impl Attempt<'_> {
                 if let Some(op) = self.scalar_operation(f, y) {
                     return self.leaf(Expr::Const(op, Box::new([])));
                 }
-                if let Some((inst, lhs)) = self.nat_gt(f) {
-                    let lt =
-                        self.leaf(Expr::Const(self.global("LT.lt")?, Box::new([LevelId(0)])))?;
-                    let nat = self.push(Part::Leaf(self.nat))?;
-                    let inst = self.push(Part::Leaf(inst))?;
-                    let a = self.read_template(lhs, slots, depth + 1, under, template)?;
-                    let b = self.read_template(y, slots, depth + 1, under, template)?;
-                    return self.applications(lt, &[nat, inst, b, a]);
-                }
                 if let Some(id) = self.natural_notation(f, y)? {
                     return Ok(id);
                 }
@@ -320,7 +339,7 @@ impl Attempt<'_> {
                 }
                 let f = self.read_template(f, slots, depth + 1, under, template)?;
                 let y = self.read_template(y, slots, depth + 1, under, template)?;
-                self.data_app(f, y, depth)
+                self.template_app(f, y, depth, &mut template.constants)
             }
             Expr::Forall(ref binder) | Expr::Lam(ref binder) => {
                 let (name, domain, body) = (binder.name, binder.domain, binder.body);
@@ -331,6 +350,9 @@ impl Attempt<'_> {
                 } else {
                     Quantifier::forall(binder.info)
                 };
+                // A container's universe may become a hole while reading
+                // a template. Remember the data domain before that happens.
+                let container = !template.types.is_empty() && self.b.is_container_domain(domain);
                 let real_sequence = self.b.is_real(body) && self.same_leaf(domain, self.nat);
                 let domain = self.read_template(domain, slots, depth + 1, under, template)?;
                 let body = self.read_template(body, slots, depth + 1, under + 1, template)?;
@@ -341,8 +363,9 @@ impl Attempt<'_> {
                     let marker = self.b.name(NameId(0), ProofPath::FUNCTION);
                     self.push(Part::Quantified(Quantifier::Forall, marker, domain, body))
                 } else if name == NameId(0)
-                    || (!self.data_domain(domain)?
-                        && !template.types.iter().any(|&(_, arg)| arg == domain)
+                    || (!container
+                        && !self.data_domain(domain)?
+                        && !template.types.iter().any(|&(_, arg, _)| arg == domain)
                         && !self.uses_binder(body)?)
                 {
                     self.push(Part::Arrow(domain, body))
@@ -351,17 +374,18 @@ impl Attempt<'_> {
                 }
             }
             Expr::Const(name, ref levels)
-                if let Some((param, actual)) = template.universe
-                    && let [u] = levels.as_ref()
-                    && matches!(self.b.levels[u.0], Level::Param(p) if p == param) =>
+                if !template.level_params.is_empty() && !levels.is_empty() =>
             {
-                self.leaf(Expr::Const(name, Box::new([actual])))
+                let mut actual = levels.clone();
+                for u in &mut actual {
+                    *u = self.substitute_level(*u, &template.level_params, &template.levels, 0)?;
+                }
+                self.leaf(Expr::Const(name, actual))
             }
             Expr::Const(_, ref levels)
                 if !template.types.is_empty()
                     && levels.iter().any(|&u| {
-                        self.b.level_parameter(u).is_some()
-                            || matches!(self.b.levels[u.0], Level::Max(..) | Level::IMax(..))
+                        !matches!(self.b.levels[u.0], Level::Zero | Level::Succ(LevelId(0)))
                     }) =>
             {
                 let hole = self.push(Part::Hole(None))?;
@@ -492,43 +516,60 @@ impl Attempt<'_> {
         }
         Ok(())
     }
-    fn same_leaf(&self, x: ExprId, y: ExprId) -> bool {
-        // Two fragments can each contain a distinct index for succ(0).
-        // Compare their nodes when matching e.g. Eq.{1} across fragments.
-        let same_level = |(a, b): (&LevelId, &LevelId)| {
-            if a == b || self.b.levels[a.0] == self.b.levels[b.0] {
+    fn same_level(&self, a: LevelId, b: LevelId) -> bool {
+        if a == b || self.b.levels[a.0] == self.b.levels[b.0] {
+            return true;
+        }
+        // A type family or a subtype may combine levels from separate
+        // declarations. Parameter identity is by name, not arena index.
+        let mut work = vec![(a, b)];
+        for _ in 0..64 {
+            let Some((u, v)) = work.pop() else {
                 return true;
+            };
+            if u == v || self.b.levels[u.0] == self.b.levels[v.0] {
+                continue;
             }
-            // A type family or a subtype may combine levels from separate
-            // declarations. Parameter identity is by name, not arena index.
-            let mut work = vec![(*a, *b)];
-            for _ in 0..64 {
-                let Some((u, v)) = work.pop() else {
-                    return true;
-                };
-                if u == v || self.b.levels[u.0] == self.b.levels[v.0] {
-                    continue;
+            match (&self.b.levels[u.0], &self.b.levels[v.0]) {
+                (Level::Succ(x), Level::Succ(y)) => work.push((*x, *y)),
+                // Prod's declared sort is max (u + 1) (v + 1). Inferred
+                // arguments to Eq.trans use the equivalent (max u v) + 1.
+                (Level::Succ(base), Level::Max(a, b)) | (Level::Max(a, b), Level::Succ(base)) => {
+                    let (Level::Max(x, y), Level::Succ(s), Level::Succ(t)) = (
+                        &self.b.levels[base.0],
+                        &self.b.levels[a.0],
+                        &self.b.levels[b.0],
+                    ) else {
+                        return false;
+                    };
+                    work.extend([(*x, *s), (*y, *t)]);
                 }
-                match (&self.b.levels[u.0], &self.b.levels[v.0]) {
-                    (Level::Succ(x), Level::Succ(y)) => work.push((*x, *y)),
-                    (Level::Max(x, y), Level::Max(s, t))
-                    | (Level::IMax(x, y), Level::IMax(s, t)) => work.extend([(*x, *s), (*y, *t)]),
-                    _ => return false,
+                (Level::Max(x, y), Level::Max(s, t)) | (Level::IMax(x, y), Level::IMax(s, t)) => {
+                    work.extend([(*x, *s), (*y, *t)])
                 }
+                _ => return false,
             }
-            false
-        };
+        }
+        false
+    }
+
+    fn same_leaf(&self, x: ExprId, y: ExprId) -> bool {
         match (&self.b.exprs[x.0], &self.b.exprs[y.0]) {
             (Expr::Const(a, u), Expr::Const(b, v)) => {
-                a == b && u.len() == v.len() && u.iter().zip(v.iter()).all(same_level)
+                a == b
+                    && u.len() == v.len()
+                    && u.iter().zip(v.iter()).all(|(&x, &y)| self.same_level(x, y))
             }
             (Expr::Nat(a), Expr::Nat(b)) => a == b,
             // A recursive step can pass the zero constructor where the
             // caller wrote a literal. The kernel checks the conversion.
-            (Expr::Const(name, levels), Expr::Nat(n)) | (Expr::Nat(n), Expr::Const(name, levels)) => {
-                levels.is_empty() && n.as_ref() == "0" && self.global("Nat.zero").ok() == Some(*name)
+            (Expr::Const(name, levels), Expr::Nat(n))
+            | (Expr::Nat(n), Expr::Const(name, levels)) => {
+                levels.is_empty()
+                    && n.as_ref() == "0"
+                    && self.global("Nat.zero").ok() == Some(*name)
             }
-            (Expr::Sort(a), Expr::Sort(b)) => same_level((a, b)),
+            (Expr::Sort(a), Expr::Sort(b)) => self.same_level(*a, *b),
             _ => false,
         }
     }
@@ -553,6 +594,8 @@ impl Attempt<'_> {
                     record(y);
                     self.assign(y, x)?;
                 }
+                (Part::App(f, a), _) if self.match_family(f, a, y, &mut work)? => (),
+                (_, Part::App(g, b)) if self.match_family(g, b, x, &mut work)? => (),
                 (Part::App(f, a), Part::App(g, b)) => {
                     if let Some(pair) = self.successor_pair(f, a, g, b)? {
                         work.push(pair);
@@ -562,6 +605,37 @@ impl Attempt<'_> {
                 }
                 (Part::Arrow(f, a), Part::Arrow(g, b))
                 | (Part::Lambda(f, a), Part::Lambda(g, b)) => work.extend([(a, b), (f, g)]),
+                // A built-in field such as Set.ofPred's predicate has a
+                // named input, while fn(A) -> Prop has an anonymous one.
+                (Part::Quantified(Quantifier::Forall, _, f, a), Part::Arrow(g, b))
+                | (Part::Arrow(g, b), Part::Quantified(Quantifier::Forall, _, f, a))
+                    if self.predicate_type(b)? && !self.uses_binder(a)? =>
+                {
+                    work.extend([(a, b), (f, g)])
+                }
+                // A family inferred from a field has the form fun a => ?B(a).
+                // A dependent pair can instead supply B itself.
+                (Part::Lambda(_, body), Part::Local(i))
+                | (Part::Local(i), Part::Lambda(_, body))
+                    if self.b.family_type(self.telescope[i].1).is_some() =>
+                {
+                    let local = if matches!(self.parts[x], Part::Local(_)) {
+                        x
+                    } else {
+                        y
+                    };
+                    let var = self.push(Part::Bound(0))?;
+                    work.push((body, self.push(Part::App(local, var))?));
+                }
+                // The family in Sigma<Vector<A>> is the partial application
+                // Vector A. Check its eta expansion against the inferred family.
+                (Part::Lambda(domain, body), Part::App(..)) if self.vector_family(y)? => {
+                    let var = self.push(Part::Bound(0))?;
+                    let family = self.under_binder(y, 0)?;
+                    work.push((domain, self.push(Part::Leaf(self.nat))?));
+                    work.push((body, self.push(Part::App(family, var))?));
+                }
+                (Part::App(..), Part::Lambda(..)) if self.vector_family(x)? => work.push((y, x)),
                 (Part::Leaf(a), Part::Leaf(b)) if self.same_leaf(a, b) => (),
                 // Use the same closed Nat.succ conversion as rw, even under a cast.
                 (Part::Leaf(lit), Part::App(f, x)) | (Part::App(f, x), Part::Leaf(lit))
@@ -602,7 +676,17 @@ impl Attempt<'_> {
         Ok(())
     }
     fn describe(&self, x: Id) -> String {
-        state::show(x, |id, _| self.view(id))
+        state::show(x, |id, _| {
+            // A polymorphic constant has a known name even while its
+            // universe arguments are waiting for the rest of the call.
+            if matches!(self.parts[id], Part::Hole(None))
+                && let Ok(i) = self.diagnostic_constants.binary_search_by_key(&id, |c| c.0)
+                && let Expr::Const(name, _) = self.b.exprs[self.diagnostic_constants[i].1.0]
+            {
+                return state::View::Const(state::label(&self.b.names, name));
+            }
+            self.view(id)
+        })
     }
 
     fn view(&self, mut id: Id) -> state::View<Id> {
@@ -759,6 +843,16 @@ impl Attempt<'_> {
         result
     }
 
+    // Later arguments and the surrounding goal may determine an earlier
+    // proof's type, as in Iff::mp(lemma, h) or Eq::trans(lemma, h).
+    fn defer_proof(&self, terms: &[ProofPath]) -> bool {
+        match terms {
+            [head, ..] if head.arity == 0 => self.b.implicit_claims.contains_key(&head.text),
+            [_, arg, ..] => arg.is_instance_request(),
+            _ => false,
+        }
+    }
+
     // A premise or the result of a projection may itself be universal.
     fn finish_application(
         &mut self,
@@ -801,16 +895,15 @@ impl Attempt<'_> {
                     // |x| x in List::map may also need the next list argument
                     // before its parameter can be introduced into the context.
                     let head = terms.first().context("missing proof argument")?;
-                    let empty = head.arity == 0
-                        && matches!(head.text.as_str(), "List::nil" | "List::Perm::nil");
+                    let delayed = ProofPath::needs_element_type(terms) || self.defer_proof(terms);
                     let delayed_closure = if head.closure_parameter().is_some() {
                         let ty = self.root(domain)?;
                         let part = self.parts[ty];
-                        matches!(part, Part::Quantified(_, _, input, _) if self.is_hole(input)?)
+                        matches!(part, Part::Quantified(_, _, input, _) | Part::Arrow(input, _) if self.is_hole(input)?)
                     } else {
                         false
                     };
-                    if empty || delayed_closure {
+                    if delayed || delayed_closure {
                         let (arg_terms, rest) = terms.split_at(ProofPath::term_len(terms)?);
                         deferred.push((arg, domain, arg_terms));
                         *terms = rest;
@@ -902,9 +995,51 @@ impl Attempt<'_> {
             depth,
             locals,
         };
+        // In a type argument (A, B) denotes Prod, while in a value
+        // position the same syntax below constructs a pair.
+        if matches!(
+            (text, head.arity),
+            (
+                ProofPath::LIST
+                    | ProofPath::SET
+                    | ProofPath::ARRAY
+                    | ProofPath::QUEUE
+                    | ProofPath::OPTION
+                    | ProofPath::HASH_SET,
+                1
+            ) | (
+                ProofPath::PRODUCT
+                    | ProofPath::SUM
+                    | ProofPath::EXCEPT
+                    | ProofPath::HASH_MAP
+                    | ProofPath::VECTOR
+                    | ProofPath::CURSOR,
+                2
+            )
+        ) || head.slice_family().is_some()
+            || (text == ProofPath::PAIR && head.arity == 2)
+                && {
+                    let i = self.root(want)?;
+                    matches!(self.parts[i], Part::Leaf(id) if matches!(self.b.exprs[id.0], Expr::Sort(_)))
+                }
+        {
+            ensure!(extra == 0, "cannot apply a type");
+            *terms = input;
+            let (value, level) = self.type_argument(terms, depth, locals)?;
+            let level = self.b.level(Level::Succ(level));
+            let ty = self.leaf(Expr::Sort(level))?;
+            self.unify(want, ty)?;
+            return self.assign(slot, value);
+        }
         if let Some(name) = head.closure_parameter() {
             ensure!(arity == 1, "expected a closure body");
             return self.fill_closure(name, slot, want, terms, depth, locals);
+        }
+        if matches!(text, "Slice::slice" | "Slice::size") {
+            return self.fill_slice(site, terms);
+        }
+        if head.overloaded_index() {
+            return self.fill_index(site, terms);
         }
         if let Some(i) = self.local_function(&site, terms)? {
             let actual = self.read(self.telescope[i].1, &locals[..i], 0)?;
@@ -917,6 +1052,58 @@ impl Attempt<'_> {
             }
             return self.finish_application(site, locals[i], actual, terms);
         }
+        if let Some(path) = head.builtin_application() {
+            return self.fill_implicit(site, self.global(path)?, terms);
+        }
+        if head.is_prop_operand() {
+            let (formula, rest) = input.split_at(ProofPath::term_len(input)?);
+            *terms = rest;
+            let prop = self.leaf(Expr::Sort(LevelId(0)))?;
+            self.unify(want, prop)?;
+            let value = self.formula(formula)?;
+            let value = self.read(value, locals, 0)?;
+            return self.assign(slot, value);
+        }
+        if let Some(path) = head.source_function() {
+            let f = self
+                .b
+                .source_functions
+                .get(path)
+                .context("missing source function")?
+                .clone();
+            let (ty, value) = if let Some(pointwise) = f.pointwise
+                && self.has_dependent_callback(terms, arity, locals)?
+            {
+                pointwise
+            } else {
+                (f.ty, f.value)
+            };
+            return self.fill_template(
+                ApplicationSite { text: path, ..site },
+                terms,
+                ty,
+                f.params,
+                implicit::Head::Inline(value),
+            );
+        }
+        if let Some(path) = head.imported_definition() {
+            let name = self.global(path)?;
+            ensure!(
+                matches!(
+                    self.b.declarations.get(&name).map(|d| &d.kind),
+                    Some(Kind::Definition { .. })
+                ),
+                "{path} is not a definition"
+            );
+            let site = ApplicationSite { text: path, ..site };
+            return self.fill_implicit(site, name, terms).map_err(|error| {
+                if error.is::<ImportSite>() {
+                    error
+                } else {
+                    error.context(ImportSite(head.token))
+                }
+            });
+        }
         if matches!(text, ".val" | ".property" | "Subtype::ext") {
             return self.fill_subtype(text, slot, want, terms, arity, apply, depth, locals);
         }
@@ -924,15 +1111,73 @@ impl Attempt<'_> {
             // Infer each universe from the component, as in zip's (A, B).
             return self.fill_implicit(site, self.global("Prod.mk")?, terms);
         }
-        if head.is_pair_term()
-            || head.is_set_operation()
-                && !matches!(text, "Fin::mk" | ".is_lt" | "Subtype::mk")
-                && arity > 0
-                && !self
-                    .global(text)
-                    .is_ok_and(|id| self.b.declarations.contains_key(&id))
+        if text == "Sigma::mk" {
+            return self.fill_implicit(site, self.global("Sigma.mk")?, terms);
+        }
+        if let Some(path) = text
+            .strip_prefix("#relation:")
+            .or_else(|| text.strip_prefix("#constructor:"))
+        {
+            let name = self.global(path)?;
+            let decl = self
+                .b
+                .declarations
+                .get(&name)
+                .context("unknown list relation")?;
+            ensure!(
+                matches!(
+                    (text.starts_with("#relation:"), &decl.kind),
+                    (true, Kind::Inductive { .. }) | (false, Kind::Constructor { .. })
+                ),
+                "invalid list relation or constructor {path}"
+            );
+            return self.fill_implicit(site, name, terms);
+        }
+        if head.is_sigma_term() || matches!(text, ".0" | ".1") {
+            return self.fill_projection(site, terms);
+        }
+        if text == "Function::id"
+            && arity == 1
+            && let Some(p) = terms.first()
+            && (matches!(p.text.as_str(), ProofPath::PAIR | ProofPath::PRODUCT)
+                || (p.arity == 1 && self.local_type_family(&p.text)))
+        {
+            let ty = if p.arity == 1 {
+                // A family can return an arbitrary Sort, not just Type.
+                let ty = self.push(Part::Hole(None))?;
+                let sort = self.push(Part::Hole(None))?;
+                self.fill(ty, sort, terms, 0, false, depth + 1, locals)?;
+                self.sort_of(sort)?;
+                ty
+            } else {
+                self.type_argument(terms, depth + 1, locals)?.0
+            };
+            let marker = self.b.name(NameId(0), ProofPath::FUNCTION);
+            let actual = self.push(Part::Quantified(Quantifier::Forall, marker, ty, ty))?;
+            self.unify(want, actual)?;
+            let x = self.push(Part::Bound(0))?;
+            let value = self.push(Part::Lambda(ty, x))?;
+            return self.assign(slot, value);
+        }
+        if head.is_set_operation()
+            && !matches!(text, "Fin::mk" | ".is_lt" | "Subtype::mk")
+            && arity > 0
+            && !self
+                .global(text)
+                .is_ok_and(|id| self.b.declarations.contains_key(&id))
         {
             let (arg, rest) = input.split_at(ProofPath::term_len(input)?);
+            if text == "comp"
+                && arity == 2
+                && arg.iter().any(|p| {
+                    p.is_variant_term()
+                        || p.closure_parameter().is_some()
+                        || p.source_function().is_some()
+                        || (p.arity > 0 && self.locals.contains_key(&p.text))
+                })
+            {
+                return self.fill_composition(site, terms);
+            }
             *terms = rest;
             let (domain, value) = sets::data(self.b, arg, &self.locals, &self.telescope, self.nat)?;
             let ty = self.read(domain, locals, 0)?;
@@ -940,23 +1185,66 @@ impl Attempt<'_> {
             let value = self.read(value, locals, 0)?;
             return self.assign(slot, value);
         }
-        if text == "List::nil" && arity == 1 && terms.first().is_some_and(|p| p.arity == 0) {
-            let (element, rest) = terms.split_at(1);
+        if matches!(text, "HashMap::empty" | "HashSet::empty") && arity != 0 {
+            let map = text == "HashMap::empty";
+            ensure!(
+                arity == if map { 2 } else { 1 },
+                "wrong number of type arguments to {text}"
+            );
+            let mut types = Vec::new();
+            let mut levels = Vec::new();
+            for _ in 0..arity {
+                let (ty, level) = self.type_argument(terms, depth + 1, locals)?;
+                types.push(ty);
+                levels.push(level);
+            }
+            let family = self.global(if map { "AirR.HashMap" } else { "AirR.HashSet" })?;
+            let head = self.leaf(Expr::Const(family, levels.into_boxed_slice()))?;
+            let domain = self.applications(head, &types)?;
+            self.unify(want, domain)?;
+            return self.fill_implicit(
+                ApplicationSite { arity: 0, ..site },
+                self.global(if map {
+                    "AirR.HashMap.empty"
+                } else {
+                    "AirR.HashSet.empty"
+                })?,
+                terms,
+            );
+        }
+        if matches!(text, "List::nil" | "Option::none" | "Queue::empty")
+            && arity == 1
+            && terms
+                .first()
+                .is_some_and(|p| p.arity == 0 || p.is_container_type() || p.text == ProofPath::PAIR)
+        {
+            let (element, rest) = terms.split_at(ProofPath::term_len(terms)?);
             *terms = rest;
-            let int = if element[0].text == "Int" {
+            let int = if element.iter().any(|p| p.text == "Int") {
                 let name = self.global("Int")?;
                 Some(self.b.node(Expr::Const(name, Box::new([]))))
             } else {
                 None
             };
-            let domain =
-                self.b
-                    .list_domain(element, &self.locals, &self.telescope, &[], self.nat, int)?;
+            let types = domains::Domains {
+                generics: &[],
+                locals: &self.locals,
+                telescope: &self.telescope,
+                nat: self.nat,
+                int,
+            };
+            let (u, a) = types.element(self.b, element, &[], 0)?;
+            let (family, ctor) = match text {
+                "List::nil" => ("List", "List.nil"),
+                "Queue::empty" => ("Std.Queue", "AirR.Queue.empty"),
+                _ => ("Option", "Option.none"),
+            };
+            let domain = self.b.container(family, u, a)?;
             let domain = self.read(domain, locals, 0)?;
             self.unify(want, domain)?;
             return self.fill_implicit(
                 ApplicationSite { arity: 0, ..site },
-                self.global("List.nil")?,
+                self.global(ctor)?,
                 terms,
             );
         }
@@ -993,6 +1281,10 @@ impl Attempt<'_> {
             ensure!(arity == 2, "congrFun expects an equality and an input");
             return self.fill_congr_fun(slot, want, terms, depth, locals);
         }
+        if text == "Iff::rfl" {
+            ensure!(arity == 0, "Iff::rfl takes no explicit arguments");
+            return self.fill_iff_rfl(slot, want, None);
+        }
         if text == "Eq::refl" {
             ensure!(arity == 1, "expected one argument to Eq::refl");
             if self.is_equality(want)? {
@@ -1022,7 +1314,7 @@ impl Attempt<'_> {
         }
         let operation = match text {
             // Explicit carrier arguments of generic lemmas.
-            "Nat" | "Int" | "Real" => Some((text, 0)),
+            "Nat" | "Int" | "Real" | "Bool" | "UInt64" => Some((text, 0)),
             "+" if real => Some(("AirRReal.add", 2)),
             "*" if real => Some(("AirRReal.mul", 2)),
             "-" if real => Some(("AirRReal.sub", 2)),
@@ -1069,10 +1361,40 @@ impl Attempt<'_> {
         let name = if let Some((op, expected)) = operation {
             ensure!(arity == expected, "expected {expected} operands for {text}");
             self.global(op)?
-        } else if let Some(op) = head.list_operation() {
+        } else if let Some(op) = head
+            .list_operation()
+            .or_else(|| head.index_operation())
+            .or_else(|| head.vector_operation())
+            .or_else(|| head.queue_operation())
+            .or_else(|| head.cursor_operation())
+            .or_else(|| head.option_operation())
+            .or_else(|| head.branch_operation())
+            .or_else(|| head.word_operation())
+            .or_else(|| head.table_operation())
+        {
             self.global(op)?
+        } else if head.is_range_operation() {
+            let path = match text {
+                "Slice::data" => "Std.Slice.internalRepresentation".to_owned(),
+                "Slice::mk" => "Std.Slice.mk".to_owned(),
+                "Range::mem" => "AirR.Range.mem".to_owned(),
+                _ => {
+                    let (family, op) = text.split_once("::").context("missing range operation")?;
+                    let path = if family == "Range" {
+                        "Std.Legacy.Range"
+                    } else {
+                        head.interval().context("missing range type")?.path
+                    };
+                    format!("{path}.{op}")
+                }
+            };
+            self.global(&path)?
+        } else if text == "Prod::beq" {
+            self.global("AirR.Prod.beq")?
         } else if text == "Bool::dichotomy" {
             self.global("AirR.Bool.dichotomy")?
+        } else if text == "Bool::false_ne_true" {
+            self.global("AirR.Bool.false_ne_true")?
         } else if text == ".is_lt" {
             self.global("Fin.is_lt")?
         } else if let Some(rule) = text.strip_prefix("Real::") {
@@ -1095,8 +1417,22 @@ impl Attempt<'_> {
         // Eliminate False into a proof or into a value, e.g. a function
         // out of an empty subtype. Its expected result fixes the universe.
         let ex_falso = text == "False::elim";
-        if self.b.implicit_claims.contains(text)
+        if arity > 0
+            && let Some(first) = terms.first()
+        {
+            if first.is_instance_request() {
+                return self.request_comparison(want, locals, first, text);
+            }
+            if let Some(message) = first.text.strip_prefix(ProofPath::MISSING_COMPARISON) {
+                bail!(Mismatch(message.into()));
+            }
+        }
+        if self.b.implicit_claims.contains_key(text)
             || head.is_list_term()
+            || head.is_variant_term()
+            || (head.word_operation().is_some() && !matches!(d.kind, Kind::Theorem { .. }))
+            || head.table_operation().is_some()
+            || matches!(text, "Nat::beq" | "Bool::beq" | "Prod::beq")
             || text == ProofPath::PERM
             || matches!(text, "Eq::trans" | "Eq::symm" | "Subtype::mk")
         {
@@ -1138,6 +1474,7 @@ impl Attempt<'_> {
         let mut args = vec![];
         let mut used = 0;
         let mut pending = vec![];
+        let mut deferred = vec![];
         while let Expr::Forall(binder) = self.b.exprs[ty.0].clone() {
             // Init may give names to the remaining premises of a rule.
             // As for a local implication, apply keeps a partial application
@@ -1170,7 +1507,13 @@ impl Attempt<'_> {
                 };
                 if may_stop {
                     let remaining = self.read(ty, &args, 0)?;
-                    if (!apply && (binder.name == NameId(0) || head.is_logic_rule()))
+                    // A nested lemma can determine universe-dependent
+                    // constants in the caller's premise, e.g. Subset.rfl
+                    // supplies Set.Mem to image_mono before instantiation.
+                    if (!apply
+                        && (binder.name == NameId(0)
+                            || head.is_logic_rule()
+                            || (used > 0 && self.matches_result(want, remaining)?)))
                         || self.identical(want, remaining)?
                     {
                         break;
@@ -1184,7 +1527,22 @@ impl Attempt<'_> {
             if binder.info == BinderInfo::Default {
                 let domain = self.read(binder.domain, &args, 0)?;
                 if used < arity {
-                    self.fill(arg, domain, terms, 0, false, depth + 1, locals)?;
+                    if terms
+                        .first()
+                        .is_some_and(|p| p.text == ProofPath::COMPARISON_OPERAND)
+                    {
+                        // Leave this argument as a metavariable. Unifying the
+                        // result and checking supplied premises must solve it.
+                        *terms = &terms[1..];
+                    } else if matches!(self.b.exprs[binder.body.0], Expr::Forall(_))
+                        && self.defer_proof(terms)
+                    {
+                        let (proof, rest) = terms.split_at(ProofPath::term_len(terms)?);
+                        deferred.push((arg, domain, proof));
+                        *terms = rest;
+                    } else {
+                        self.fill(arg, domain, terms, 0, false, depth + 1, locals)?;
+                    }
                     used += 1;
                 } else if apply {
                     pending.push((arg, domain));
@@ -1230,6 +1588,9 @@ impl Attempt<'_> {
         }
         ensure!(used == arity, "too many arguments to {text}");
         self.unify(want, conclusion)?;
+        for (arg, domain, mut proof) in deferred {
+            self.fill(arg, domain, &mut proof, 0, false, depth + 1, locals)?;
+        }
         self.assign(slot, result)?;
         self.goals.extend(pending.into_iter().rev());
         Ok(())
@@ -1358,6 +1719,27 @@ impl Attempt<'_> {
         self.telescope.push((self.b.name(NameId(0), name), ty));
         slots.push(self.push(Part::Local(i))?);
         Ok(())
+    }
+
+    // Both source intro and a focused callback must close the entire
+    // implication before exposing a binder to the body. An unresolved hole
+    // shared with a sibling cannot be assigned a branch-local variable.
+    fn introduction(&mut self, want: Id) -> Result<(Id, Id, bool, ExprId)> {
+        let want = self.root(want)?;
+        let (domain, result, universal) = match self.parts[want] {
+            Part::Arrow(domain, body) => (domain, body, false),
+            Part::Quantified(kind, _, domain, body) if !kind.is_exists() => (domain, body, true),
+            _ => {
+                self.active = Some(want);
+                bail!(Mismatch(
+                    "intro requires an implication or universal goal".into()
+                ));
+            }
+        };
+        let checkpoint = self.b.exprs.len();
+        self.emit(want, 0)?;
+        self.b.exprs.truncate(checkpoint);
+        Ok((domain, result, universal, self.emit(domain, 0)?))
     }
 
     fn run(
@@ -1494,25 +1876,7 @@ impl Attempt<'_> {
                     for (name, token) in names {
                         self.step = Some(*token);
                         let (slot, want) = self.goals.pop().context("no remaining proof goal")?;
-                        let want = self.root(want)?;
-                        let (domain, result, universal) = match self.parts[want] {
-                            Part::Arrow(domain, body) => (domain, body, false),
-                            Part::Quantified(kind, _, domain, body) if !kind.is_exists() => {
-                                (domain, body, true)
-                            }
-                            _ => {
-                                self.active = Some(want);
-                                bail!(Mismatch(
-                                    "intro requires an implication or universal goal".into()
-                                ));
-                            }
-                        };
-                        // Holes shared with the next goal must be resolved before
-                        // introducing a variable that the next goal cannot see.
-                        let checkpoint = self.b.exprs.len();
-                        self.emit(want, 0)?;
-                        self.b.exprs.truncate(checkpoint);
-                        let ty = self.emit(domain, 0)?;
+                        let (domain, result, universal, ty) = self.introduction(want)?;
                         let body = self.push(Part::Hole(None))?;
                         scopes.push(Scope {
                             outer: slots.len(),
@@ -1631,9 +1995,16 @@ impl Attempt<'_> {
             self.active = None;
             return Ok(());
         }
-        if matches!(action.text.as_str(), "rw" | "simp" | "simp_only")
-            || matches!(call.kind, StepKind::Refl)
-        {
+        if matches!(call.kind, StepKind::Refl) {
+            ensure!(
+                action.arity == 0 && call.arguments.is_empty(),
+                "rfl takes no arguments"
+            );
+            self.reflexive_goal(slot, want, script)?;
+            self.active = None;
+            return Ok(());
+        }
+        if matches!(action.text.as_str(), "rw" | "simp" | "simp_only") {
             self.rewrite(slot, want, call, slots)?;
             self.active = None;
             return Ok(());
@@ -1696,6 +2067,9 @@ impl Attempt<'_> {
             self.tick()?;
             expr = args;
             self.fill_refl(slot, want, &mut expr, 0, slots, Some(script))?;
+        } else if !apply && matches!(expr, [head] if head.text == "Iff::rfl" && head.arity == 0) {
+            expr = &[];
+            self.fill_iff_rfl(slot, want, Some(script))?;
         } else {
             self.fill(slot, want, &mut expr, action.arity - 1, apply, 0, slots)?;
         }

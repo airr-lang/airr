@@ -32,6 +32,16 @@ fn collect(base: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) -> s
             if dir.ends_with("airr") && source.starts_with(super::MODULE_HEADER.as_bytes()) {
                 continue;
             }
+            // --emit=rust writes a standalone crate, sometimes beside its
+            // AirR input. Do not rediscover that output as a sibling module.
+            if source.starts_with(b"// airr-source \"")
+                && source
+                    .split(|&b| b == b'\n')
+                    .nth(1)
+                    .is_some_and(|line| line.starts_with(b"#![allow("))
+            {
+                continue;
+            }
             files.insert(path.strip_prefix(base).unwrap().to_owned(), source);
         }
     }

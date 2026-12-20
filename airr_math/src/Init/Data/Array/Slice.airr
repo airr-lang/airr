@@ -1,0 +1,129 @@
+use super::GetElem::{
+    to_array_to_list, length_to_list, get_elem_opt_to_list, get_elem_opt_eq_none,
+    get_elem_opt_eq_some_iff, get_elem_opt_eq_get_elem
+}
+use super::Extract::{extract_extract, lt_size_extract_iff}
+use super::Mem::mem_iff_get_elem_opt
+use crate::Init::Data::List::Mem::Mem
+use crate::Init::Data::Option::Instances::some_inj
+use crate::Init::Data::List::Nat::TakeDrop::{length_drop, length_take}
+use crate::Init::Data::List::Slice as Lists
+use crate::Init::Data::Nat::MinMax::{min, lt_min_iff}
+
+proof fn to_list_inj<A: Type(_)>(implicit xs: Array<A>, implicit ys: Array<A>)
+    requires same: Array::to_list(xs) == Array::to_list(ys)
+    ensures xs == ys
+by { rw(to_array_to_list(xs).symm(), same, to_array_to_list(ys)) }
+
+pub proof fn ext_get_elem_opt<A: Type(_)>(implicit xs: Array<A>, implicit ys: Array<A>)
+    requires same: forall |i: Nat| Array::get_elem_opt(xs, i) == Array::get_elem_opt(ys, i)
+    ensures xs == ys
+by {
+    apply(to_list_inj)
+    apply(Lists::ext_get_elem_opt)
+    intro(i)
+    rw(get_elem_opt_to_list(xs, i), get_elem_opt_to_list(ys, i), same(i))
+}
+
+pub proof fn to_list_extract<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat)
+    ensures Array::to_list(Array::extract(xs, start, stop)) ==
+        List::drop(start, List::take(stop, Array::to_list(xs)))
+by { exact(Eq::refl(List::drop(start, List::take(stop, Array::to_list(xs))))) }
+
+pub proof fn size_extract_eq<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat)
+    ensures Array::size(Array::extract(xs, start, stop)) == min(stop, Array::size(xs)) - start
+by {
+    rw(length_to_list(Array::extract(xs, start, stop)).symm(), to_list_extract(xs, start, stop),
+        length_drop(start, List::take(stop, Array::to_list(xs))),
+        length_take(stop, Array::to_list(xs)), length_to_list(xs))
+}
+
+pub proof fn get_elem_opt_extract_of_lt<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat, i: Nat)
+    requires keep: start + i < stop
+    ensures Array::get_elem_opt(Array::extract(xs, start, stop), i) == Array::get_elem_opt(xs, start + i)
+by {
+    rw(get_elem_opt_to_list(Array::extract(xs, start, stop), i).symm(), to_list_extract(xs, start, stop),
+        Lists::get_elem_opt_drop(List::take(stop, Array::to_list(xs)), start, i),
+        Lists::get_elem_opt_take_of_lt(Array::to_list(xs), stop, start + i, keep),
+        get_elem_opt_to_list(xs, start + i))
+}
+
+pub proof fn get_elem_opt_extract_of_le<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat, i: Nat)
+    requires past: stop <= start + i
+    ensures Array::get_elem_opt(Array::extract(xs, start, stop), i) == Option::none(A)
+by {
+    rw(get_elem_opt_to_list(Array::extract(xs, start, stop), i).symm(), to_list_extract(xs, start, stop),
+        Lists::get_elem_opt_drop(List::take(stop, Array::to_list(xs)), start, i))
+    exact(Lists::get_elem_opt_take_of_le(Array::to_list(xs), stop, start + i, past))
+}
+
+# State the two branches of getElem?_extract using the clipped length.
+pub proof fn get_elem_opt_extract<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat, i: Nat)
+    ensures (i < min(stop, Array::size(xs)) - start ->
+        Array::get_elem_opt(Array::extract(xs, start, stop), i) == Array::get_elem_opt(xs, start + i))
+        && (min(stop, Array::size(xs)) - start <= i ->
+            Array::get_elem_opt(Array::extract(xs, start, stop), i) == Option::none(A))
+by {
+    apply(And::intro)
+    intro(inside)
+    apply(get_elem_opt_extract_of_lt, xs, start, stop, i)
+    exact(And::left(Iff::mp(lt_size_extract_iff(Array::size(xs), start, stop, i), inside)))
+    intro(past)
+    apply(get_elem_opt_eq_none, Array::extract(xs, start, stop), i)
+    rw(size_extract_eq(xs, start, stop))
+    exact(past)
+}
+
+pub proof fn extract_bound<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat, i: Nat)
+    requires h: i < min(stop, Array::size(xs)) - start
+    ensures start + i < Array::size(xs)
+by { exact(And::right(Iff::mp(lt_size_extract_iff(Array::size(xs), start, stop, i), h))) }
+
+proof fn clipped_bound<A: Type(_)>(xs: Array<A>, start: Nat, stop: Nat, i: Nat)
+    requires h: i < Array::size(Array::extract(xs, start, stop))
+    ensures i < min(stop, Array::size(xs)) - start
+by { rw(size_extract_eq(xs, start, stop).symm()) exact(h) }
+
+pub proof fn mem_extract_iff_get_elem<A: Type(_)>(x: A, xs: Array<A>, start: Nat, stop: Nat)
+    ensures Mem(x, Array::to_list(Array::extract(xs, start, stop))) <->
+        exists |i: Nat, h: i < min(stop, Array::size(xs)) - start|
+            Array::get_elem(xs, start + i, extract_bound(xs, start, stop, i, h)) == x
+by {
+    apply(Iff::intro)
+    intro(member)
+    apply(Exists::elim, Iff::mp(mem_iff_get_elem_opt(x, Array::extract(xs, start, stop)), member))
+    intro(i, hit)
+    apply(Exists::elim, Iff::mp(get_elem_opt_eq_some_iff(Array::extract(xs, start, stop), i, x), hit))
+    intro(valid, eq)
+    h: i < min(stop, Array::size(xs)) - start := clipped_bound(xs, start, stop, i, valid)
+    apply(Exists::intro, i)
+    apply(Exists::intro, h)
+    apply(Iff::mp, some_inj)
+    rw(get_elem_opt_eq_get_elem(xs, start + i, extract_bound(xs, start, stop, i, h)).symm(),
+        And::left(get_elem_opt_extract(xs, start, stop, i))(h).symm(), hit)
+    intro(found)
+    apply(Exists::elim, found)
+    intro(k, witness)
+    apply(Exists::elim, witness)
+    intro(bound, same)
+    apply(Iff::mpr, mem_iff_get_elem_opt(x, Array::extract(xs, start, stop)))
+    apply(Exists::intro, k)
+    rw(And::left(get_elem_opt_extract(xs, start, stop, k))(bound),
+        get_elem_opt_eq_get_elem(xs, start + k, extract_bound(xs, start, stop, k, bound)), same)
+}
+
+pub proof fn extract_extract_eq<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat, k: Nat, l: Nat)
+    ensures Array::extract(Array::extract(xs, i, j), k, l) == Array::extract(xs, i + k, min(i + l, j))
+by {
+    apply(extract_extract(S = Array<A>, O = Option<A>, xs = xs, i = i, j = j, k = k, l = l),
+        |a, b, e| Array::extract(a, b, e), |a, n| Array::get_elem_opt(a, n),
+        Option::none(A), |u, v| min(u, v))
+    intro(a, b, e, p, keep)
+    exact(get_elem_opt_extract_of_lt(a, b, e, p, keep))
+    intro(w, s, t, n, past)
+    exact(get_elem_opt_extract_of_le(w, s, t, n, past))
+    intro(x, y, same)
+    exact(ext_get_elem_opt(same))
+    intro(u, v, z)
+    exact(lt_min_iff)
+}

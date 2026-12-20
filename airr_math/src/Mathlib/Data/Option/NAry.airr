@@ -1,0 +1,37 @@
+use std::proof::rfl
+
+# Mathlib's map₂ f a b is a.bind (fun x => b.map (f x)).
+# Only the comparison with the Applicative instance requires a shared universe.
+pub proof fn map₂_def<α: Type(u), β: Type(u), γ: Type(u)>(f: fn(α, β) -> γ, a: Option<α>, b: Option<β>)
+    ensures Option::bind(a, (|x| Option::map(f(x), b))) == Option::bind(Option::map(f, a), (|g| Option::map(g, b)))
+by {
+    cases(a) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+pub proof fn map₂_some_some<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α, β) -> γ, a: α, b: β)
+    ensures Option::bind(Option::some(a), (|x| Option::map(f(x), Option::some(b)))) == Option::some(f(a, b))
+by { rfl() }
+
+pub proof fn map₂_coe_coe<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α, β) -> γ, a: α, b: β)
+    ensures Option::bind(Option::some(a), (|x| Option::map(f(x), Option::some(b)))) == Option::some(f(a, b))
+by { rfl() }
+
+pub proof fn map₂_none_left<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α, β) -> γ, b: Option<β>)
+    ensures Option::bind(Option::none(α), (|x| Option::map(f(x), b))) == Option::none
+by { rfl() }
+
+pub proof fn map₂_none_right<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α, β) -> γ, a: Option<α>)
+    ensures Option::bind(a, (|x| Option::map(f(x), Option::none))) == Option::none
+by {
+    cases(a) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+pub proof fn map₂_coe_left<α: Type(_), β: Type(_), γ: Type(_)>(f: fn(α, β) -> γ, a: α, b: Option<β>)
+    ensures Option::bind(Option::some(a), (|x| Option::map(f(x), b))) == Option::map((|b1| f(a, b1)), b)
+by { rfl() }

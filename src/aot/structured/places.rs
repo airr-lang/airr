@@ -1,6 +1,168 @@
 //! Native projections keep the checked AirR location and the lifetime of the owner.
 use super::*;
 
+struct ElementArgument {
+    position: usize,
+    index: String,
+    fields: String,
+}
+
+// A Rust &mut argument starts a loan immediately. AirR finishes evaluating
+// the arguments before the call accesses their places. Save the values and
+// subscripts in source order before borrowing from the same storage.
+pub(super) fn call_inputs<'p, 'a>(
+    f: &Function<'a>,
+    inputs: std::vec::IntoIter<Operand<'p, 'a>>,
+    scope: &Scope,
+    mut lower: impl FnMut(Operand<'p, 'a>, &crate::parser::Parameter<'a>) -> Option<Value>,
+) -> Option<(Vec<Value>, String)> {
+    let params = &f.parameters;
+    let prepare = inputs.as_slice().iter().zip(params).any(|(arg, param)| {
+        param.mutable || (param.reference && matches!(arg, Operand::Element { .. }))
+    });
+    if !prepare {
+        let args = inputs
+            .zip(params)
+            .map(|(input, p)| lower(input, p))
+            .collect::<Option<_>>()?;
+        return Some((args, String::new()));
+    }
+    let mut setup = String::new();
+    let mut elements = BTreeMap::<String, Vec<ElementArgument>>::new();
+    let mut values = Vec::with_capacity(inputs.len());
+    let temp = |prefix: &str, i| {
+        let mut name = format!("__airr_{prefix}{i}");
+        while scope.contains_key(&name) || name == f.name {
+            name.push('_');
+        }
+        name
+    };
+
+    // Keep named slices at the call site so Rust reborrows a mutable slice.
+    let saved_place = |input: &Operand| match input {
+        Operand::Alias(..) => true,
+        Operand::Value(v) => v.local && !v.fallible,
+        Operand::BorrowedSlice(v) | Operand::BorrowedStr { value: v, .. } => {
+            scope.contains_key(&v.code)
+        }
+        _ => false,
+    };
+    let stage = inputs.as_slice().iter().zip(params).any(|(input, param)| {
+        if param.mutable || param.reference {
+            !saved_place(input)
+        } else {
+            // Plain names and scalar literals can be passed directly.
+            !matches!(input, Operand::Value(v) if v.code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        }
+    });
+    for (i, (input, param)) in inputs.zip(params).enumerate() {
+        let borrowed = param.mutable || param.reference;
+        let (input, checked_index) =
+            if borrowed && let Operand::Element { base, at, location } = input {
+                let name = temp("index", i);
+                let place = element_place(&mut setup, &name, &base, &at, &location)?;
+                (Operand::Alias(place, base.ty.vector_element()?), true)
+            } else {
+                (input, false)
+            };
+        if borrowed
+            && let Operand::Alias(
+                Place::Element {
+                    base,
+                    index,
+                    fields,
+                },
+                _,
+            ) = &input
+        {
+            elements
+                .entry(base.clone())
+                .or_default()
+                .push(ElementArgument {
+                    position: i,
+                    index: index.clone(),
+                    fields: fields.clone(),
+                });
+        }
+        let defer_borrow = borrowed && saved_place(&input);
+        let mut value = lower(input, param)?;
+        value.fallible |= checked_index;
+        if stage && !defer_borrow {
+            let name = temp("arg", i);
+            writeln!(setup, "let {name} = {};", value.code).ok()?;
+            value.code = name;
+        }
+        values.push(value);
+    }
+
+    for (base, group) in elements {
+        let writes = group
+            .iter()
+            .filter(|arg| params[arg.position].mutable)
+            .count();
+        if group.len() < 2 || writes == 0 {
+            continue;
+        }
+        // Distinct fields may share an element, and two shared inputs may
+        // coincide. In either case the checker only proved disjoint places,
+        // so leave the call to the checked emitter.
+        if group.len() - writes > 1 || group.iter().any(|arg| arg.fields != group[0].fields) {
+            return None;
+        }
+        let indices = group
+            .iter()
+            .map(|arg| arg.index.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let names = group
+            .iter()
+            .map(|arg| temp("arg", arg.position))
+            .collect::<Vec<_>>();
+        writeln!(
+            setup,
+            "let [{}] = {base}.get_disjoint_mut([{indices}]).expect(\"checked disjoint indices\");",
+            names.join(", ")
+        )
+        .ok()?;
+        for (arg, name) in group.into_iter().zip(names) {
+            values[arg.position].code = if arg.fields.is_empty() {
+                name
+            } else {
+                let borrow = if params[arg.position].mutable {
+                    "&mut "
+                } else {
+                    "&"
+                };
+                format!("{borrow}{name}{}", arg.fields)
+            };
+        }
+    }
+    Some((values, setup))
+}
+
+fn element_place(
+    text: &mut String,
+    name: &str,
+    base: &Value,
+    at: &Value,
+    location: &str,
+) -> Option<Place> {
+    // Evaluate the index before borrowing the vector. The bounds error
+    // belongs to the binding even if nobody reads it.
+    writeln!(text, "let {name} = {};", at.code).ok()?;
+    writeln!(
+        text,
+        "let {name} = airr_host_std::vector_storage::index(&{}, {name}, {location})?;",
+        base.code
+    )
+    .ok()?;
+    Some(Place::Element {
+        base: base.receiver(),
+        index: name.into(),
+        fields: String::new(),
+    })
+}
+
 // Drop glue for Box<dyn Trait> keeps the borrow live until the box is
 // destroyed. Release a local after its last shared call, never after a move.
 pub(super) fn object_end(name: &str, rest: &[Statement<'_>]) -> Option<usize> {
@@ -109,7 +271,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
             Binding::Indirect { .. } | Binding::BorrowedStr | Binding::SlicePlace { .. } => {
                 parameter_name(base)?.to_owned()
             }
-            Binding::Place { code, .. } => format!("({code})"),
+            Binding::Place { place: Place::Text(code), .. } => code.clone(),
+            Binding::Place { place, .. } => format!("({})", place.code()),
             _ => return None,
         };
         let (fields, projection) =
@@ -155,7 +318,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 &self.project.modules[self.module].artifact_source,
             );
             write!(place, ".{method}({subscript}).expect({location:?})").ok()?;
-        } else if !fields.is_empty() || matches!(scope.get(base), Some(Binding::Place { .. })) {
+        } else if !fields.is_empty() || matches!(scope.get(base), Some(Binding::Place {
+            place: Place::Fixed(_) | Place::Element { .. }, ..
+        })) {
             let borrow = if writable { "&mut " } else { "&" };
             place = format!("{borrow}{place}");
         }
@@ -353,9 +518,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 _ => return None,
             };
             let owner = ident(v.code.strip_prefix("(*").and_then(|s| s.strip_suffix(')')).unwrap_or(&v.code))?.to_owned();
-            let writable = matches!(name, "get_mut" | "first_mut");
+            let writable = matches!(name, "get_mut" | "first_mut" | "last_mut");
             let (code, fallible) = match name {
-                "first" | "first_mut" if args.is_empty() => (format!("{owner}.{name}()"), false),
+                "first" | "first_mut" | "last" | "last_mut" if args.is_empty() => (format!("{owner}.{name}()"), false),
                 "get" | "get_mut" if labels == [None] || labels == [Some("index")] => {
                     let i = args.into_iter().next()?.value()?;
                     let at = if i.ty == Ty::Usize { i.code } else { format!("({}) as usize", i.code) };
@@ -588,48 +753,27 @@ impl<'p, 'a> Emitter<'p, 'a> {
         if scope.contains_key(name) {
             return None;
         }
-        let writable = self.mutable.contains(&pos);
-        // Keep the AirR root separate from its Rust spelling (e.g. (*xs)).
-        // An alias of an alias still competes with the same original owner.
-        let root = match statement.expression.first() {
-            Some((Expr::Name(base), _)) => match scope.get(base) {
-                Some(Binding::Place { owner, .. }) => Some(owner.clone()),
-                _ => Some(base.clone()),
-            },
-            _ => None,
-        };
-        let (owner, code, ty, fallible) = match operand {
-            Operand::Value(value)
-                if value.local
-                    && rust_copy(&value.ty)
-                    && !value.fallible
-                    && matches!(&statement.expression[..], [(Expr::Name(_), _), fields @ ..]
-                        if fields.iter().all(|(node, _)| matches!(node, Expr::Field(_)))) =>
+        // Keep the original owner across aliases, including dotted fields.
+        // The Rust place can have a different spelling, e.g. (*xs)[slot].
+        let (first, tail) = statement.expression.split_first()?;
+        let root = place_root(&first.0).map(|base| match scope.get(base) {
+            Some(Binding::Place { owner, .. }) => owner.clone(),
+            _ => base.to_owned(),
+        });
+        let fields = tail.iter().all(|(node, _)| matches!(node, Expr::Field(_)));
+        let (owner, place, ty, fallible) = match operand {
+            // A fixed place has no evaluation to repeat. Resolve it at each
+            // access and only borrow it when passing a reference to a call.
+            Operand::Alias(place, ty) if fields => (root?, place, ty, false),
+            Operand::Value(value) if value.local && !value.fallible && fields => {
+                (root?, Place::Fixed(value.code), value.ty, false)
+            }
+            // A local optimized to &str can still be rebound. Read it by
+            // name so each use sees its current contents.
+            Operand::BorrowedStr { value, stable: true }
+                if tail.is_empty() && scope.contains_key(&value.code) =>
             {
-                let owner = root?;
-                let exclusive = can_hold_reference(name, &owner, scope, rest);
-                // Only two writes are recorded for a single writable alias:
-                // the declaration and the alias's propagated write. Redirect
-                // remaining reads through that loan if no other alias exists.
-                let sole_writer = writable && !exclusive && value.code == owner
-                    && self.writes.get(&owner) == Some(&2)
-                    && !rest.iter().any(|s| s.reference)
-                    && !scope.values().any(|b| matches!(b, Binding::Place {owner: base, ..} if base == &owner));
-                let code = if value.code == owner && (exclusive || sole_writer) {
-                    let access = if writable { "&mut " } else { "&" };
-                    writeln!(text, "let {name} = {access}{owner};").ok()?;
-                    if sole_writer {
-                        scope.insert(owner.clone(), Binding::Place {
-                            owner: owner.clone(), code: format!("*{name}"), ty: value.ty.clone(),
-                        });
-                    }
-                    format!("*{name}")
-                } else {
-                    // A fixed field or local has no evaluation to repeat.
-                    // Only the eventual call needs an actual Rust borrow.
-                    value.code
-                };
-                (owner, code, value.ty, false)
+                (root?, Place::Text(value.code), Ty::String, false)
             }
             Operand::BorrowedStr {
                 value,
@@ -642,20 +786,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
             Operand::Element { base, at, location } => {
                 let ty = base.ty.vector_element()?;
                 let owner = root.unwrap_or_else(|| base.code.clone());
-                let code = if writable && can_hold_reference(name, &owner, scope, rest) {
-                    writeln!(text, "let {name} = {};\nlet {name} = airr_host_std::vector_storage::at_mut(&mut {}, {name}, {location})?;", at.code, base.code).ok()?;
-                    format!("*{name}")
-                } else {
-                    // Sequential aliases can still use the same checked index.
-                    writeln!(
-                        text,
-                        "let {name} = {};\nlet {name} = airr_host_std::vector_storage::index(&{}, {name}, {location})?;",
-                        at.code, base.code
-                    )
-                    .ok()?;
-                    format!("{}[{name}]", base.code)
-                };
-                (owner, code, ty, true)
+                let place = element_place(text, name, &base, &at, &location)?;
+                (owner, place, ty, true)
             }
             Operand::Slice {
                 base,
@@ -665,7 +797,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 if !can_hold_reference(name, &base.code, scope, rest) {
                     return None;
                 }
-                let (method, access) = if writable {
+                let (method, access) = if self.mutable.contains(&pos) {
                     ("slice_mut", "&mut ")
                 } else {
                     ("slice", "&")
@@ -694,11 +826,11 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     scope.insert(name.into(), Binding::SlicePlace { owner, ty });
                     return Some(fallible);
                 }
-                (owner, format!("*{name}"), ty, fallible)
+                (owner, Place::Fixed(format!("*{name}")), ty, fallible)
             }
             _ => return None,
         };
-        scope.insert(name.into(), Binding::Place { owner, code, ty });
+        scope.insert(name.into(), Binding::Place { owner, place, ty });
         Some(fallible)
     }
 

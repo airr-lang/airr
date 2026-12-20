@@ -52,7 +52,7 @@ fn snapshot(
     Ok(json!({
         "format":"airr-contract-1", "editable":names, "fixed":fixed,
         "suffix":digest(&entry.source_text.as_bytes()[next..]), "dependencies":dependencies,
-        "cfg":project.cfg.flags(), "debug":project.cfg.enabled("debug_assertions",None,false),
+        "cfg":project.cfg.cache_flags(), "debug":project.cfg.debug_assertions(),
         "policy":project.proof_policy.label(),"allowed_axioms":project.proof_policy.allowed(),
         "integer":"checked-i64", "unchecked_access":project.unchecked_access
     }))

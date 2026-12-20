@@ -34,6 +34,7 @@ impl Compiler<'_, '_> {
             Value::Struct(s, items) if s.is_box() => (Operator::BoxNew(self.owner_scope()), items),
             Value::Struct(s, items) => (Operator::Construct(s), items),
             Value::Hash(map, _, items) => {
+                let width = map.0.len();
                 let mut id = self.push(
                     module,
                     Instruction::Apply(Operator::Hash(HashOp::New(map)), vec![]),
@@ -41,12 +42,15 @@ impl Compiler<'_, '_> {
                 )?;
                 let mut entries = items.0.into_iter();
                 while let Some(key) = entries.next() {
-                    let value = entries.next().expect("checked map entry");
                     let k = self.push_constant(module, key, pos)?;
-                    let v = self.push_constant(module, value, pos)?;
+                    let mut args = vec![id, k];
+                    if width == 2 {
+                        let value = entries.next().expect("checked map entry");
+                        args.push(self.push_constant(module, value, pos)?);
+                    }
                     id = self.push(
                         module,
-                        Instruction::Apply(Operator::Hash(HashOp::Put), vec![id, k, v]),
+                        Instruction::Apply(Operator::Hash(HashOp::Put), args),
                         pos,
                     )?;
                 }
@@ -113,11 +117,13 @@ impl Destination {
             Ty::Vector(element) => self
                 .visit(&element.ty())
                 .map_err(|why| format!("Vec element -> {why}")),
-            Ty::Hash(map) if let Some(value) = map.value() => {
+            Ty::Hash(map) => {
                 self.visit(map.key())
-                    .map_err(|why| format!("HashMap key -> {why}"))?;
-                self.visit(value)
-                    .map_err(|why| format!("HashMap value -> {why}"))
+                    .map_err(|why| format!("{} key -> {why}", map.name()))?;
+                if let Some(value) = map.value() {
+                    self.visit(value).map_err(|why| format!("HashMap value -> {why}"))?;
+                }
+                Ok(())
             }
             Ty::Struct(_) if is_proof_handle(ty) => match self {
                 Self::Local => Ok(()),

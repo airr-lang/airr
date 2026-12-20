@@ -139,11 +139,26 @@ impl Compiler<'_, '_> {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        let ids = super::bind_arguments(call.name, &params, call.arguments, ids, pos)?;
-        let actual = ids
+        let mut ids = super::bind_arguments(call.name, &params, call.arguments, ids, pos)?;
+        let mut borrowed_key = None;
+        if let [receiver, key, ..] = &mut ids[..]
+            && let Ty::Hash(table) = self.steps[*receiver].ty.clone()
+            && let Some(query) = signature.hash_query()
+        {
+            project.check_hash_key(&table, pos)?;
+            let temporary = self.argument_locations(call, &params)?[1].is_none();
+            *key = self.hash_operand(module, *receiver, *key, query, temporary, pos)?;
+            if query && self.borrowed_hash_query(&table, &self.steps[*key].ty, pos)? {
+                borrowed_key = Some(table.key().clone());
+            }
+        }
+        let mut actual = ids
             .iter()
             .map(|&id| self.steps[id].ty.clone())
             .collect::<Vec<_>>();
+        if let Some(key) = &borrowed_key {
+            actual[1] = key.clone();
+        }
         if let Some(concrete) = signature.bind_text(&actual) {
             Rc::make_mut(&mut function).signature = Ok(concrete);
         }
@@ -353,7 +368,10 @@ impl Compiler<'_, '_> {
         }
         let signature = function.signature.as_ref().expect("checked Rust signature");
         let labels: Vec<_> = signature.inputs.iter().map(|(n, _)| n.as_str()).collect();
-        for ((param, ty), &input) in signature.inputs.iter().zip(&ids) {
+        for (index, ((param, ty), &input)) in signature.inputs.iter().zip(&ids).enumerate() {
+            if index == 1 && borrowed_key.is_some() {
+                continue;
+            }
             if self.steps[input].borrowed_slice {
                 let inner = match ty {
                     RustType::Mutable(inner) => inner.as_ref(),
@@ -620,6 +638,7 @@ impl Compiler<'_, '_> {
         &mut self,
         module: usize,
         body: &str,
+        start: Position,
         inputs: Option<&[(&str, bool)]>,
         output: Option<&TypeName>,
         names: &mut Locals,
@@ -706,11 +725,18 @@ impl Compiler<'_, '_> {
                 imports.push_str(&format!("#[allow(unused_imports)] use crate::r#{name};\n"));
             }
         }
-        let block = format!(
-            "// SAFETY: the author marks this Rust block unsafe in the AirR source.\n#[allow(unused_unsafe)]\nunsafe {{{body}}}"
-        );
+        let mut block = imports;
+        if !writes.is_empty() {
+            block.push_str(&bind);
+            block.push_str("((|| {\n");
+        }
+        block.push_str("// SAFETY: the author marks this Rust block unsafe in the AirR source.\n#[allow(unused_unsafe)]\nunsafe {");
+        let at = block.len();
+        block.push_str(body);
+        let body_span = Some((start, at..block.len()));
+        block.push('}');
         let (output, body) = if writes.is_empty() {
-            (result, format!("{imports}{block}"))
+            (result, block)
         } else {
             let fields = std::iter::once(result)
                 .chain(writes.iter().map(|(_, t, _)| t.clone()))
@@ -722,7 +748,7 @@ impl Compiler<'_, '_> {
                 .join(", ");
             (
                 RustType::Tuple(fields),
-                format!("{imports}{bind}((|| {{\n{block}\n}})(), {changed})"),
+                format!("{block}\n}})(), {changed})"),
             )
         };
         let mut hash = DefaultHasher::new();
@@ -747,6 +773,7 @@ impl Compiler<'_, '_> {
             },
             name,
             body: Some(body),
+            body_span,
             signature: Ok(Signature::concrete(params, output)),
             effects: Default::default(),
         };

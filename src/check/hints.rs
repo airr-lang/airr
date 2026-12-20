@@ -25,10 +25,7 @@ impl Facts {
     pub(crate) fn literal(&mut self, pos: Position, expr: &crate::parser::Expr<'_>) {
         use crate::parser::Expr;
         let value = match expr {
-            Expr::U8(n) => Some(super::Value::U8(*n)),
-            Expr::U32(n) => Some(super::Value::U32(*n)),
-            Expr::U64(n) => Some(super::Value::U64(*n)),
-            Expr::I32(n) => Some(super::Value::I32(*n)),
+            Expr::TypedNumber(value) => Some(value.clone()),
             Expr::Usize(digits) => super::usize_literal(digits, pos).ok(),
             Expr::Number { digits, negative } => super::number(digits, *negative, pos).ok(),
             Expr::Text(_) | Expr::OwnedText(_) => return self.binding(pos, true, &Ty::String),

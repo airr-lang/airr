@@ -105,6 +105,25 @@ impl Terms {
         Ok(())
     }
 
+    // Definitions shared with a checked package need the same annotations
+    // on their lambdas as well as on the public telescope.
+    fn definition_body(&mut self, path: &str, labels: &[&str]) -> Result<()> {
+        let id = self.path(path);
+        let original = self.0.declarations[&id]
+            .value()
+            .context("missing definition body")?;
+        let mut it = labels.iter();
+        let body = self
+            .label_type(original, &mut it)
+            .with_context(|| format!("missing binder in {path} body"))?;
+        ensure!(it.len() == 0, "extra binder in {path} body");
+        let Kind::Definition { value, .. } = &mut self.0.declarations[&id].kind else {
+            anyhow::bail!("expected a definition for {path}")
+        };
+        *value = body;
+        Ok(())
+    }
+
     fn basic_equations(&mut self) -> Result<()> {
         primitive::classes::data(self);
         primitive::arithmetic::basic(self, false);

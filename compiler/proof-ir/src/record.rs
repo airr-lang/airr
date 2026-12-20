@@ -5,6 +5,7 @@ use crate::*;
 
 #[derive(Default)]
 pub(crate) struct Hashes {
+    pub ignore_binder_names: bool,
     pub names: Vec<Digest>,
     pub levels: Vec<Digest>,
     pub exprs: Vec<Digest>,
@@ -123,6 +124,10 @@ impl Record {
     }
 
     pub fn write_expr(&mut self, refs: &Refs, e: &Expr) {
+        let binder = |name| match refs {
+            Refs::Content(h) if h.ignore_binder_names => NameId(0),
+            _ => name,
+        };
         match *e {
             Expr::BVar(i) => {
                 self.tag(1);
@@ -147,7 +152,7 @@ impl Record {
             }
             Expr::Lam(ref b) | Expr::Forall(ref b) => {
                 self.tag(if matches!(e, Expr::Lam(_)) { 5 } else { 6 });
-                self.name(refs, b.name);
+                self.name(refs, binder(b.name));
                 self.tag(match b.info {
                     BinderInfo::Default => 0,
                     BinderInfo::Implicit => 1,
@@ -164,7 +169,7 @@ impl Record {
                 body,
             } => {
                 self.tag(7);
-                self.name(refs, name);
+                self.name(refs, binder(name));
                 for x in [ty, value, body] {
                     self.expr(refs, x);
                 }

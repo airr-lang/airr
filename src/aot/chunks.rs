@@ -17,7 +17,7 @@ impl Chunk {
         &self,
         rust: &mut String,
         indent: &str,
-        cursor: &str,
+        cursor_field: impl Fn(usize) -> String,
         item: &str,
         width: &Step,
         mut body: impl FnMut(&mut String, LoopItem) -> Result<(), E>,
@@ -30,11 +30,7 @@ impl Chunk {
                 format!("_value{}", c.offset),
             )
         } else {
-            (
-                format!("{cursor}.0"),
-                format!("{cursor}.1"),
-                format!("{cursor}.2"),
-            )
+            (cursor_field(0), cursor_field(1), cursor_field(2))
         };
         let method = if self.cells { "as_cells" } else { "as_slice" };
         writeln!(

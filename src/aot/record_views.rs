@@ -11,7 +11,7 @@ use std::ops::Range;
 
 fn fields(ty: &Ty) -> &[Field] {
     match ty {
-        Ty::Struct(s) if s.is_tuple() || (s.0.module != "<builtin>" && s.rust_path().is_none()) => {
+        Ty::Struct(s) if s.is_tuple() || (!s.named_layout() && s.0.module != "<builtin>" && s.rust_path().is_none()) => {
             &s.0.fields
         }
         Ty::Closure(c) => &c.0.captures,

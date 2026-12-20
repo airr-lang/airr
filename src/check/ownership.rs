@@ -68,6 +68,20 @@ impl Compiler<'_, '_> {
         }
     }
 
+    pub(super) fn borrowed_parameter(&self, name: &str) -> bool {
+        self.calls
+            .last()
+            .and_then(|f| f.function)
+            .is_some_and(|id| {
+                self.project
+                    .function(id)
+                    .1
+                    .parameters
+                    .iter()
+                    .any(|p| p.name == name && (p.reference || p.mutable))
+            })
+    }
+
     pub(super) fn move_binding(
         &mut self,
         module: usize,
@@ -82,19 +96,7 @@ impl Compiler<'_, '_> {
         {
             return Ok(value);
         }
-        let borrowed = self
-            .calls
-            .last()
-            .and_then(|f| f.function)
-            .is_some_and(|id| {
-                self.project
-                    .function(id)
-                    .1
-                    .parameters
-                    .iter()
-                    .any(|p| p.name == name && (p.reference || p.mutable))
-            });
-        if borrowed {
+        if self.borrowed_parameter(name) {
             if !self.want_place && self.steps[value].ty.tensor_parts().is_some() {
                 return Err(Diagnostic::new("BorrowError", pos,
                     format!("cannot move borrowed {name}, use .clone()")));
@@ -586,19 +588,7 @@ impl Compiler<'_, '_> {
             self.require_owner(names.values[name], pos, module);
             name.into()
         };
-        if self
-            .calls
-            .last()
-            .and_then(|f| f.function)
-            .is_some_and(|id| {
-                self.project
-                    .function(id)
-                    .1
-                    .parameters
-                    .iter()
-                    .any(|p| p.name == name && (p.reference || p.mutable))
-            })
-        {
+        if self.borrowed_parameter(name) {
             return Err(Diagnostic::new(
                 "OwnershipError",
                 pos,

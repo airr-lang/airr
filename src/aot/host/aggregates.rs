@@ -1,18 +1,50 @@
 use super::*;
-use crate::value::EnumType;
+use crate::value::{EnumType, RecordType};
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use super::airr::identifier::valid_identifier;
 
 fn enum_path(layout: &EnumType) -> String {
+    type_path(&layout.0.module, &layout.0.name, &[])
+}
+
+fn type_path(module: &str, name: &str, arguments: &[Ty]) -> String {
     // Declarations with the same AirR name in different modules are distinct.
     let mut hash = DefaultHasher::new();
-    layout.0.module.hash(&mut hash);
+    module.hash(&mut hash);
     // REPL submissions may first use different enums from one AirR module.
     // Publish their definitions independently so prior TypeIds stay valid.
-    layout.0.name.hash(&mut hash);
-    format!("types_{:x}::r#{}", hash.finish(), layout.0.name)
+    name.hash(&mut hash);
+    // Each concrete record gets its own fields and trait implementations,
+    // including when a type parameter never appears in a field.
+    if !arguments.is_empty() {
+        arguments.hash(&mut hash);
+    }
+    format!("types_{:x}::{}", hash.finish(), identifier(name))
+}
+
+fn identifier(name: &str) -> String {
+    if crate::aot::structured::ident(name).is_some() { name.to_owned() } else { format!("r#{name}") }
+}
+
+pub(super) fn record_path(s: &RecordType) -> Option<String> {
+    s.named_layout().then(|| type_path(&s.0.module, &s.0.name, &s.0.arguments))
+}
+
+pub(super) fn field(s: &RecordType, index: usize) -> String {
+    let name = &s.0.fields[index].name;
+    if s.named_layout() && valid_identifier(name) { identifier(name) } else { index.to_string() }
+}
+
+pub(super) fn construct(s: &RecordType, values: Vec<String>) -> String {
+    let Some(path) = record_path(s) else { return tuple(values) };
+    if s.0.fields.first().is_some_and(|f| f.name == "0") {
+        return format!("{path}({})", values.join(", "));
+    }
+    let fields = values.into_iter().enumerate()
+        .map(|(i, v)| format!("{}: {v}", field(s, i))).collect::<Vec<_>>();
+    format!("{path} {{ {} }}", fields.join(", "))
 }
 
 fn fields(layout: &EnumType) -> impl Iterator<Item = &Ty> {
@@ -37,14 +69,16 @@ pub(super) fn enum_type(layout: &EnumType, vector: VectorStorage) -> Option<Stri
 }
 
 pub(super) fn declarations(
+    project: &Project<'_>,
     program: &Checked,
     rust: &mut String,
     features: &mut BTreeSet<&'static str>,
     mut published: Option<&mut BTreeSet<String>>,
-) {
+) -> Result<(), Diagnostic> {
+    // A type can occur only inside the key of an empty map.
     fn visit(
         ty: &Ty,
-        defs: &mut BTreeMap<String, BTreeMap<String, EnumType>>,
+        defs: &mut BTreeMap<String, Ty>,
         seen: &mut HashSet<EnumType>,
         features: &mut BTreeSet<&'static str>,
     ) {
@@ -61,18 +95,16 @@ pub(super) fn declarations(
                     return;
                 }
                 if option_item(ty).is_none() && result_items(ty).is_none() {
-                    let path = enum_path(e);
-                    let (module, name) = path.split_once("::").unwrap();
-                    defs.entry(module.into())
-                        .or_default()
-                        .entry(name.into())
-                        .or_insert_with(|| e.clone());
+                    defs.insert(enum_path(e), ty.clone());
                 }
                 for child in fields(e) {
                     visit(child, defs, seen, features);
                 }
             }
             Ty::Struct(s) => {
+                if let Some(path) = record_path(s) {
+                    defs.insert(path, ty.clone());
+                }
                 for f in &s.0.fields {
                     visit(&f.ty, defs, seen, features);
                 }
@@ -98,20 +130,53 @@ pub(super) fn declarations(
             visit(&step.ty, &mut defs, &mut seen, features);
         }
     }
-    for (module, enums) in defs {
+    // A handwritten trait method can construct additional types that never
+    // occur in the caller, including the hasher's own storage.
+    let mut emitted = BTreeSet::new();
+    while let Some((path, ty)) = defs.pop_first() {
+        if !emitted.insert(path.clone()) {
+            continue;
+        }
+        let (module, name) = path.split_once("::").unwrap();
         if let Some(names) = published.as_deref_mut() {
-            if !names.insert(module.clone()) {
+            if !names.insert(module.to_owned()) {
                 continue;
             }
             rust.push_str("pub ");
         }
         writeln!(rust, "mod {module} {{").unwrap();
-        for (name, e) in enums {
-            if !valid_identifier(&e.0.name)
-                || e.0.variants.iter().any(|v| !valid_identifier(&v.name))
-            {
-                continue;
+        let mut derives = project.structural_derives(&ty);
+        if matches!(&ty, Ty::Struct(s) if !s.0.arguments.is_empty()) {
+            // A generic derive is conditional. For example Key<f64> can be
+            // printed even though Key<T> only provides Eq when T does.
+            let supports = |name| project.implements_key_trait(&ty, name, crate::diagnostic::Position::START);
+            derives.partial_eq = derives.partial_eq && supports("PartialEq")?;
+            derives.eq = derives.eq && supports("Eq")?;
+            derives.hash = derives.hash && supports("Hash")?;
+        }
+        let derives = derives.rust().replace('\n', "\n    ");
+        if let Ty::Struct(s) = &ty {
+            // Result and long arrays have no blanket Default impl. Use the
+            // same initializers as local variables for these storage slots.
+            let initial = s.0.fields.iter().map(|f| initial_value(&f.ty)).collect::<Vec<_>>();
+            let simple = initial.iter().all(|v| v == "Default::default()");
+            let init = if simple { ", Default" } else { "" };
+            writeln!(rust, "    use super::*;\n    {derives}#[derive(Clone{init})]").unwrap();
+            let fields = s.0.fields.iter().map(|f| rust_type(&f.ty).ok_or_else(|| Diagnostic::compiler("unsupported record field"))).collect::<Result<Vec<_>, _>>()?;
+            if s.0.fields.first().is_some_and(|f| f.name == "0") {
+                writeln!(rust, "    pub struct {name}(pub {});", fields.join(", pub ")).unwrap();
+            } else {
+                writeln!(rust, "    pub struct {name} {{").unwrap();
+                for (i, t) in fields.iter().enumerate() {
+                    writeln!(rust, "        pub {}: {t},", field(s, i)).unwrap();
+                }
+                rust.push_str("    }\n");
             }
+            if !simple {
+                let value = construct(s, initial);
+                writeln!(rust, "    impl Default for {name} {{ fn default() -> Self {{ {value} }} }}").unwrap();
+            }
+        } else if let Ty::Enum(e) = &ty {
             let params: Vec<_> = (0..fields(&e).count()).map(|i| format!("T{i}")).collect();
             let generics = |p: &[String]| {
                 if p.is_empty() {
@@ -123,7 +188,7 @@ pub(super) fn declarations(
             let args = generics(&params);
             writeln!(
                 rust,
-                "    #[derive(Clone, PartialEq)]\n    pub enum {name}{args} {{"
+                "    {derives}#[derive(Clone)]\n    pub enum {name}{args} {{"
             )
             .unwrap();
             let mut off = 0;
@@ -162,7 +227,22 @@ pub(super) fn declarations(
             }
         }
         rust.push_str("}\n");
+        let mut register = |method: &Checked| {
+            for frame in method.frames() {
+                for step in &frame.steps {
+                    visit(&step.ty, &mut defs, &mut seen, features);
+                }
+            }
+        };
+        if let Ty::Struct(_) = &ty {
+            super::maps::implementations(project, &ty, &path, rust, &mut register)?;
+        } else if let Ty::Enum(e) = &ty && e.0.arguments.is_empty()
+            && let Some(concrete) = rust_type(&ty)
+        {
+            super::maps::implementations(project, &ty, &concrete, rust, &mut register)?;
+        }
     }
+    Ok(())
 }
 
 pub(in crate::aot) fn variant(ty: &Ty, tag: usize) -> Option<String> {
@@ -253,6 +333,24 @@ pub(super) fn display(ty: &Ty, value: &str, vector: VectorStorage) -> Option<Str
             format!("format_args!(\"ref {{}}\", {item})")
         }
         Ty::Null => "\"NULL\"".into(),
+        Ty::Hash(table) => {
+            // Match Value::fmt for both print and assertion diagnostics. Byte
+            // keys are stored as Vec<u8> regardless of the vector strategy.
+            let key = match table.key() {
+                Ty::Vector(crate::value::Element::U8) | Ty::ByteView => r#"format_args!("{:?}", key)"#.to_owned(),
+                ty => display(ty, "key", vector)?,
+            };
+            let entry = if let Some(ty) = table.value() {
+                let item = display(ty, "item", vector)?;
+                format!(r#"|(key, item)| format!("{{}} => {{}}", {key}, {item})"#)
+            } else {
+                format!(r#"|key| format!("{{}}", {key})"#)
+            };
+            format!(
+                r#"format!("{}({{}})", ({value}).iter().map({entry}).collect::<Vec<_>>().join(", "))"#,
+                table.name()
+            )
+        }
         Ty::Vector(el) => {
             let items = if scalar_vector(ty)
                 && matches!(vector, VectorStorage::Owned | VectorStorage::Snapshot)
@@ -312,7 +410,7 @@ pub(super) fn display(ty: &Ty, value: &str, vector: VectorStorage) -> Option<Str
         Ty::Struct(s) if s.is_tuple() || s.0.module != "<builtin>" => {
             let fields: Vec<_> = s.0.fields.iter().map(|f| f.ty.clone()).collect();
             let names: Vec<_> = (0..fields.len())
-                .map(|i| format!("&({value}).{i}"))
+                .map(|i| format!("&({value}).{}", field(s, i)))
                 .collect();
             let start = if s.is_tuple() {
                 "(".into()

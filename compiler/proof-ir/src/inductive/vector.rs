@@ -3,7 +3,7 @@ use super::*;
 /// D (α : Type u) : Nat → Type u, with a fixed element type and a
 /// predecessor carried explicitly by the nonempty constructor.
 pub fn emit_vector(path: &str, variants: [ListConstructor<'_>; 2]) -> Result<String> {
-    emit(path, variants, None)
+    emit(path, variants, None, BinderInfo::Default)
 }
 
 pub fn emit_vector_head(
@@ -11,13 +11,22 @@ pub fn emit_vector_head(
     variants: [ListConstructor<'_>; 2],
     name: &str,
 ) -> Result<String> {
-    emit(path, variants, Some(name))
+    emit(path, variants, Some(name), BinderInfo::Default)
+}
+
+pub fn emit_vector_head_implicit(
+    path: &str,
+    variants: [ListConstructor<'_>; 2],
+    name: &str,
+) -> Result<String> {
+    emit(path, variants, Some(name), BinderInfo::Implicit)
 }
 
 fn emit(
     path: &str,
     variants: [ListConstructor<'_>; 2],
     definition: Option<&str>,
+    length_info: BinderInfo,
 ) -> Result<String> {
     use BinderInfo::{Default, Implicit};
     use ListConstructor::*;
@@ -94,7 +103,7 @@ fn emit(
     let body = b.binder(head, v[4], body, Default, true);
     let mut rhs = [v[1 - nil]; 2];
     rhs[cons] = b.binder(k, nat.data, body, Default, true);
-    let rules = std::array::from_fn(|i| {
+    let rules: [_; 2] = std::array::from_fn(|i| {
         let mut body = rhs[i];
         for j in [1, 0] {
             body = b.binder(names[j], minors[j], body, Default, true);
@@ -156,7 +165,7 @@ fn emit(
         let mut ty = v[2];
         for (label, domain, info) in [
             (t, input, Default),
-            (n, nat.data, Default),
+            (n, nat.data, length_info),
             (alpha, sort, Implicit),
         ] {
             ty = b.binder(label, domain, ty, info, false);

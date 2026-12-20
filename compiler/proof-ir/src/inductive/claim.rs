@@ -12,7 +12,7 @@ fn formula<'a>(
     input: &mut &'a [ProofPath],
     depth: usize,
     scope: &mut Vec<Binding<'a>>,
-    generics: (&[&str], &[(NameId, ExprId)]),
+    types: &domains::Domains<'_>,
     atom: &impl Fn(&mut Builder, &[ProofPath], &[Binding<'_>]) -> Result<ExprId>,
 ) -> Result<ExprId> {
     ensure!(depth <= 64, "too many nested implications or connectives");
@@ -24,7 +24,19 @@ fn formula<'a>(
         let (domain, rest) = args.split_at(ProofPath::term_len(args)?);
         ensure!(head.arity == 3 && variable.arity == 0, "invalid quantifier");
         let proof_domain = domain[0].is_proof_domain();
-        if !proof_domain && let Some(part) = ProofPath::unknown_domain(domain, generics.0)? {
+        // A family application B(a) is checked against the actual local
+        // declaration by polymorphic_atom, with earlier binders in scope.
+        let family_level = types
+            .locals
+            .get(&domain[0].text)
+            .filter(|_| domain[0].arity == 1)
+            .and_then(|&i| b.family_type(types.telescope[i].1))
+            .map(|(_, u)| u);
+        if !proof_domain
+            && !types.is_container(domain)
+            && family_level.is_none()
+            && let Some(part) = ProofPath::unknown_domain(domain, types.generics)?
+        {
             anyhow::bail!("unknown quantifier domain {}", part.text);
         }
         ensure!(
@@ -33,17 +45,26 @@ fn formula<'a>(
             variable.text
         );
         *input = rest;
-        let ty = formula(b, &mut &domain[..], depth + 1, scope, generics, atom)?;
+        let (ty, family_level) = if types.is_container(domain) {
+            let (u, ty) = types.element(b, domain, scope, 0)?;
+            (ty, Some(b.level(Level::Succ(u))))
+        } else {
+            (
+                formula(b, &mut &domain[..], depth + 1, scope, types, atom)?,
+                family_level,
+            )
+        };
         let name = b.name(NameId(0), &variable.text);
         scope.push(Some((&variable.text, ty)));
-        let body = formula(b, input, depth + 1, scope, generics, atom)?;
+        let body = formula(b, input, depth + 1, scope, types, atom)?;
         scope.pop();
         let kind = match head.text.as_str() {
             ProofPath::STRICT_FORALL => Quantifier::StrictForall,
             ProofPath::FORALL => Quantifier::Forall,
             _ if proof_domain => Quantifier::ExistsAt(LevelId(0)),
-            _ if let Some(i) = generics.0.iter().position(|&s| s == domain[0].text)
-                && let Expr::Sort(u) = b.exprs[generics.1[i].1.0] =>
+            _ if let Some(u) = family_level => Quantifier::ExistsAt(u),
+            _ if let Some(i) = types.generics.iter().position(|&s| s == domain[0].text)
+                && let Expr::Sort(u) = b.exprs[types.telescope[i].1.0] =>
             {
                 Quantifier::ExistsAt(u)
             }
@@ -54,8 +75,8 @@ fn formula<'a>(
     if let Some(name) = head.connective() {
         ensure!(head.arity == 2, "invalid connective");
         *input = &input[1..];
-        let lhs = formula(b, input, depth + 1, scope, generics, atom)?;
-        let rhs = formula(b, input, depth + 1, scope, generics, atom)?;
+        let lhs = formula(b, input, depth + 1, scope, types, atom)?;
+        let rhs = formula(b, input, depth + 1, scope, types, atom)?;
         let name = b.path(name)?;
         let op = b.node(Expr::Const(name, Box::new([])));
         return Ok(b.apply(op, &[lhs, rhs]));
@@ -63,25 +84,34 @@ fn formula<'a>(
     if head.text == ProofPath::IMPLIES {
         ensure!(head.arity == 2, "invalid implication");
         *input = &input[1..];
-        let premise = formula(b, input, depth + 1, scope, generics, atom)?;
+        let premise = formula(b, input, depth + 1, scope, types, atom)?;
         scope.push(None);
-        let result = formula(b, input, depth + 1, scope, generics, atom)?;
+        let result = formula(b, input, depth + 1, scope, types, atom)?;
         scope.pop();
         return Ok(b.pi(NameId(0), premise, result));
     }
     let (tokens, rest) = input.split_at(ProofPath::term_len(input)?);
     *input = rest;
+    if head.text == ProofPath::FIN && tokens.iter().any(|p| p.is_list_term() || p.is_sigma_term()) {
+        let n = b.scoped_term(&tokens[1..], types, scope, types.nat, None)?;
+        let name = b.path("Fin")?;
+        let fin = b.node(Expr::Const(name, Box::new([])));
+        return Ok(b.apply(fin, &[n]));
+    }
+    if types.is_container(tokens) {
+        return Ok(types.element(b, tokens, scope, 0)?.1);
+    }
     if matches!(
         head.text.as_str(),
         ProofPath::FUNCTION | ProofPath::PRODUCT | ProofPath::SET
     ) {
         let mut args = &tokens[1..];
-        let domain = formula(b, &mut args, depth + 1, scope, generics, atom)?;
+        let domain = formula(b, &mut args, depth + 1, scope, types, atom)?;
         if head.text == ProofPath::SET {
             let set = if let Expr::BVar(j) = b.exprs[domain.0]
-                && let Some(i) = (generics.1.len() + scope.len()).checked_sub(j as usize + 1)
-                && i < generics.0.len()
-                && let Expr::Sort(u) = b.exprs[generics.1[i].1.0]
+                && let Some(i) = (types.telescope.len() + scope.len()).checked_sub(j as usize + 1)
+                && i < types.generics.len()
+                && let Expr::Sort(u) = b.exprs[types.telescope[i].1.0]
                 && let Level::Succ(base) = b.levels[u.0]
             {
                 let set = b.path("Set")?;
@@ -92,12 +122,12 @@ fn formula<'a>(
             return Ok(b.apply(set, &[domain]));
         }
         if head.text == ProofPath::PRODUCT {
-            let second = formula(b, &mut args, depth + 1, scope, generics, atom)?;
+            let second = formula(b, &mut args, depth + 1, scope, types, atom)?;
             let prod = b.product_const("Prod")?;
             return Ok(b.apply(prod, &[domain, second]));
         }
         scope.push(None);
-        let codomain = formula(b, &mut args, depth + 1, scope, generics, atom)?;
+        let codomain = formula(b, &mut args, depth + 1, scope, types, atom)?;
         scope.pop();
         let name = b.name(NameId(0), ProofPath::FUNCTION);
         return Ok(b.pi(name, domain, codomain));
@@ -107,14 +137,7 @@ fn formula<'a>(
         let mut domains = Vec::new();
         for _ in 0..head.arity {
             let (domain, rest) = args.split_at(ProofPath::term_len(args)?);
-            domains.push(formula(
-                b,
-                &mut &domain[..],
-                depth + 1,
-                scope,
-                generics,
-                atom,
-            )?);
+            domains.push(formula(b, &mut &domain[..], depth + 1, scope, types, atom)?);
             scope.push(None);
             args = rest;
         }
@@ -126,6 +149,46 @@ fn formula<'a>(
         return Ok(ty);
     }
     atom(b, tokens, scope)
+}
+
+// A relation argument such as |x, y| !(x == y) can introduce new
+// locals. Reopen formulas in that telescope, using the same domain and
+// operator rules as the surrounding statement.
+fn proposition_in_scope(
+    b: &mut Builder,
+    mut input: &[ProofPath],
+    depth: usize,
+    types: &domains::Domains<'_>,
+    atom: &impl Fn(
+        &mut Builder,
+        &[ProofPath],
+        &[Binding<'_>],
+        &IndexMap<String, usize>,
+        &[(NameId, ExprId)],
+        &refine::Annotation<'_>,
+    ) -> Result<ExprId>,
+) -> Result<ExprId> {
+    ensure!(depth <= 16, "nested predicate argument limit exceeded");
+    let predicate = |b: &mut Builder,
+                     body: &[ProofPath],
+                     locals: &IndexMap<String, usize>,
+                     telescope: &[(NameId, ExprId)]| {
+        let inner = domains::Domains {
+            locals,
+            telescope,
+            ..*types
+        };
+        proposition_in_scope(b, body, depth + 1, &inner, atom)
+    };
+    let ty = formula(b, &mut input, 0, &mut vec![], types, &|b, tokens, scope| {
+        if tokens[0].text == ProofPath::PERM || tokens[0].text.starts_with("#relation:") {
+            let prop = b.node(Expr::Sort(LevelId(0)));
+            return b.scoped_term(tokens, types, scope, prop, Some(&predicate));
+        }
+        atom(b, tokens, scope, types.locals, types.telescope, &predicate)
+    })?;
+    ensure!(input.is_empty(), "unexpected proposition argument");
+    Ok(ty)
 }
 
 impl Pending {
@@ -273,8 +336,26 @@ impl Pending {
         context: impl FnMut(&str, &ProofCall, Refinement) -> Result<(Refinement, Result<(), String>)>,
         observe: impl FnMut(&str, StepEvent<'_>, &dyn Fn() -> ProofState),
     ) -> Result<Self> {
-        Self::elaborate(
+        Self::with_imported_definitions(
             items, folds, library, None, options, assist, select, context, observe,
+        )
+    }
+
+    /// Resolve package definitions separately from the optional Real foundation.
+    /// A declaration requires both an explicit source reference and a kernel check.
+    pub fn with_imported_definitions(
+        items: &[(String, Claim<'_>)],
+        folds: &BTreeMap<String, NatDefinition>,
+        library: Option<&Pending>,
+        imports: Option<&Pending>,
+        options: ProofOptions,
+        assist: Option<LeanAssist<'_>>,
+        select: impl FnMut(&str, &ProofPath, Pending) -> Result<Option<usize>>,
+        context: impl FnMut(&str, &ProofCall, Refinement) -> Result<(Refinement, Result<(), String>)>,
+        observe: impl FnMut(&str, StepEvent<'_>, &dyn Fn() -> ProofState),
+    ) -> Result<Self> {
+        Self::elaborate(
+            items, folds, library, imports, None, options, assist, select, context, observe,
         )
     }
 
@@ -289,6 +370,7 @@ impl Pending {
             items,
             &BTreeMap::new(),
             None,
+            None,
             Some(seed),
             AxiomPolicy::AirrStrict.into(),
             None,
@@ -302,6 +384,7 @@ impl Pending {
         items: &[(String, Claim<'_>)],
         folds: &BTreeMap<String, NatDefinition>,
         library: Option<&Pending>,
+        imports: Option<&Pending>,
         seed: Option<Builder>,
         options: ProofOptions,
         assist: Option<LeanAssist<'_>>,
@@ -341,7 +424,8 @@ impl Pending {
                 let env = library.context("Real requires a Mathlib import (use mathlib::Real)")?;
                 Builder {
                     library_terms: env.exprs.len(),
-                    implicit_claims: HashSet::new(),
+                    implicit_claims: Default::default(),
+                    source_functions: Default::default(),
                     operators: Default::default(),
                     names: env.names.clone(),
                     levels: env.levels.clone(),
@@ -370,15 +454,85 @@ impl Pending {
             let (eq, refl) = b.equality()?;
             (b, nat, eq, refl)
         };
+        if layer < LibraryLayer::Order && needs(ProofPath::is_equality_rule) {
+            // An equality proof should not also introduce unrelated LE/LT
+            // recursors. Their binder labels can differ across Lean exports.
+            let rules = Pending::order_library()?;
+            let roots =
+                ["Eq.symm", "Eq.trans"].map(|s| rules.find(s).expect("checked order rule").name);
+            b = Builder::from(
+                rules.extend_selected(b.pending(), rules.required_declarations(roots))?,
+            );
+        }
         let one = b
             .levels
             .iter()
             .position(|l| matches!(l, Level::Succ(LevelId(0))))
             .map(LevelId)
             .unwrap_or_else(|| b.level(Level::Succ(LevelId(0))));
+        for op in items
+            .iter()
+            .flat_map(|(_, c)| c.terms())
+            .filter_map(ProofPath::option_operation)
+        {
+            b.option_operation(op)?;
+        }
+        for op in items
+            .iter()
+            .flat_map(|(_, c)| c.terms())
+            .filter_map(ProofPath::branch_operation)
+        {
+            b.branch_operation(op)?;
+        }
         let perm = needs(|p| p.text == ProofPath::PERM || p.text.starts_with("List::Perm::"));
-        if perm || needs(|p| p.text == ProofPath::LIST || p.is_list_term()) {
+        let vectors = needs(|p| p.text == ProofPath::VECTOR || p.vector_operation().is_some());
+        let queues = needs(|p| p.text == ProofPath::QUEUE || p.queue_operation().is_some());
+        let cursors = needs(|p| p.text == ProofPath::CURSOR || p.cursor_operation().is_some());
+        let slicing = needs(|p| p.text == "Slice::slice");
+        let slice_size = needs(|p| p.text == "Slice::size");
+        if needs(|p| p.standard_range_family() == Some("Range")) {
+            b.legacy_range(
+                nat.data,
+                one,
+                needs(|p| p.text == "Range::size"),
+                needs(|p| p.text == "Range::mem"),
+            )?;
+        }
+        if needs(|p| p.standard_range_family() == Some("Slice")) {
+            b.slice_family()?;
+        }
+        for r in items
+            .iter()
+            .flat_map(|(_, c)| c.terms())
+            .filter_map(ProofPath::interval)
+        {
+            b.interval_family(r)?;
+        }
+        let arrays = vectors
+            || slicing
+            || slice_size
+            || needs(|p| {
+                p.text == ProofPath::ARRAY
+                    || p.text == "Queue::to_array"
+                    || p.index_dependency()
+                        .is_some_and(|op| !op.starts_with("AirR.List."))
+            });
+        if perm
+            || arrays
+            || queues
+            || cursors
+            || needs(|p| p.text == ProofPath::LIST || p.is_list_term())
+        {
             b.list_family(perm)?;
+            if arrays {
+                b.array_family()?;
+            }
+            if slicing {
+                b.index_operation("AirR.Array.extract")?;
+            }
+            if slicing || slice_size {
+                b.index_operation("AirR.Array.size")?;
+            }
             if needs(|p| p.text == "List::length") {
                 b.list_length()?;
             }
@@ -388,20 +542,97 @@ impl Pending {
             if needs(|p| p.text == "List::map") {
                 b.list_map()?;
             }
-            for op in items
-                .iter()
-                .flat_map(|(_, c)| c.terms())
-                .filter_map(ProofPath::list_operation)
-            {
-                b.list_operation(op)?;
+            for p in items.iter().flat_map(|(_, c)| c.terms()) {
+                if let Some(op) = p.list_operation() {
+                    b.list_operation(op)?;
+                } else if let Some(op) = p.index_dependency() {
+                    b.index_operation(op)?;
+                }
             }
+        }
+        if queues {
+            b.queue_family()?;
+        }
+        if cursors {
+            b.cursor_family()?;
+        }
+        if queues || cursors {
+            for p in items.iter().flat_map(|(_, c)| c.terms()) {
+                if let Some(op) = p.queue_operation() {
+                    b.queue_operation(op)?;
+                } else if let Some(op) = p.cursor_operation() {
+                    b.cursor_operation(op)?;
+                }
+            }
+        }
+        let mut relations = std::collections::BTreeMap::new();
+        for (path, shape) in items.iter().flat_map(|(_, c)| &c.relations) {
+            if let Some(previous) = relations.insert(path, shape) {
+                ensure!(previous == shape, "conflicting declarations for {path}");
+            } else {
+                shape.build(&mut b, path)?;
+            }
+        }
+        // Function domains and codomains compare scalar types by ExprId.
+        // Share the Bool node just as we do for Nat and Int.
+        let boolean = if needs(|p| p.text == "Bool") {
+            let name = b.path("Bool")?;
+            Some(b.node(Expr::Const(name, Box::new([]))))
+        } else {
+            None
+        };
+        if needs(|p| p.text == "Prod::beq") {
+            b.product_comparison()?;
+        }
+        if needs(|p| p.text == "Bool::and") {
+            b.bool_and()?;
         }
         if needs(|p| p.text == "Bool::dichotomy") {
             b.bool_dichotomy()?;
         }
-        if needs(|p| matches!(p.text.as_str(), ProofPath::FIN | "Fin::mk" | ".is_lt")) {
+        if needs(|p| p.text == "Bool::false_ne_true") {
+            b.bool_false_ne_true()?;
+        }
+        if vectors || needs(|p| matches!(p.text.as_str(), ProofPath::FIN | "Fin::mk" | ".is_lt")) {
             b.fin_family(nat.data, one)?;
         }
+        if vectors {
+            b.sized_vector(nat.data, one)?;
+            for p in items.iter().flat_map(|(_, c)| c.terms()) {
+                if let Some(op) = p.vector_operation() {
+                    b.vector_operation(op)?;
+                } else if p.overloaded_index() {
+                    b.vector_operation(if p.checked_read() {
+                        "AirR.Vector.getElem"
+                    } else {
+                        "AirR.Vector.getElemOpt"
+                    })?;
+                }
+            }
+        }
+        let tables = needs(ProofPath::uses_table);
+        let word = if tables || needs(|p| p.text == "UInt64" || p.word_operation().is_some()) {
+            let mixed = needs(|p| p.mixed_hash().is_some());
+            let convert =
+                mixed || needs(|p| matches!(p.text.as_str(), "UInt64::ofNat" | "Bool::hash"));
+            let word = b.uint64(nat.data, one, convert)?;
+            if tables {
+                b.hash_tables(word)?;
+            }
+            if mixed {
+                b.mix_hash(word)?;
+                for op in items
+                    .iter()
+                    .flat_map(|(_, c)| c.terms())
+                    .filter_map(ProofPath::mixed_hash)
+                {
+                    b.container_hash(op, word)?;
+                }
+            }
+            Some(word)
+        } else {
+            None
+        };
         let eq = b.node(Expr::Const(eq, Box::new([one])));
         let refl = b.node(Expr::Const(refl, Box::new([one])));
         let (add, mul, integers) = if arithmetic {
@@ -428,29 +659,52 @@ impl Pending {
         let prop = b.node(Expr::Sort(LevelId(0)));
 
         let sort = b.node(Expr::Sort(one));
+        if needs(|p| p.imported_definition().is_some() || p.imported_class().is_some()) {
+            let env = imports.context("missing imported proof definitions")?;
+            let roots = items.iter().flat_map(|(path, claim)| {
+                claim.terms().filter_map(move |p| {
+                    let name = p.imported_definition().or_else(|| p.imported_class())?;
+                    Some((path.as_str(), name, p.imported_class().is_some()))
+                })
+            });
+            let deps = env.definition_closure(roots, &options)?;
+            b = Builder::from(env.extend_selected(b.pending(), deps)?);
+        }
         let mut generic = HashSet::new();
         for (i, (path, claim)) in items.iter().enumerate() {
             if bootstrap {
                 b.library_terms = b.exprs.len();
             }
             b.operators.clone_from(&claim.operators);
+            b.source_functions.clear();
+            for (key, function) in &claim.functions {
+                let template = b.source_function(function)?;
+                b.source_functions.insert(key.clone(), template);
+            }
             let name = b.path(path)?;
             let mut telescope = vec![];
             let mut locals = IndexMap::new();
             let mut levels = Vec::new();
-            for (index, &param) in claim.generics.iter().enumerate() {
+            let mut slot = 0;
+            let mut next_sort = |b: &mut Builder| -> Result<ExprId> {
+                let i = claim.param_sort.universe(slot)?;
+                while levels.len() <= i {
+                    levels.push(b.name(NameId(0), &format!("u_{}", levels.len() + 1)));
+                }
+                let mut level = b.level(Level::Param(
+                    *levels.get(i).context("invalid universe slot")?,
+                ));
+                if claim.param_sort.is_type(slot) {
+                    level = b.level(Level::Succ(level));
+                }
+                slot += 1;
+                Ok(b.node(Expr::Sort(level)))
+            };
+            for &param in &claim.generics {
                 generic.insert(name);
                 locals.insert(param.to_owned(), telescope.len());
                 let ty = if claim.param_sort != ParameterSort::Fixed {
-                    let u = b.name(NameId(0), &format!("u_{}", index + 1));
-                    levels.push(u);
-                    let level = b.level(Level::Param(u));
-                    let level = if claim.param_sort == ParameterSort::Type {
-                        b.level(Level::Succ(level))
-                    } else {
-                        level
-                    };
-                    b.node(Expr::Sort(level))
+                    next_sort(&mut b)?
                 } else {
                     sort
                 };
@@ -518,16 +772,18 @@ impl Pending {
                         match text {
                             "Nat" => nat.data,
                             "Int" => integers.context("missing Int library")?.0,
-                            "Bool" => {
-                                let name = b.path("Bool")?;
-                                b.node(Expr::Const(name, Box::new([])))
-                            }
+                            "Bool" => boolean.context("missing Bool library")?,
+                            "UInt64" => word.context("missing UInt64 library")?,
                             "Real" => b.real_type()?,
                             "Prop" => prop,
                             ProofPath::SET => b.set_const("Set")?,
                             ProofPath::PRODUCT => b.product_const("Prod")?,
-                            ProofPath::FALSE => {
-                                let name = b.path("False")?;
+                            ProofPath::TRUE | ProofPath::FALSE => {
+                                let name = b.path(if text == ProofPath::TRUE {
+                                    "True"
+                                } else {
+                                    "False"
+                                })?;
                                 b.node(Expr::Const(name, Box::new([])))
                             }
                             "==" => b.apply(eq, &[carrier]),
@@ -571,69 +827,100 @@ impl Pending {
                 ensure!(stack.len() == 1, "invalid application");
                 Ok(stack[0])
             };
+            let containers = claim.binders.iter().any(|(_, ty)| {
+                ty[0].is_container_type()
+                    || (ty[0].text == ProofPath::PRODUCT
+                        && ty.iter().any(ProofPath::is_container_type))
+            });
+            let atom = |b: &mut Builder,
+                        atom: &[ProofPath],
+                        scope: &[Binding<'_>],
+                        locals: &IndexMap<String, usize>,
+                        telescope: &[(NameId, ExprId)],
+                        predicate: &refine::Annotation<'_>| {
+                let terms = b.resolve_operators(atom, locals, telescope, scope)?;
+                let atom = terms.as_ref();
+                if (claim.param_sort != ParameterSort::Fixed
+                    || containers
+                    || atom.iter().any(|p| {
+                        p.imported_definition().is_some()
+                            || p.source_function().is_some()
+                            || p.builtin_application().is_some()
+                            || (atom[0].text == "=="
+                                && (p.is_prop_operand() || p.is_partial_set_map()))
+                            || p.is_list_term()
+                            || p.is_variant_term()
+                            || matches!(p.text.as_str(), "Nat::beq" | "Prod::beq")
+                            || p.word_operation().is_some()
+                            || p.table_operation().is_some()
+                            || p.text.starts_with("Bool::")
+                    }))
+                    && let Some(id) = b
+                        .polymorphic_atom(atom, locals, telescope, scope, nat.data, Some(predicate))
+                        .map_err(|e| refine::locate_import(e, path))?
+                {
+                    return Ok(id);
+                }
+                if let Some(id) = b.typed_relation(atom, locals, telescope, scope, nat.data, eq)? {
+                    return Ok(id);
+                }
+                if (atom[0].is_refined()
+                    || atom[0].is_set_relation()
+                    || matches!(atom[0].text.as_str(), "==" | "<" | "<=")
+                    || atom[0].arity > 0
+                        && (locals.contains_key(&atom[0].text)
+                            || scope.iter().flatten().any(|(s, _)| *s == atom[0].text)))
+                    && let Some(id) =
+                        sets::relation(b, atom, locals, telescope, scope, nat.data, eq)?
+                {
+                    return Ok(id);
+                }
+                term(b, atom, locals, telescope, scope)
+            };
             let proposition = |b: &mut Builder,
-                               mut input: &[ProofPath],
+                               input: &[ProofPath],
                                locals: &IndexMap<String, usize>,
                                telescope: &[(NameId, ExprId)]| {
-                let ty = formula(
+                proposition_in_scope(
                     b,
-                    &mut input,
+                    input,
                     0,
-                    &mut vec![],
-                    (&claim.generics, telescope),
-                    &|b, atom, scope| {
-                        if atom[0].text == ProofPath::LIST {
-                            return b.list_domain(
-                                &atom[1..],
-                                locals,
-                                telescope,
-                                scope,
-                                nat.data,
-                                integers.map(|t| t.0),
-                            );
-                        }
-                        if atom[0].text == ProofPath::PERM {
-                            return b.list_permutation(atom, locals, telescope, scope, nat.data);
-                        }
-                        let terms = b.resolve_operators(atom, locals, telescope, scope)?;
-                        let atom = terms.as_ref();
-                        if (claim.param_sort != ParameterSort::Fixed
-                            || atom
-                                .iter()
-                                .any(|p| p.is_list_term() || p.text.starts_with("Bool::")))
-                            && let Some(id) =
-                                b.polymorphic_atom(atom, locals, telescope, scope, nat.data)?
-                        {
-                            return Ok(id);
-                        }
-                        if let Some(id) =
-                            b.typed_relation(atom, locals, telescope, scope, nat.data, eq)?
-                        {
-                            return Ok(id);
-                        }
-                        if (atom[0].is_refined()
-                            || atom[0].is_set_relation()
-                            || matches!(atom[0].text.as_str(), "==" | "<" | "<=")
-                            || atom[0].arity > 0
-                                && (locals.contains_key(&atom[0].text)
-                                    || scope.iter().flatten().any(|(s, _)| *s == atom[0].text)))
-                            && let Some(id) =
-                                sets::relation(b, atom, locals, telescope, scope, nat.data, eq)?
-                        {
-                            return Ok(id);
-                        }
-                        term(b, atom, locals, telescope, scope)
+                    &domains::Domains {
+                        generics: &claim.generics,
+                        locals,
+                        telescope,
+                        nat: nat.data,
+                        int: integers.map(|t| t.0),
                     },
-                )?;
-                ensure!(input.is_empty(), "unexpected proposition argument");
-                Ok(ty)
+                    &atom,
+                )
             };
             for (key, domain) in &claim.binders {
-                let ty = if domain[0].text == ProofPath::FAMILY {
-                    let u = b.name(NameId(0), &format!("u_{}", levels.len() + 1));
-                    levels.push(u);
-                    let level = b.level(Level::Param(u));
-                    let output = b.node(Expr::Sort(level));
+                let ty = if let Some(class) = domain[0].instance_class() {
+                    let [_, carrier] = domain.as_slice() else {
+                        anyhow::bail!("expected one type parameter for {class}")
+                    };
+                    let &i = locals
+                        .get(&carrier.text)
+                        .context("missing instance type parameter")?;
+                    let id = b.path(class)?;
+                    let Expr::Sort(sort) = b.exprs[telescope[i].1.0] else {
+                        anyhow::bail!("expected a type parameter for {class}")
+                    };
+                    let Level::Succ(level) = b.levels[sort.0] else {
+                        anyhow::bail!("expected a Type parameter for {class}")
+                    };
+                    ensure!(
+                        b.declarations[&id].level_params.len() == 1,
+                        "expected a universe-polymorphic class over Type for {class}"
+                    );
+                    let head = b.node(Expr::Const(id, Box::new([level])));
+                    let arg = b.node(Expr::BVar((locals.len() - 1 - i) as u64));
+                    b.node(Expr::App(head, arg))
+                } else if domain[0].text == ProofPath::TYPE_PARAMETER {
+                    next_sort(&mut b)?
+                } else if domain[0].text == ProofPath::FAMILY {
+                    let output = next_sort(&mut b)?;
                     let input = proposition(&mut b, &domain[1..], &locals, &telescope)?;
                     b.pi(NameId(0), input, output)
                 } else {
@@ -651,10 +938,14 @@ impl Pending {
             let mut body = match &claim.evidence {
                 ClaimEvidence::Term(parts)
                     if !inferred
+                        && claim.relations.is_empty()
                         && claim.generics.len() <= 1
                         && !claim.uses_order()
                         && !claim.terms().any(|p| {
                             p.uses_arithmetic_library()
+                                || p.imported_definition().is_some()
+                                || p.source_function().is_some()
+                                || p.builtin_application().is_some()
                                 || claim
                                     .operators
                                     .contains_key(ProofPath::operator_key(&p.text))
@@ -666,9 +957,9 @@ impl Pending {
                                 || p.is_refined()
                                 || p.is_pair_term()
                         })
-                        && !parts
-                            .iter()
-                            .any(|p| p.is_logic_rule() || b.implicit_claims.contains(&p.text)) =>
+                        && !parts.iter().any(|p| {
+                            p.is_logic_rule() || b.implicit_claims.contains_key(&p.text)
+                        }) =>
                 {
                     Some(term(&mut b, parts, &locals, &telescope, &[])?)
                 }
@@ -693,17 +984,17 @@ impl Pending {
                 }
             };
             if inferred {
-                b.implicit_claims.insert(path.clone());
+                let arity = (claim.param_sort != ParameterSort::Fixed).then_some(telescope.len());
+                b.implicit_claims.insert(path.clone(), arity);
             }
             for (index, (key, domain)) in telescope.into_iter().enumerate().rev() {
-                let implicit = match index.checked_sub(claim.generics.len()) {
-                    None => inferred,
-                    Some(i) => claim.implicit.binary_search(&i).is_ok(),
-                };
-                let info = if implicit {
-                    BinderInfo::Implicit
-                } else {
-                    BinderInfo::Default
+                let info = match index.checked_sub(claim.generics.len()) {
+                    None if inferred => BinderInfo::Implicit,
+                    Some(i) if claim.binders[i].1[0].instance_class().is_some() => {
+                        BinderInfo::InstImplicit
+                    }
+                    Some(i) if claim.implicit.binary_search(&i).is_ok() => BinderInfo::Implicit,
+                    _ => BinderInfo::Default,
                 };
                 ty = b.binder(key, domain, ty, info, false);
                 body = body.map(|value| b.binder(key, domain, value, info, true));

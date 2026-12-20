@@ -38,11 +38,12 @@ impl<'a> Grammar<'_, 'a> {
         public: bool,
         derive_clone: bool,
         derive_copy: bool,
+        structural: super::StructuralDerives,
     ) -> Result<Enum<'a>, ParseError> {
         let parameters = self.type_parameters()?;
         self.newlines();
         if self.eat("(") {
-            if parameters.len() != 1 || parameters[0] == "Nat" || derive_clone || derive_copy {
+            if parameters.len() != 1 || parameters[0] == "Nat" || derive_clone || derive_copy || structural.any() {
                 return Err(
                     self.error("expected a single fixed type parameter for an indexed enum")
                 );
@@ -78,6 +79,7 @@ impl<'a> Grammar<'_, 'a> {
             successor: None,
             derive_clone,
             derive_copy,
+            structural,
             name: name.text,
             public,
             pos: name.pos,
@@ -162,6 +164,7 @@ impl<'a> Grammar<'_, 'a> {
             successor,
             derive_clone: false,
             derive_copy: false,
+            structural: Default::default(),
             name: name.text,
             public,
             pos: name.pos,
@@ -248,10 +251,10 @@ impl<'a> Grammar<'_, 'a> {
             name: name.text,
             pos: name.pos,
             public,
-            family: NatPredicate {
+            family: super::PredicateFamily::Nat(NatPredicate {
                 index,
                 constructors,
-            },
+            }),
         })
     }
 

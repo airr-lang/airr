@@ -5,7 +5,6 @@ use super::{help, table};
 use crate::{check::ReplScope, diagnostic::Position, modules::Project, value::Ty};
 use airr_lexer::Kind;
 use anyhow::{Context, Result, ensure};
-use rust_repl::Session;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Names = BTreeSet<String>;
@@ -60,6 +59,7 @@ pub(crate) const BUILTINS: &[&str] = &[
     "println!",
     "format!",
     "assert",
+    "debug_assert",
     "assert_eq",
     "assert_ne",
     "length",
@@ -88,6 +88,8 @@ const VECTOR_OPS: &[&str] = &[
     "get_mut",
     "first",
     "first_mut",
+    "last",
+    "last_mut",
     "iter_mut",
     "split_at_mut",
     "windows_mut",
@@ -100,8 +102,10 @@ pub(crate) fn common_methods(hint: &str) -> Option<impl Iterator<Item = &'static
             VECTOR_OPS,
             &[
                 "len",
+                "is_empty",
                 "push",
                 "pop",
+                "clear",
                 "sort",
                 "iter",
                 "into_iter",
@@ -161,7 +165,7 @@ impl Completions {
     pub(super) fn capture(
         &self,
         project: &Project<'_>,
-        session: &Session,
+        has_binding: impl Fn(&str) -> bool,
         scope: ReplScope,
     ) -> Self {
         let mut index = Self::default();
@@ -217,7 +221,7 @@ impl Completions {
         }
         let mut by_type = HashMap::new();
         for (name, ty) in scope.types {
-            if !scope.moved.contains(&name) && session.has_binding(&name) {
+            if !scope.moved.contains(&name) && has_binding(&name) {
                 if let Ty::Struct(record) = &ty {
                     index.fields.insert(
                         name.clone(),

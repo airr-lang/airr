@@ -35,6 +35,8 @@ fn validate_step(step: &Step, steps: &[Step]) -> Result<(), Diagnostic> {
         )
     } else {
         match &step.instruction {
+            #[cfg(feature = "ts")]
+            Instruction::TsCall(..) => "TypeScript calls require the TypeScript backend.".into(),
             Instruction::Literal(_) | Instruction::Alias(_) | Instruction::BlockArgument(_) => {
                 return Ok(());
             }

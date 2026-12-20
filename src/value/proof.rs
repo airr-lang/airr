@@ -77,6 +77,16 @@ pub enum ProofOp {
     CandidateExpr,
     HasWorker,
     FailWithWorker,
+    SameGoals,
+    HasMVars,
+    IntrosAndDone,
+    SameRule,
+    SearchTree,
+    IndexRules,
+    SearchNode,
+    ResumeNode,
+    SimpRule,
+    IsSimpRule,
 }
 
 fn handle(ty: &Ty, name: &str) -> bool {
@@ -246,6 +256,7 @@ impl ProofOp {
             (
                 Self::Focus
                 | Self::FocusAndDone
+                | Self::IntrosAndDone
                 | Self::AllGoals
                 | Self::OrElse
                 | Self::LiftMetaTactic
@@ -264,7 +275,7 @@ impl ProofOp {
                   matches!(&e.0.arguments[..], [h] if handle(h, "Hypothesis")))
             }
             (Self::AsEq, []) => *ok == Ty::Struct(RecordType::tuple(vec![receiver.clone(); 2])),
-            (Self::DefEq | Self::DefEqReadonly | Self::CanUnify, [a, b]) => {
+            (Self::DefEq | Self::DefEqReadonly | Self::CanUnify | Self::SameRule, [a, b]) => {
                 expr(a) && expr(b) && *ok == Ty::Bool
             }
             (Self::AsApp, [x]) => {
@@ -306,6 +317,17 @@ impl ProofOp {
             (Self::Done, []) | (Self::Fail, [Ty::String]) => *ok == Ty::Null,
             (Self::Save, []) => handle(ok, "SavedState"),
             (Self::Restore, [x]) => handle(x, "SavedState") && *ok == Ty::Null,
+            (Self::SameGoals, [x]) => handle(x, "SavedState") && *ok == Ty::Bool,
+            (Self::HasMVars, [x]) => expr(x) && *ok == Ty::Bool,
+            (Self::SearchTree, [Ty::I64, Ty::I64, Ty::I64, Ty::I64]) => *ok == Ty::Bool,
+            (Self::IndexRules, [Ty::Vector(e), Ty::Vector(Element::Bool), Ty::I64]) => {
+                expr(&e.ty()) && *ok == Ty::Null
+            }
+            (Self::SearchNode, [Ty::I64, Ty::I64]) => {
+                *ok == Ty::Struct(RecordType::tuple(vec![Ty::I64, Ty::Vector(Element::I64)]))
+            }
+            (Self::ResumeNode, [Ty::I64]) => *ok == Ty::Null,
+            (Self::SimpRule | Self::IsSimpRule, [x]) => expr(x) && *ok == Ty::Bool,
             _ => false,
         }
     }

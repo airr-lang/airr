@@ -21,14 +21,15 @@ impl Attempt<'_> {
             return self.int_split(split, i, want, slots, script);
         }
         if !self.same_leaf(self.telescope[i].1, self.nat) {
-            if split
-                .branches
-                .first()
-                .is_some_and(|b| b.label.text == "zero")
+            if !matches!(self.b.exprs[self.telescope[i].1.0], Expr::App(..))
+                && split
+                    .branches
+                    .first()
+                    .is_some_and(|b| b.label.text == "zero")
             {
                 bail!("expected a Nat variable, got {}", split.subject);
             }
-            return self.list_split(split, i, want, slots, script);
+            return self.container_split(split, i, want, slots, script);
         }
         let (zero_branch, succ_branch) = split.nat_branches()?;
         // An implicit argument shared with a sibling goal cannot be solved

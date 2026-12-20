@@ -212,7 +212,7 @@ impl Pending {
         for &(start, paths) in &[
             (
                 Logic,
-                "Nat Eq LE LT Nat.le Nat.lt LE.le LT.lt instLENat instLTNat False False.elim Not And Or Iff Exists Set Set.Mem Subtype Subtype.val Prod Prod.fst Prod.snd",
+                "Nat Eq LE LT Nat.le Nat.lt LE.le LT.lt instLENat instLTNat True True.intro False False.elim Not And Or Iff Exists Set Set.Mem Subtype Subtype.val Prod Prod.fst Prod.snd Sum Except Sigma Sigma.fst Sigma.snd Option",
             ),
             (
                 Order,

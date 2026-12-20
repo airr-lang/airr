@@ -19,7 +19,7 @@ pub(super) struct Forward<'a> {
 
 impl<'a> Forward<'a> {
     pub fn check(tr: &Trait<'a>, f: &Function<'a>) -> Result<Self> {
-        let inputs = operation_signature(f)?;
+        let signature = operation_signature(f)?;
         let bad = || {
             anyhow::anyhow!(
                 "expected {}::{} to forward its parameters to a static operation",
@@ -55,7 +55,7 @@ impl<'a> Forward<'a> {
         else {
             return Err(bad());
         };
-        let arity = inputs.len();
+        let arity = signature.inputs.len();
         ensure!(
             types.is_empty()
                 && arguments.len() == arity
@@ -72,7 +72,12 @@ impl<'a> Forward<'a> {
             .find(|m| !m.provided && m.function.name == name)
             .ok_or_else(bad)?;
         let expected = operation_signature(&op.function)?;
-        ensure!(expected.len() == arity, bad());
+        ensure!(expected.inputs.len() == arity, bad());
+        ensure!(
+            signature.output == expected.output,
+            "wrong return type for {name} in {}",
+            f.name
+        );
         let mut params: HashMap<_, _> = f
             .parameters
             .iter()
@@ -86,7 +91,7 @@ impl<'a> Forward<'a> {
             };
             let j = params.remove(n.as_str()).ok_or_else(bad)?;
             ensure!(
-                inputs[j] == expected[i],
+                signature.inputs[j] == expected.inputs[i],
                 "wrong argument type for {name} in {}",
                 f.name
             );
@@ -177,7 +182,7 @@ pub(super) fn infer(
             && !matches!(claim.evidence, ClaimEvidence::Axiom),
         "expected a closed proof of the instance laws"
     );
-    let mut fields = telescope(shape, "#self", carrier, token)?;
+    let mut fields = telescope(shape, "#self", &[part(carrier, 0, token)], token)?;
     let (_, laws) = fields.pop().context("missing instance laws")?;
     let mut variables = HashMap::new();
     let mut operations = HashMap::new();

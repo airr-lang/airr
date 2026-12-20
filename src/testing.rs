@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: airr test [FILE.airr] [NAME_FILTER] [--list] [--exact] [--ignored | --include-ignored] [--doc] [--offline] [--cfg FLAG]";
+const USAGE: &str = "Usage: airr test [FILE.airr] [NAME_FILTER] [--list] [--exact] [--ignored | --include-ignored] [--doc] [--offline] [--backend=bun] [--cfg FLAG]";
 
 #[derive(Default, PartialEq)]
 enum Ignored {
@@ -26,6 +26,8 @@ struct Options {
     exact: bool,
     doc: bool,
     offline: bool,
+    #[cfg(feature = "ts")]
+    bun: bool,
     ignored: Ignored,
 }
 
@@ -44,6 +46,8 @@ impl Options {
                 Some("--doc") => options.doc = true,
                 Some("--list") => options.list = true,
                 Some("--offline") => options.offline = true,
+                #[cfg(feature = "ts")]
+                Some("--backend=bun") if !options.bun => options.bun = true,
                 Some(flag) if flag.starts_with('-') => {
                     return Err(format!("unknown option {flag}"));
                 }
@@ -162,7 +166,7 @@ fn run(
                     check::check_file(&project, index, Some(case)).and_then(|mut program| {
                         let Some(p) = program.as_mut() else { return Ok(()) };
                         #[cfg(feature = "mlir")]
-                        if !p.needs_rust() {
+                        if !cfg.is_ts() && !p.needs_rust(&project) {
                             return crate::execute(
                                 program,
                                 &module.source,
@@ -238,6 +242,11 @@ pub fn command(args: &[OsString], cfg: &crate::cfg::Cfg) -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    #[cfg(not(feature = "ts"))]
+    if args.iter().any(|arg| arg == "--backend=bun") {
+        eprintln!("{}", crate::TS_DISABLED);
+        return ExitCode::FAILURE;
+    }
     let options = match Options::parse(args) {
         Ok(options) => options,
         Err(reason) => {
@@ -246,6 +255,10 @@ pub fn command(args: &[OsString], cfg: &crate::cfg::Cfg) -> ExitCode {
         }
     };
     let mut cfg = cfg.clone();
+    #[cfg(feature = "ts")]
+    if options.bun {
+        cfg.runtime = crate::cfg::Runtime::Bun;
+    }
     cfg.offline |= options.offline;
     match run(options, &cfg, &mut io::stdout(), &mut io::stderr()) {
         Ok(true) => ExitCode::SUCCESS,

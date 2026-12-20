@@ -5,11 +5,16 @@ use primitive::proofs::{self, division, order, remainder};
 
 pub(super) fn build(m: &mut Terms, layer: LibraryLayer) -> Result<()> {
     use LibraryLayer::*;
+    if layer >= Logic {
+        proofs::truth(m);
+        m.signature("True.rec", 0, &["?motive", "t", "intro", "t"])?;
+    }
     if layer >= Order {
         proofs::below(m);
         order::logic(m);
         order::transitive(m);
         remainder::alternatives(m);
+        notation::greater_than(m)?;
         annotations::order(m)?;
         logic::build(m)?;
         m.signature("Eq.symm", 0, &["?α", "?a", "?b", "h"])?;
@@ -26,7 +31,6 @@ pub(super) fn build(m: &mut Terms, layer: LibraryLayer) -> Result<()> {
         }
     }
     if layer >= Distributivity {
-        proofs::truth(m);
         logic::integers(m)?;
         division::cancel(m);
         integers::difference(m)?;

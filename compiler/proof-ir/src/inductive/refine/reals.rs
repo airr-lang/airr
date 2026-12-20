@@ -64,6 +64,14 @@ impl Builder {
         // a generic carrier in the current telescope so outer quantifiers
         // are counted when resolving its de Bruijn index.
         let lhs = atom.get(1).context("missing relation operand")?;
+        let indexed = strict.is_some()
+            && atom[1..].iter().any(|p| {
+                p.checked_read()
+                    || p.is_sigma_term()
+                    || p.text == "Vector::size"
+                    || p.cursor_operation().is_some()
+                    || p.is_range_operation()
+            });
         let real = atom[1..]
             .iter()
             .any(|p| p.uses_real_library() || result_type(p).is_some_and(|ty| self.is_real(ty)));
@@ -101,10 +109,14 @@ impl Builder {
             if signed {
                 let name = self.path("Int")?;
                 Some(self.node(Expr::Const(name, Box::new([]))))
+            } else if indexed {
+                // The index is Nat, but a checked read can return e.g. Int.
+                // Let the receiver supply the type for the order relation.
+                None
             } else if atom[1..].iter().any(|p| {
                 matches!(
                     p.text.as_str(),
-                    "List::length" | "List::sum" | "Int::natAbs" | "Int::toNat"
+                    "List::length" | "List::sum" | "Array::size" | "Int::natAbs" | "Int::toNat"
                 )
             }) {
                 Some(nat)
@@ -129,22 +141,36 @@ impl Builder {
                 a.bind(&format!("#premise{i}"), nat, &mut slots)?;
             }
         }
-        let mut args = &atom[1..];
         let ty = a.push(carrier.map_or(Part::Hole(None), Part::Leaf))?;
-        let mut side = || -> Result<ExprId> {
+        let mut side = |args: &mut &[ProofPath]| -> Result<ExprId> {
             let slot = a.push(Part::Hole(None))?;
-            a.fill(slot, ty, &mut args, 0, false, 0, &slots)?;
+            a.fill(slot, ty, args, 0, false, 0, &slots)?;
             a.emit(slot, 0)
         };
-        let sides = [side()?, side()?];
+        let mut args = &atom[1..];
+        let sides = if indexed && lhs.text.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            // In 0 ≤ xs[i] infer the element type before fixing the numeral.
+            let (mut left, right) = args.split_at(1);
+            args = right;
+            let y = side(&mut args)?;
+            [side(&mut left)?, y]
+        } else {
+            [side(&mut args)?, side(&mut args)?]
+        };
         ensure!(args.is_empty(), "unexpected relation argument");
+        let inferred = carrier.is_none();
         let carrier = a.emit(ty, 0)?;
         let rel = if let Some(strict) = strict {
+            ensure!(
+                !indexed || a.named_leaf(ty, "Nat")? || a.b.is_int(carrier) || a.b.is_real(carrier),
+                "expected an ordered numeric element, got {}",
+                a.describe(ty)
+            );
             a.b.order_relation(carrier, strict)?
         } else {
-            // Arithmetic may occur only in the arguments of a function
-            // returning a value in an arbitrary universe.
-            let eq = if generic {
+            // Both a function applied to arithmetic arguments and an image
+            // of a closure may return a value in an arbitrary universe.
+            let eq = if inferred {
                 let level = a.carrier_level(ty)?;
                 let name = a.global("Eq")?;
                 a.b.node(Expr::Const(name, Box::new([level])))

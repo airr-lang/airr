@@ -1,3 +1,18 @@
+pub mod Data {
+    pub mod Internal {
+        pub mod HashTable
+    }
+    pub mod HashMap {
+        pub mod Lemmas
+    }
+    pub mod HashSet {
+        pub mod Lemmas
+    }
+}
+
+pub use crate::Std::Data::HashMap::Lemmas as HashMap
+pub use crate::Std::Data::HashSet::Lemmas as HashSet
+
 pub mod Do {
     pub mod Triple {
         pub mod SpecLemmas

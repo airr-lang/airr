@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use std::mem::{Discriminant, discriminant};
 mod payload;
 mod scopes;
+mod search;
 
 pub(super) enum Backend {
     Single(Goal),
@@ -64,6 +65,7 @@ pub(in crate::check::constants) struct Writable {
     indices: HashMap<(Discriminant<Handle>, usize), usize>,
     states: IndexMap<usize, Snapshot>,
     scopes: Vec<scopes::Scope>,
+    tree: Option<search::Tree>,
 }
 
 fn indexed(ty: RecordType, slot: usize) -> Value {
@@ -93,6 +95,7 @@ impl Writable {
             indices: HashMap::new(),
             states: IndexMap::new(),
             scopes: vec![],
+            tree: None,
         }
     }
 
@@ -191,7 +194,11 @@ impl Writable {
             }
             (
                 Backend::Steps(ctx),
-                ProofOp::FindLocal | ProofOp::Locals | ProofOp::Close | ProofOp::Rewrite,
+                ProofOp::FindLocal
+                | ProofOp::Locals
+                | ProofOp::Close
+                | ProofOp::Rewrite
+                | ProofOp::SimpRule,
             ) => ctx.hypotheses().len(),
             (Backend::Steps(ctx), ProofOp::LocalDecls | ProofOp::LocalInstances) => {
                 ctx.local_count()
@@ -199,6 +206,7 @@ impl Writable {
             (
                 Backend::Steps(ctx),
                 ProofOp::Goals
+                | ProofOp::SameGoals
                 | ProofOp::UnsolvedGoals
                 | ProofOp::Done
                 | ProofOp::GoalTarget
@@ -311,6 +319,27 @@ impl Writable {
         }
     }
 
+    // Two calls to the same rule have different source tokens. Compare the
+    // resolved applications without elaborating (or assigning) their arguments.
+    fn same_rule(&self, a: Handle, b: Handle) -> bool {
+        match (a, b) {
+            (Handle::Theorem(i), Handle::Theorem(j)) => {
+                let (left, right) = (&self.arguments[i], &self.arguments[j]);
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(p, q)| p.arity == q.arity && p.text == q.text)
+            }
+            (Handle::Theorem(i), Handle::Part(x)) | (Handle::Part(x), Handle::Theorem(i)) => {
+                matches!((&self.backend, self.arguments[i].as_slice()),
+                    (Backend::Steps(ctx), [p]) if i < self.explicit && p.arity == 0
+                        && ctx.local_slot(&p.text) == Some(x))
+            }
+            (a, b) => a.key() == b.key(),
+        }
+    }
+
     fn close(&mut self, candidate: Handle, op: ProofOp) -> Checked<Result<(), String>> {
         match (&mut self.backend, candidate) {
             (Backend::Steps(ctx), Handle::Theorem(i)) if op == ProofOp::ApplyInferred => {
@@ -318,6 +347,9 @@ impl Writable {
             }
             (Backend::Steps(ctx), Handle::Theorem(i)) => {
                 ctx.apply(&self.arguments[i], op == ProofOp::Apply)
+            }
+            (Backend::Steps(ctx), Handle::Part(x)) if op == ProofOp::ApplyInferred => {
+                ctx.apply_expr_inferred(x)
             }
             (Backend::Steps(ctx), Handle::Part(x)) => ctx.close_expr(x),
             (Backend::Steps(ctx), Handle::Refl(i)) => {
@@ -465,6 +497,23 @@ impl Writable {
         pos: Position,
     ) -> Checked<Result<Value, String>> {
         use ProofOp::*;
+        if let Some(reason) = self.tree.as_ref().and_then(|s| s.exhausted)
+            && !matches!(
+                op,
+                CallbackResult
+                    | EndScope
+                    | Focus
+                    | FocusAndDone
+                    | IntrosAndDone
+                    | SearchTree
+                    | AllGoals
+                    | OrElse
+                    | LiftMetaTactic
+                    | WithoutModifyingState
+            )
+        {
+            return Ok(Err(reason.into()));
+        }
         let charge_bytes = |n| {
             budget
                 .charge(n, pos)
@@ -532,23 +581,41 @@ impl Writable {
                 };
                 Err(message.to_string())
             }
-            Focus | FocusAndDone | AllGoals | OrElse | LiftMetaTactic | WithoutModifyingState => {
-                Ok(Value::Bool(self.begin_scope(op)?))
-            }
+            SearchTree => Ok(Value::Bool(self.begin_search(args)?)),
+            IndexRules | SearchNode | ResumeNode => self.frontier_operation(op, args, out)?,
+            Focus
+            | FocusAndDone
+            | IntrosAndDone
+            | AllGoals
+            | OrElse
+            | LiftMetaTactic
+            | WithoutModifyingState => Ok(Value::Bool(self.begin_scope(op)?)),
             CallbackResult => Ok(Value::Bool(self.accept_callback(args[1])?)),
             EndScope => self.end_scope()?.map(|()| Value::Null),
             NewGoal | MkMVar | MkFreshExprMVar | CheckedAssign | Finish => {
                 self.meta_operation(op, args)?
             }
             Save => Ok(indexed(saved(), self.snapshot()?)),
-            Restore => {
+            Restore | SameGoals => {
                 let id = slot(args[1])?;
                 ensure!(
                     self.scopes.last().is_none_or(|s| id > s.mark),
                     "proof snapshot outside its scope"
                 );
-                self.restore(id)?;
-                Ok(Value::Null)
+                if op == Restore {
+                    self.restore(id)?;
+                    Ok(Value::Null)
+                } else {
+                    let state = self
+                        .states
+                        .get(&id)
+                        .context("invalid or expired proof snapshot")?;
+                    let saved = state.state.context("missing proof step")?;
+                    let Backend::Steps(ctx) = &mut self.backend else {
+                        bail!("missing proof step")
+                    };
+                    Ok(Value::Bool(ctx.same_goals(saved)?))
+                }
             }
             Done if target.is_some() => Err("unsolved proof goal".into()),
             Done => Ok(Value::Null),
@@ -828,7 +895,40 @@ impl Writable {
                 }
                 _ => Err("expected a previous target".into()),
             },
-            Rewrite => match (self.handle(args[1])?, &mut self.backend) {
+            SameRule => Ok(Value::Bool(
+                self.same_rule(self.handle(args[1])?, self.handle(args[2])?),
+            )),
+            HasMVars => match self.resolve(args[1])? {
+                Ok(term) => {
+                    let Backend::Steps(ctx) = &mut self.backend else {
+                        bail!("missing proof step")
+                    };
+                    Ok(Value::Bool(ctx.has_mvars(term)?))
+                }
+                Err(reason) => Err(reason),
+            },
+            IsSimpRule => {
+                let rule = self.handle(args[1])?;
+                let Backend::Steps(ctx) = &mut self.backend else {
+                    bail!("missing proof step")
+                };
+                Ok(Value::Bool(match rule {
+                    Handle::Part(id) => ctx.is_equality_rule(Some(id), "")?,
+                    Handle::Theorem(i) => {
+                        let name = &self.arguments[i][0].text;
+                        let local = (i < self.explicit).then(|| ctx.local_slot(name)).flatten();
+                        ctx.is_equality_rule(local, name)?
+                    }
+                    _ => false,
+                }))
+            }
+            Rewrite | SimpRule => match (self.handle(args[1])?, &mut self.backend) {
+                (Handle::Theorem(i), Backend::Steps(ctx)) if op == SimpRule => {
+                    ctx.simp_rule(&self.arguments[i])?.map(Value::Bool)
+                }
+                (Handle::Part(h), Backend::Steps(ctx)) if op == SimpRule => {
+                    ctx.simp_local(h)?.map(Value::Bool)
+                }
                 (Handle::Theorem(i), Backend::Steps(ctx)) => {
                     ctx.rewrite(&self.arguments[i])?.map(Value::Bool)
                 }

@@ -110,9 +110,7 @@ impl<'a> Project<'a> {
             let p = &self.modules[owner].file.predicates[i];
             let ctor = p
                 .family
-                .constructors
-                .iter()
-                .position(|c| c.name() == name)
+                .constructor(name)
                 .ok_or_else(|| format!("unknown proof constructor {name} in {}", p.name))?;
             return Ok(Some(Item::ProofConstructor(owner, i, ctor)));
         }

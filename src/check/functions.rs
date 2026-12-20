@@ -5,6 +5,16 @@ use crate::value::{ErrorSet, FunctionCall, Operator};
 use indexmap::IndexMap;
 
 mod effects;
+#[cfg(feature = "ts")]
+pub(super) fn pure_callback(program: &Checked) -> bool {
+    use super::{Instruction, Operator, Terminator};
+    !program.blocks.iter().any(|b| matches!(b.end, Some(Terminator::Panic(_))))
+        && program.steps.iter().all(|s| s.analysis_only || match &s.instruction {
+            Instruction::BlockArgument(_) | Instruction::Alias(_) | Instruction::Literal(_) => true,
+            Instruction::Apply(op, _) => matches!(op, Operator::Capture(_)) || effects::local(op, false),
+            Instruction::RustCall(..) | Instruction::TsCall(..) => false,
+        })
+}
 mod outline;
 pub(super) use outline::Outlines;
 
@@ -16,6 +26,10 @@ pub(super) struct Functions(IndexMap<(FunctionId, bool), FunctionCall>);
 fn frame_value(ty: &Ty) -> bool {
     match ty {
         Ty::I64
+        | Ty::Usize
+        | Ty::Char
+        | Ty::BigInt
+        | Ty::Nat
         | Ty::RustNumber(_)
         | Ty::U8
         | Ty::Bool
@@ -145,6 +159,7 @@ impl Functions {
         loop {
             let count = self.0.len();
             let mut changed = false;
+            let mut first_error = None;
             let mut bodies = Vec::with_capacity(count);
             for index in 0..count {
                 let (&(id, test_body), signature) = self.0.get_index(index).unwrap();
@@ -160,7 +175,16 @@ impl Functions {
                     changed = true;
                     break;
                 }
-                let (body, errors) = result?;
+                // A caller can precede its callee in the table. Until the
+                // callee's body is checked, its provisional success type may
+                // still lack the Result wrapper implied by raises or !.
+                let (body, errors) = match result {
+                    Ok(checked) => checked,
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        continue;
+                    }
+                };
                 let signature = &mut self.0[index];
                 let output = &body.steps[body.outputs[0]].ty;
                 if signature.errors != errors || &signature.output != output {
@@ -171,6 +195,9 @@ impl Functions {
                 bodies.push(body);
             }
             if !changed {
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
                 return Ok(bodies);
             }
         }
@@ -223,6 +250,12 @@ impl Compiler<'_, '_> {
             .iter()
             .map(|ty| self.parameter(owner, ty.clone(), pos))
             .collect();
+        #[cfg(feature = "ts")]
+        if self.project.cfg.is_ts() {
+            for (p, &id) in function.parameters.iter().zip(&ids) {
+                self.steps[id].binding_name = Some(p.name.into());
+            }
+        }
         let (mut caller, places) = self.caller_places(function, &ids);
         if native_helper {
             // These shared handles belong to the caller. Register them outside

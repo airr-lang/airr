@@ -1,0 +1,112 @@
+use super::List::Basic::map_cons
+use super::List::Lemmas::{filter_cons_of_pos, filter_cons_of_neg, foldl_cons}
+
+# A finite trace stores one option per input, including skipped inputs.
+# The outer option from step distinguishes exhaustion from a skipped entry.
+pub proof fn step_done<A: Type(_)>()
+    ensures Iter::step(List::nil(Option<A>)) == Option::none
+by { exact(Eq::refl(Option::none)) }
+
+pub proof fn step_skip<A: Type(_)>(xs: List<Option<A>>)
+    ensures Iter::step(List::cons(Option::none(A), xs)) == Option::some((Option::none(A), xs))
+by { exact(Eq::refl(Option::some((Option::none(A), xs)))) }
+
+pub proof fn step_yield<A: Type(_)>(x: A, xs: List<Option<A>>)
+    ensures Iter::step(List::cons(Option::some(x), xs)) == Option::some((Option::some(x), xs))
+by { exact(Eq::refl(Option::some((Option::some(x), xs)))) }
+
+proof fn filter_cons<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    ensures Iter::filter(p, List::cons(x, xs)) == List::cons(Iter::select(p(x), x), Iter::filter(p, xs))
+by { exact(Eq::refl(List::cons(Iter::select(p(x), x), Iter::filter(p, xs)))) }
+
+pub proof fn filter_skip<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    requires no: p(x) == Bool::false
+    ensures Iter::filter(p, List::cons(x, xs)) == List::cons(Option::none(A), Iter::filter(p, xs))
+by {
+    rw(filter_cons(p, x, xs), no)
+    exact(Eq::refl(List::cons(Option::none(A), Iter::filter(p, xs))))
+}
+
+pub proof fn filter_yield<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    requires yes: p(x) == Bool::true
+    ensures Iter::filter(p, List::cons(x, xs)) == List::cons(Option::some(x), Iter::filter(p, xs))
+by {
+    rw(filter_cons(p, x, xs), yes)
+    exact(Eq::refl(List::cons(Option::some(x), Iter::filter(p, xs))))
+}
+
+pub proof fn map_skip<A: Type(_), B: Type(_)>(f: fn(A) -> B, xs: List<Option<A>>)
+    ensures Iter::map(f, List::cons(Option::none(A), xs)) == List::cons(
+        Option::none(B),
+        Iter::map(f, xs)
+    )
+by { exact(Eq::refl(List::cons(Option::none(B), Iter::map(f, xs)))) }
+
+pub proof fn map_yield<A: Type(_), B: Type(_)>(f: fn(A) -> B, x: A, xs: List<Option<A>>)
+    ensures Iter::map(f, List::cons(Option::some(x), xs)) == List::cons(
+        Option::some(f(x)),
+        Iter::map(f, xs)
+    )
+by { exact(Eq::refl(List::cons(Option::some(f(x)), Iter::map(f, xs)))) }
+
+pub proof fn fold_skip<A: Type(_), B: Type(_)>(op: fn(B, A) -> B, z: B, xs: List<Option<A>>)
+    ensures Iter::fold(op, z, List::cons(Option::none(A), xs)) == Iter::fold(op, z, xs)
+by { exact(Eq::refl(Iter::fold(op, z, xs))) }
+
+pub proof fn fold_yield<A: Type(_), B: Type(_)>(op: fn(B, A) -> B, z: B, x: A, xs: List<Option<A>>)
+    ensures Iter::fold(op, z, List::cons(Option::some(x), xs)) == Iter::fold(op, op(z, x), xs)
+by { exact(Eq::refl(Iter::fold(op, op(z, x), xs))) }
+
+pub proof fn fold_filter_map<A: Type(_), B: Type(_), C: Type(_)>(
+    p: fn(A) -> Bool, f: fn(A) -> B, op: fn(C, B) -> C, xs: List<A>
+)
+    ensures forall |z: C| Iter::fold(op, z, Iter::map(f, Iter::filter(p, xs))) == List::foldl(
+        op, z, List::map(f, List::filter(p, xs))
+    )
+by {
+    induction(xs) {
+        nil => { intro(z) exact(Eq::refl(z)) },
+        cons(x, l, ih) => {
+            intro(z)
+            apply(Or::elim, Bool::dichotomy(p(x)))
+            intro(no)
+            rw(filter_skip(p, x, l, no), map_skip(f, Iter::filter(p, l)),
+                fold_skip(op, z, Iter::map(f, Iter::filter(p, l))), filter_cons_of_neg(p, x, l, no))
+            exact(ih(z))
+            intro(yes)
+            rw(filter_yield(p, x, l, yes), map_yield(f, x, Iter::filter(p, l)),
+                fold_yield(op, z, f(x), Iter::map(f, Iter::filter(p, l))), filter_cons_of_pos(p, x, l, yes),
+                map_cons(f, x, List::filter(p, l)), foldl_cons(op, z, f(x), List::map(f, List::filter(p, l))))
+            exact(ih(op(z, f(x))))
+        },
+    }
+}
+
+# The callback returns none to stop with the current accumulator.
+pub proof fn fold_while_skip<A: Type(_), B: Type(_)>(op: fn(B, A) -> Option<B>, z: B, xs: List<Option<A>>)
+    ensures Iter::fold_while(op, z, List::cons(Option::none(A), xs)) == Iter::fold_while(op, z, xs)
+by { exact(Eq::refl(Iter::fold_while(op, z, xs))) }
+
+proof fn fold_while_yield<A: Type(_), B: Type(_)>(op: fn(B, A) -> Option<B>, z: B, x: A, xs: List<Option<A>>)
+    ensures Iter::fold_while(op, z, List::cons(Option::some(x), xs)) == Option::getD(
+        Option::map(|acc| Iter::fold_while(op, acc, xs), op(z, x)), z
+    )
+by { exact(Eq::refl(Iter::fold_while(op, z, List::cons(Option::some(x), xs)))) }
+
+pub proof fn fold_while_stop<A: Type(_), B: Type(_)>(op: fn(B, A) -> Option<B>, z: B, x: A, xs: List<Option<A>>)
+    requires stop: op(z, x) == Option::none(B)
+    ensures Iter::fold_while(op, z, List::cons(Option::some(x), xs)) == z
+by {
+    rw(fold_while_yield(op, z, x, xs), stop)
+    exact(Eq::refl(z))
+}
+
+pub proof fn fold_while_continue<A: Type(_), B: Type(_)>(
+    op: fn(B, A) -> Option<B>, z: B, x: A, xs: List<Option<A>>, next: B
+)
+    requires more: op(z, x) == Option::some(next)
+    ensures Iter::fold_while(op, z, List::cons(Option::some(x), xs)) == Iter::fold_while(op, next, xs)
+by {
+    rw(fold_while_yield(op, z, x, xs), more)
+    exact(Eq::refl(Iter::fold_while(op, next, xs)))
+}

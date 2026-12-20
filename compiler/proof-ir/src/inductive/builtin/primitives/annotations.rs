@@ -134,9 +134,14 @@ pub(super) fn order(m: &mut Terms) -> Result<()> {
             &["?a", "?b", "?motive", "t", "t", "inl", "h", "inr", "h"],
         )?;
     }
-    m.signature("id", 0, &["?α", "a"])?;
+    m.signature("id", 1, &["?α", "a"])?;
+    m.definition_body("id", &["?α", "a"])?;
     m.signature("Or.resolve_right", 0, &["?a", "?b", "h", "nb"])?;
-    m.signature("GE.ge", 0, &["?α", "@self", ARROW, ARROW])?;
+    m.signature("GE.ge", 1, &["?α", "@self", ARROW, ARROW])?;
+    m.definition_body(
+        "GE.ge",
+        &["?α", &scoped("@inst", 1_058_783_946, 3), "a", "b"],
+    )?;
     Ok(())
 }
 
@@ -148,7 +153,6 @@ pub(super) fn decisions(m: &mut Terms) -> Result<()> {
     let x_22 = &scoped("x", 2_965_355_525, 22);
     let x_17 = &scoped("x", 4_204_574_704, 17);
     let x_18 = &scoped("x", 4_204_574_704, 18);
-    m.signature("True.rec", 0, &["?motive", "t", "intro", "t"])?;
     m.signature(
         "_private.Init.Prelude.0.noConfusion_of_Nat.aux._f",
         0,

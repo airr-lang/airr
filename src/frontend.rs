@@ -23,6 +23,15 @@ fn project<T>(
     testing: bool,
     action: impl FnOnce(&mut Project<'_>) -> Result<T, Diagnostic>,
 ) -> Result<T, Diagnostic> {
+    configured_project(source, testing, Cfg::single_file(), action)
+}
+
+pub(crate) fn configured_project<T>(
+    source: &str,
+    testing: bool,
+    cfg: Cfg,
+    action: impl FnOnce(&mut Project<'_>) -> Result<T, Diagnostic>,
+) -> Result<T, Diagnostic> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err(Diagnostic::new(
             "LimitError",
@@ -30,7 +39,6 @@ fn project<T>(
             "single-file source exceeds 256 KiB",
         ));
     }
-    let cfg = Cfg::single_file();
     let arena = typed_arena::Arena::new();
     let mut project = Project::single_file(source, &arena, &cfg, testing)?;
     let value = action(&mut project)?;

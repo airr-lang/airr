@@ -89,7 +89,210 @@ fn path_source(path: &StoragePath, names: &Locals) -> Option<String> {
     Some(name)
 }
 
+// Compile an explicit key method once for its Rust impl, using the same
+// trait resolution and body checking as an ordinary AirR call.
+pub(crate) fn key_method(project: &super::Project<'_>, ty: &Ty, equality: bool) -> Result<super::Checked, Diagnostic> {
+    let pos = Position::START;
+    let mut compiler = Compiler::new(project);
+    let (path, arity): (&[&str], _) = if equality { (&["cmp", "PartialEq", "eq"], 2) } else { (&["hash", "hash_input"], 1) };
+    let item = project.std_item(path, pos)?;
+    let args = (0..arity).map(|_| compiler.parameter(0, ty.clone(), pos)).collect();
+    let mut locals = Locals::default();
+    let value = compiler.call(0, Some(super::Target::Item(item)), Call {
+        name: path.last().unwrap(), places: &vec![None; arity], arguments: &vec![Default::default(); arity], types: &[], pos,
+    }, args, &mut locals)?;
+    compiler.finish(value, 0, &locals)
+}
+
 impl Compiler<'_, '_> {
+    pub(super) fn native_key(&self, ty: &Ty) -> bool {
+        !self.const_eval && (!self.project.cfg.single_file || self.project.record_native_calls)
+            && !self.project.cfg.is_ts() && match ty {
+                Ty::Struct(s) => s.named_layout(),
+                Ty::Enum(e) => e.0.arguments.is_empty(),
+                _ => false,
+            }
+    }
+
+    pub(super) fn custom_equality(
+        &mut self, module: usize, op: &Operator, args: &[usize], pos: Position,
+    ) -> Result<Option<usize>, Diagnostic> {
+        let [lhs, rhs] = args[..] else { return Ok(None) };
+        let ty = &self.steps[lhs].ty;
+        if *ty != self.steps[rhs].ty || ty.has_inference() {
+            return Ok(None);
+        }
+        let negative = matches!(op, Operator::Ne | Operator::AssertNe);
+        let (name, method, ids) = match ty {
+            Ty::Hash(table) if !self.native_key(table.key()) && !self.project.structural_trait(table.key(), "PartialEq") => {
+                self.project.check_hash_key(table, pos)?;
+                let name = "same_entries";
+                let method = self.project.std_item(&["hash", name], pos)?;
+                let ids = args.iter().map(|&id| self.push(module,
+                    Instruction::Apply(Operator::Hash(HashOp::Entries), vec![id]), pos
+                )).collect::<Result<Vec<_>, _>>()?;
+                (name, method, ids)
+            }
+            Ty::Struct(_) | Ty::Enum(_) if !self.native_key(ty) && !self.project.structural_trait(ty, "PartialEq")
+                && self.project.implements_key_trait(ty, "PartialEq", pos)? => {
+                let name = if negative { "ne" } else { "eq" };
+                (name, self.project.std_item(&["cmp", "PartialEq", name], pos)?, args.to_vec())
+            }
+            _ => return Ok(None),
+        };
+        let mut value = self.call(module, Some(super::Target::Item(method)), Call {
+            name, places: &[None, None], arguments: &[Default::default(), Default::default()],
+            types: &[], pos,
+        }, ids, &mut Locals::default())?;
+        if name == "same_entries" && negative {
+            value = self.push(module, Instruction::Apply(Operator::Not, vec![value]), pos)?;
+        }
+        if matches!(op, Operator::AssertEq | Operator::AssertNe) {
+            value = self.push(module, Instruction::Apply(Operator::Assert, vec![value]), pos)?;
+        }
+        Ok(Some(value))
+    }
+
+    fn key_helper(
+        &mut self, module: usize, table: usize, input: usize, name: &str, pos: Position,
+    ) -> Result<usize, Diagnostic> {
+        let keys = self.push(module, Instruction::Apply(Operator::Hash(HashOp::Keys), vec![table]), pos)?;
+        let item = self.project.std_item(&["hash", name], pos)?;
+        self.call(module, Some(super::Target::Item(item)), Call {
+            name, places: &[None, None], arguments: &[Default::default(), Default::default()],
+            types: &[], pos,
+        }, vec![keys, input], &mut Locals::default())
+    }
+
+    pub(super) fn borrowed_hash_query(
+        &self, table: &crate::value::HashType, query: &Ty, pos: Position,
+    ) -> Result<bool, Diagnostic> {
+        if table.accepts_query(query) || query.has_inference() {
+            return Ok(false);
+        }
+        let Item::Trait(borrow) = self.project.std_item(&["borrow", "Borrow"], pos)? else {
+            return Ok(false);
+        };
+        let candidates = self.project.candidates(borrow, table.key(), Some(std::slice::from_ref(query)), pos)?;
+        if candidates.len() != 1 {
+            return Ok(false);
+        }
+        self.project.check_hash_key(table, pos)?;
+        if !self.project.implements_key_trait(query, "Eq", pos)? || !self.project.implements_key_trait(query, "Hash", pos)? {
+            return Err(Diagnostic::new("TypeError", pos, format!("borrowed key {query:?} must implement Eq + Hash")));
+        }
+        Ok(true)
+    }
+
+    pub(super) fn hash_lookup(
+        &mut self, module: usize, instruction: &Instruction, pos: Position,
+    ) -> Result<Option<usize>, Diagnostic> {
+        let args = match instruction {
+            Instruction::Apply(Operator::Hash(op), args) if op.accepts_borrowed_key() => args,
+            Instruction::RustCall(f, args) if f.path.starts_with("::std::collections::")
+                && matches!(f.path.rsplit("::").next(), Some("get" | "contains" | "contains_key" | "remove" | "take")) => args,
+            _ => return Ok(None),
+        };
+        let [map, q] = args[..] else { return Ok(None) };
+        let Ty::Hash(table) = self.steps[map].ty.clone() else { return Ok(None) };
+        if !self.borrowed_hash_query(&table, &self.steps[q].ty, pos)? {
+            return Ok(None);
+        }
+        if self.native_key(table.key()) && self.project.has_borrowed_projection(table.key(), &self.steps[q].ty) {
+            return Ok(None);
+        }
+        let found = self.key_helper(module, map, q, "borrowed_key", pos)?;
+        let tag = self.push(module, Instruction::Apply(Operator::Discriminant, vec![found]), pos)?;
+        let Ty::Enum(option) = &self.steps[found].ty else { unreachable!() };
+        let some = option.0.variants.iter().position(|v| v.name == "Some").expect("Option");
+        let value = self.choose(module, tag, 2, pos, |this, arm| {
+            let result = if arm == some {
+                let key = this.push(module, Instruction::Apply(Operator::Payload(some, 0), vec![found]), pos)?;
+                let op = match instruction {
+                    Instruction::Apply(op, _) => Instruction::Apply(op.clone(), vec![map, key]),
+                    Instruction::RustCall(f, _) => Instruction::RustCall(f.clone(), vec![map, key]),
+                    _ => unreachable!(),
+                };
+                this.push(module, op, pos)?
+            } else {
+                let (ty, write) = match instruction {
+                    Instruction::Apply(Operator::Hash(HashOp::Contains), _) => (Ty::Bool, false),
+                    Instruction::Apply(Operator::Hash(HashOp::SetRemove), _) => (Ty::Bool, true),
+                    Instruction::Apply(Operator::Hash(HashOp::Remove), _) => return Ok(vec![map]),
+                    Instruction::Apply(Operator::Hash(HashOp::Previous(e) | HashOp::Get(e, _)), _) => (Ty::Enum(e.clone()), false),
+                    Instruction::RustCall(f, _) => {
+                        let sig = f.signature.as_ref().expect("checked Rust signature");
+                        (sig.output.airr(this.project, pos)?, sig.has_writebacks())
+                    }
+                    _ => unreachable!(),
+                };
+                let miss = match ty {
+                    Ty::Bool => this.push(module, Instruction::Literal(Value::Bool(false)), pos)?,
+                    Ty::Enum(e) => {
+                        let none = e.0.variants.iter().position(|v| v.name == "None").ok_or_else(|| Diagnostic::compiler("expected Option"))?;
+                        this.push(module, Instruction::Literal(Value::Variant(e, none, crate::value::Values(vec![]))), pos)?
+                    }
+                    _ => return Err(Diagnostic::compiler("unexpected hash query result")),
+                };
+                if write {
+                    let tuple = RecordType::tuple(vec![this.steps[miss].ty.clone(), Ty::Hash(table.clone())]);
+                    this.push(module, Instruction::Apply(Operator::Construct(tuple), vec![miss, map]), pos)?
+                } else { miss }
+            };
+            Ok(vec![result])
+        })?[0];
+        Ok(Some(value))
+    }
+
+    pub(super) fn hash_operand(
+        &mut self, module: usize, map: usize, key: usize, query: bool, temporary: bool, pos: Position,
+    ) -> Result<usize, Diagnostic> {
+        let Ty::Hash(t) = self.steps[map].ty.clone() else { unreachable!() };
+        let key = self.normalize_hash_key(module, t.key(), key, query, temporary, pos)?;
+        if self.steps[key].ty == *t.key() && !self.native_key(t.key())
+            && (!self.project.structural_trait(t.key(), "PartialEq") || !self.project.structural_trait(t.key(), "Hash")) {
+            self.project.check_hash_key(&t, pos)?;
+            return self.key_helper(module, map, key, "resident_key", pos);
+        }
+        Ok(key)
+    }
+
+    // Both the AirR methods and imported std methods infer a bare integer
+    // literal from K. A borrowed query may also arrive through a Ref<T>.
+    fn normalize_hash_key(
+        &mut self,
+        module: usize,
+        ty: &Ty,
+        key: usize,
+        query: bool,
+        temporary: bool,
+        pos: Position,
+    ) -> Result<usize, Diagnostic> {
+        if query {
+            let value = self.read_referent(module, key, pos)?.unwrap_or(key);
+            if value != key {
+                return Ok(value);
+            }
+        } else {
+            self.require_owned_slice(module, key, pos)?;
+        }
+        if temporary && let Instruction::Literal(Value::I64(n)) = self.steps[key].instruction {
+            let value = match ty {
+                Ty::RustNumber(crate::value::RustNumber::I32) => {
+                    Value::I32(i32::try_from(n).map_err(|_| {
+                        Diagnostic::new("OverflowError", pos, "literal outside i32 range")
+                    })?)
+                }
+                t if t.unsigned_bits().is_some() => {
+                    super::unsigned_literal(t, &n.to_string(), pos)?
+                }
+                _ => return Ok(key),
+            };
+            return self.push(module, Instruction::Literal(value), pos);
+        }
+        Ok(key)
+    }
+
     // A saved Entry carries the capability to update its map. When inlining
     // a call, carry that storage into the callee and write it back on return.
     pub(super) fn entry_arguments(

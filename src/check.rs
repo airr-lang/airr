@@ -10,10 +10,14 @@ mod constants;
 mod contracts;
 pub(crate) use arrays::specialize_lengths;
 pub(crate) use closures::callable_signature;
+#[cfg(feature = "ts")]
+pub(crate) use closures::export_callback;
 pub(crate) use constants::{
     Constants, evaluate_constants, interpret, named as constant_value, validate_proofs,
 };
-pub(crate) use contracts::{ContractSession, ordered_parameter, validate_contracts};
+pub(crate) use contracts::{
+    ContractSession, EntryGuards, GuardField, ordered_parameter, validate_contracts,
+};
 pub(crate) use {
     closures::captures,
     constants::owns_constant_data,
@@ -31,6 +35,7 @@ mod functions;
 pub(crate) mod graph;
 pub(crate) use functions::validate_declarations;
 mod hash;
+pub(crate) use hash::key_method;
 #[cfg(feature = "analysis")]
 pub(crate) mod hints;
 pub(crate) mod indexed;
@@ -155,12 +160,16 @@ pub enum Instruction {
     Literal(Value),
     Apply(Operator, Vec<usize>),
     RustCall(Rc<crate::rust_crates::RustFunction>, Vec<usize>),
+    #[cfg(feature = "ts")]
+    TsCall(Rc<crate::ts::Call>, Vec<usize>),
 }
 
 impl Instruction {
     pub fn inputs(&self) -> &[usize] {
         match self {
             Self::Apply(_, args) | Self::RustCall(_, args) => args,
+            #[cfg(feature = "ts")]
+            Self::TsCall(_, args) => args,
             Self::Alias(input) => std::slice::from_ref(input),
             Self::Literal(_) | Self::BlockArgument(_) => &[],
         }
@@ -216,6 +225,8 @@ impl Step {
 }
 
 pub struct Step {
+    #[cfg(feature = "ts")]
+    pub(crate) binding_name: Option<Box<str>>,
     pub(crate) caller: Option<Rc<InlineSite>>,
     pub block: usize,
     empty_group: Option<usize>,
@@ -363,17 +374,51 @@ impl Checked {
         frames.into_iter()
     }
 
+    // The host emitter can attach user impls to the generated Rust types.
+    // Other backends must not silently use the equality of the field layout.
+    pub(crate) fn needs_key_impls(&self, project: &Project<'_>) -> bool {
+        self.frames().any(|frame| frame.steps.iter().any(|s| {
+            let Instruction::Apply(op, args) = &s.instruction else { return false };
+            let Some(&first) = args.first() else { return false };
+            let ty = &frame.steps[first].ty;
+            match (op, ty) {
+                (Operator::Hash(h), Ty::Hash(t)) if h.needs_key() => {
+                    !project.structural_trait(t.key(), "PartialEq") || !project.structural_trait(t.key(), "Hash")
+                        || args.get(1).is_some_and(|&q| !t.accepts_query(&frame.steps[q].ty))
+                }
+                (Operator::Eq | Operator::Ne | Operator::AssertEq | Operator::AssertNe,
+                    Ty::Struct(_) | Ty::Enum(_)) => !project.structural_trait(ty, "PartialEq")
+                    && project.implements_key_trait(ty, "PartialEq", s.pos).unwrap_or(false),
+                _ => false,
+            }
+        }))
+    }
+
     #[cfg(feature = "mlir")]
-    pub(crate) fn needs_rust(&self) -> bool {
-        use crate::value::RustNumber;
+    pub(crate) fn needs_rust(&self, project: &Project<'_>) -> bool {
         use Operator::*;
-        self.frames().any(|p| {
+        // A folded constant can be the only step left. The CPU word layout
+        // must support every nested field, even when no cast remains.
+        fn native_layout(ty: &Ty) -> bool {
+            match ty {
+                Ty::Future(_) | Ty::Vector(Element::RustNumber(_)) => true,
+                Ty::RustNumber(n) => *n != crate::value::RustNumber::I32,
+                Ty::Vector(e) => native_layout(&e.ty()),
+                Ty::Struct(s) if s.is_array() => native_layout(&s.0.arguments[0]),
+                Ty::Struct(s) => s.0.fields.iter().any(|f| native_layout(&f.ty)),
+                Ty::Closure(c) => c.0.captures.iter().any(|f| native_layout(&f.ty)),
+                Ty::Enum(e) => e.0.variants.iter().flat_map(|v| &v.fields).any(native_layout),
+                Ty::Hash(t) => t.0.iter().any(native_layout),
+                _ => false,
+            }
+        }
+        self.needs_key_impls(project) || self.frames().any(|p| {
             p.is_async
                 || p.has_panic()
                 || p.steps.iter().any(|s| {
                     matches!(s.instruction, Instruction::RustCall(..))
                         || matches!(&s.instruction, Instruction::Apply(op, _) if op.needs_native_layout())
-                        || matches!(s.ty, Ty::Future(_) | Ty::RustNumber(RustNumber::U64 | RustNumber::U32))
+                        || native_layout(&s.ty)
                         // The CPU builder represents bytes as widened words.
                         // Use the host for operations that depend on the exact width.
                         || matches!(&s.instruction, Instruction::Apply(
@@ -382,7 +427,6 @@ impl Checked {
                         || matches!(&s.instruction, Instruction::Apply(
                             WrappingAdd | WrappingSub | Add | Sub | Mul | Div | Rem, _)
                             if s.ty == Ty::U8)
-                        || matches!(s.ty, Ty::Vector(Element::RustNumber(_)))
                 })
         })
     }
@@ -415,15 +459,10 @@ fn number(digits: &str, negative: bool, pos: Position) -> Result<Value, Diagnost
 }
 
 fn unsigned_literal(ty: &Ty, digits: &str, pos: Position) -> Result<Value, Diagnostic> {
-    use crate::value::RustNumber;
-    match ty {
-        Ty::U8 => digits.parse().map(Value::U8),
-        Ty::RustNumber(RustNumber::U64) => digits.parse().map(Value::U64),
-        Ty::RustNumber(RustNumber::U32) => digits.parse().map(Value::U32),
-        Ty::Usize => return usize_literal(digits, pos),
-        _ => unreachable!(),
+    if *ty == Ty::Usize {
+        return usize_literal(digits, pos);
     }
-    .map_err(|_| {
+    Value::typed_number(ty, digits, false).ok_or_else(|| {
         Diagnostic::new(
             "OverflowError",
             pos,
@@ -443,14 +482,33 @@ fn usize_literal(digits: &str, pos: Position) -> Result<Value, Diagnostic> {
 }
 
 pub(crate) fn named_constant(name: &str) -> Option<Value> {
+    use crate::value::WideBits;
     Some(match name {
         "NULL" => Value::Null,
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
         "Inf" => Value::F64(f64::INFINITY.to_bits()),
         "NaN" => Value::F64(f64::NAN.to_bits()),
+        "i8::MAX" => Value::I8(i8::MAX),
+        "i8::MIN" => Value::I8(i8::MIN),
+        "i16::MAX" => Value::I16(i16::MAX),
+        "i16::MIN" => Value::I16(i16::MIN),
+        "i32::MAX" => Value::I32(i32::MAX),
+        "i32::MIN" => Value::I32(i32::MIN),
         "i64::MAX" => Value::I64(i64::MAX),
         "i64::MIN" => Value::I64(i64::MIN),
+        "i128::MAX" => Value::I128(WideBits::new(i128::MAX as u128)),
+        "i128::MIN" => Value::I128(WideBits::new(i128::MIN as u128)),
+        "isize::MAX" => Value::Isize(isize::MAX as i64),
+        "isize::MIN" => Value::Isize(isize::MIN as i64),
+        "u128::MAX" => Value::U128(WideBits::new(u128::MAX)),
+        "u128::MIN" => Value::U128(WideBits::new(u128::MIN)),
+        "u16::MAX" => Value::U16(u16::MAX),
+        "u16::MIN" => Value::U16(u16::MIN),
+        "f32::MAX" => Value::F32(f32::MAX.to_bits()),
+        "f32::MIN" => Value::F32(f32::MIN.to_bits()),
+        "f64::MAX" => Value::F64(f64::MAX.to_bits()),
+        "f64::MIN" => Value::F64(f64::MIN.to_bits()),
         "u64::MAX" => Value::U64(u64::MAX),
         "u32::MAX" => Value::U32(u32::MAX),
         "usize::MAX" => Value::Usize(usize::MAX),
@@ -703,9 +761,13 @@ pub fn builtin(name: &str) -> Option<Operator> {
         "bigint_from_i64" => Operator::Big(BigOp::FromInt),
         "bigint_text" => Operator::Big(BigOp::Text),
         "hash_contains" => Operator::Hash(HashOp::Contains),
+        "hash_finish" => Operator::Hash(HashOp::Finish),
+        "hash_bytes" => Operator::Hash(HashOp::Bytes),
         "hash_entries" => Operator::Hash(HashOp::Entries),
         "hash_set_put" => Operator::Hash(HashOp::Put),
         "hash_set_remove" => Operator::Hash(HashOp::Remove),
+        "hash_set_insert_result" => Operator::Hash(HashOp::SetInsert),
+        "hash_set_remove_result" => Operator::Hash(HashOp::SetRemove),
         "copy_borrowed" => Operator::CopyBorrowed,
         "type_of" => Operator::TypeOf,
         "typeof" => Operator::TypeName,
@@ -782,6 +844,7 @@ pub fn check_file<'a>(
 #[derive(Default)]
 pub(crate) struct ReplScope {
     pub moved: BTreeSet<String>,
+    pub conditional_moves: BTreeSet<String>,
     pub types: HashMap<String, Ty>,
     pub unchanged: bool,
     pub slot: Option<ReplSlot>,
@@ -817,12 +880,13 @@ pub(crate) fn check_repl(
         let (prefix, current) = statements.split_at(prior);
         let (tail, slots_valid) =
             compiler.repl_prefix(prefix, dropped, history, &mut names, current.is_empty())?;
-        if !current.is_empty() {
+        if !current.is_empty() && !project.cfg.is_ts() {
             compiler.outlines = Some(Default::default());
         }
         // Compare the actual compiler state, including loans, aliases and
         // move flags. Matching names and types alone cannot prove a read.
         let before = observe.then(|| names.clone());
+        let first_step = compiler.steps.len();
         let value = compiler.block(0, current.iter(), &mut names)?.or(tail);
         // A declaration immediately after :drop has an empty final block.
         // Its completion index must still include the surviving bindings.
@@ -833,18 +897,7 @@ pub(crate) fn check_repl(
             outlines: compiler.outlines.take().unwrap_or_default(),
             ..Default::default()
         };
-        for (name, &value) in &names.values {
-            if let Some(&flag) = names.values.get(&ownership::flag(name))
-                && matches!(
-                    compiler.steps[flag].instruction,
-                    Instruction::Literal(Value::Bool(false))
-                )
-            {
-                scope.moved.insert(name.clone());
-            }
-            // A consumed worker input still needs its type to compile this cell.
-            scope.types.insert(name.clone(), compiler.steps[value].ty.clone());
-        }
+        compiler.repl_bindings(&mut scope, &names, first_step);
         value.map(|id| compiler.finish(id, 0, &names)).transpose()
     })?;
     Ok((program, scope))
@@ -859,8 +912,23 @@ pub(crate) fn repl_body<'p, 'a>(
     inputs: &[(&str, &Ty)],
     scope: &ReplScope,
 ) -> Result<Option<(Checked, Vec<String>, Option<Ty>)>, Diagnostic> {
+    repl_range(
+        project,
+        prior..project.modules[0].file.script.statements.len(),
+        inputs,
+        scope,
+    )
+}
+
+#[cfg(feature = "compiler")]
+pub(crate) fn repl_range<'p, 'a>(
+    project: &'p Project<'a>,
+    range: std::ops::Range<usize>,
+    inputs: &[(&str, &Ty)],
+    scope: &ReplScope,
+) -> Result<Option<(Checked, Vec<String>, Option<Ty>)>, Diagnostic> {
     let file = &project.modules[0].file;
-    let statements = &file.script.statements[prior..];
+    let statements = &file.script.statements[range];
     let Some(last) = statements.last() else {
         return Ok(None);
     };
@@ -878,6 +946,11 @@ pub(crate) fn repl_body<'p, 'a>(
         let Some(value) = compiler.block(0, statements.iter(), &mut names)? else {
             return Ok(None);
         };
+        // A panic has only an analysis placeholder. There is no value to
+        // pack into the worker's result tuple on this edge.
+        if project.cfg.is_ts() && compiler.panic_exit() {
+            return compiler.finish(value, 0, &names).map(Some);
+        }
         // Named arguments and ownership tracking also introduce temporary
         // locals. Only explicit top-level bindings and writes escape a cell.
         outputs = names
@@ -890,7 +963,9 @@ pub(crate) fn repl_body<'p, 'a>(
                         .any(|s| s.binding.is_some_and(|(n, _)| n == name));
                 (visible
                     && name != "_"
-                    && !scope.moved.contains(name)
+                    // The Bun worker runs one statement at a time. A later
+                    // statement in this cell may still need the moved input.
+                    && (project.cfg.is_ts() || !scope.moved.contains(name))
                     && scope.types.contains_key(name)
                     && before.get(name) != Some(id))
                 .then(|| name.clone())
@@ -916,7 +991,8 @@ pub(crate) fn repl_body<'p, 'a>(
             // A bare resource can be previewed in place. Returning it in an owned
             // tuple would turn a read into an implicit ownership transfer.
             let ty = &compiler.steps[value].ty;
-            if matches!(last.expression.as_slice(), [(Expr::Name(_), _)])
+            if !project.cfg.is_ts()
+                && matches!(last.expression.as_slice(), [(Expr::Name(_), _)])
                 && (matches!(ty, Ty::Struct(s) if !s.is_tuple())
                     || project.result_items(ty, pos).is_some())
             {
@@ -928,7 +1004,16 @@ pub(crate) fn repl_body<'p, 'a>(
         let types = ids
             .iter()
             .map(|&id| compiler.steps[id].ty.clone())
-            .collect();
+            .collect::<Vec<_>>();
+        #[cfg(feature = "ts")]
+        if project.cfg.is_ts() && types.iter().any(|t| matches!(t, Ty::Future(_))) {
+            // This tuple only transports live slots to the Bun worker. A
+            // pending slot stays unobserved, unlike an AirR tuple operand.
+            let tuple = crate::value::RecordType::tuple(types);
+            let op = Operator::Construct(tuple.clone());
+            let result = compiler.step(0, Instruction::Apply(op, ids), Ty::Struct(tuple), pos);
+            return compiler.finish(result, 0, &names).map(Some);
+        }
         let op = Operator::Construct(crate::value::RecordType::tuple(types));
         let result = compiler.push(0, Instruction::Apply(op, ids), pos)?;
         compiler.finish(result, 0, &names).map(Some)
@@ -1454,6 +1539,14 @@ impl<'p, 'a> Compiler<'p, 'a> {
         mut instruction: Instruction,
         pos: Position,
     ) -> Result<usize, Diagnostic> {
+        if let Some(value) = self.hash_lookup(module, &instruction, pos)? {
+            return Ok(value);
+        }
+        if let Instruction::Apply(op @ (Operator::Eq | Operator::Ne | Operator::AssertEq | Operator::AssertNe), args) = &instruction
+            && let Some(value) = self.custom_equality(module, op, args, pos)?
+        {
+            return Ok(value);
+        }
         if let Instruction::Apply(Operator::Length, ids) = &instruction
             && let [id] = ids.as_slice()
             && let Some((_, n)) = self.steps[*id].ty.array_parts()
@@ -1468,7 +1561,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
         {
             args[i] = self.push(
                 module,
-                Instruction::Apply(Operator::IntegerCast(Ty::Usize), vec![args[i]]),
+                Instruction::Apply(Operator::ScalarCast(Ty::Usize), vec![args[i]]),
                 pos,
             )?;
         }
@@ -1536,6 +1629,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
             ),
             Instruction::Literal(v) => (v.ty(), None),
             Instruction::Apply(op, args) => self.application_type(op, args, pos)?,
+            #[cfg(feature = "ts")]
+            Instruction::TsCall(..) => unreachable!("a TypeScript call has a declared return type"),
             Instruction::RustCall(function, ids) => {
                 let signature = function.signature.as_ref().expect("checked Rust signature");
                 let output = signature.output.airr(self.project, pos)?;
@@ -1624,6 +1719,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
             _ => false,
         };
         self.steps.push(Step {
+            #[cfg(feature = "ts")]
+            binding_name: None,
             borrowed_slice,
             receiver_view,
             caller: self.inline_site.clone(),
@@ -1908,15 +2005,136 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     stack.push(value);
                     continue;
                 }
+                #[cfg(feature = "ts")]
+                Expr::TsCall {
+                    target,
+                    inputs,
+                    output,
+                } => {
+                    if !self.project.cfg.is_ts() {
+                        return Err(Diagnostic::new(
+                            "BackendError",
+                            pos,
+                            "TypeScript calls require the TypeScript backend",
+                        ));
+                    }
+                    if matches!(target, crate::ts::Target::Inline { .. }) && !self.panic_allowed() {
+                        return Err(Diagnostic::new(
+                            "EffectError",
+                            pos,
+                            "unsafe ts requires #[panic]",
+                        ));
+                    }
+                    let mut args = Vec::new();
+                    let mut callbacks = std::collections::BTreeMap::new();
+                    for &name in inputs {
+                        let input =
+                            self.local_value(module, name, names, pos)?.ok_or_else(|| {
+                                Diagnostic::new(
+                                    "NameError",
+                                    pos,
+                                    format!("unknown TypeScript input {name}"),
+                                )
+                            })?;
+                        let ty = &self.steps[input].ty;
+                        let hint = target.callback_input(args.len());
+                        if hint.is_some() && !matches!(ty, Ty::Closure(_)) {
+                            return Err(Diagnostic::new(
+                                "TypeError",
+                                pos,
+                                "expected a function or closure for a TypeScript callback",
+                            ));
+                        }
+                        if let Ty::Closure(c) = ty
+                            && !matches!(c.0.code, crate::value::Code::TsCallback(..))
+                        {
+                            let hint = hint
+                                .map(|t| {
+                                    self.project.bound_type(
+                                        module,
+                                        t,
+                                        &self.type_arguments,
+                                        self.imports(),
+                                        pos,
+                                    )
+                                })
+                                .transpose()?;
+                            let closure = c.clone();
+                            let project = self.project;
+                            let at_definition =
+                                |e| crate::ts::callback::at_definition(project, &closure, pos, e);
+                            let dynamic = matches!(target, crate::ts::Target::Js { callback: Some(_), .. });
+                            let body = self
+                                .ts_callback(ty.clone(), hint.as_ref(), pos, dynamic)
+                                .map_err(at_definition)?;
+                            if hint.is_some() && body.once {
+                                return Err(at_definition(Diagnostic::new(
+                                    "TypeError",
+                                    pos,
+                                    "Fn requires a repeatable callback, but this closure consumes a capture",
+                                )));
+                            }
+                            if target.requires_pure_callback() && !functions::pure_callback(&body.program) {
+                                return Err(at_definition(Diagnostic::new(
+                                    "EffectError", pos, "this binding requires a pure AirR callback",
+                                )));
+                            }
+                            if body.once {
+                                if names.aliases.contains_key(name) || self.borrowed_parameter(name)
+                                {
+                                    return Err(Diagnostic::new(
+                                        "BorrowError",
+                                        pos,
+                                        "cannot transfer a borrowed once callback to TypeScript",
+                                    ));
+                                }
+                                self.move_binding(module, name, input, names, pos)?;
+                            }
+                            callbacks.insert(args.len(), body);
+                        } else {
+                            if hint.is_some() && target.requires_pure_callback() {
+                                return Err(crate::ts::callback::at_caller(
+                                    self.project, self.inline_site.as_deref(),
+                                    Diagnostic::new("EffectError", pos, "this binding requires a pure AirR callback"),
+                                ));
+                            }
+                            target.check_value(self.project, ty, pos, self.inline_site.as_deref())?;
+                        }
+                        if let Some(place) = names.location(name) {
+                            self.scope_access(&place, false, names, pos)?;
+                        }
+                        args.push(input);
+                    }
+                    let ty = self.project.bound_type(
+                        module,
+                        output,
+                        &self.type_arguments,
+                        self.imports(),
+                        pos,
+                    )?;
+                    target.check_value(self.project, &ty, pos, self.inline_site.as_deref())?;
+                    let call = crate::ts::Call {
+                        target: target.clone(),
+                        names: inputs.iter().map(|n| n.to_string()).collect(),
+                        callbacks,
+                    };
+                    let value =
+                        self.step(module, Instruction::TsCall(Rc::new(call), args), ty, pos);
+                    self.source_site(module, pos, value, None);
+                    stack.push(value);
+                    continue;
+                }
                 #[cfg(feature = "compiler")]
                 Expr::RustBlock {
                     body,
+                    start,
                     inputs,
                     output,
                 } if !self.project.cfg.single_file => {
                     let id = self.rust_block(
                         module,
                         body,
+                        *start,
                         inputs.as_deref(),
                         output.as_ref(),
                         names,
@@ -2059,20 +2277,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     }
                     return Ok(id);
                 }
-                Expr::U64(n) => {
-                    stack.push(self.push(module, Instruction::Literal(Value::U64(*n)), pos)?);
-                    continue;
-                }
-                Expr::U32(n) => {
-                    stack.push(self.push(module, Instruction::Literal(Value::U32(*n)), pos)?);
-                    continue;
-                }
-                Expr::U8(n) => {
-                    stack.push(self.push(module, Instruction::Literal(Value::U8(*n)), pos)?);
-                    continue;
-                }
-                Expr::I32(n) => {
-                    stack.push(self.push(module, Instruction::Literal(Value::I32(*n)), pos)?);
+                Expr::TypedNumber(value) => {
+                    stack.push(self.push(module, Instruction::Literal(value.clone()), pos)?);
                     continue;
                 }
                 Expr::Usize(digits) => {
@@ -2106,9 +2312,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                                 Expr::Name(n) => names.values.get(n.as_str())
                                     .map(|&id| self.steps[id].ty.clone())
                                     .or_else(|| named_constant(n).map(|v| v.ty())),
-                                Expr::U8(_) => Some(Ty::U8),
-                                Expr::U32(_) => Some(Ty::RustNumber(crate::value::RustNumber::U32)),
-                                Expr::U64(_) => Some(Ty::RustNumber(crate::value::RustNumber::U64)),
+                                Expr::TypedNumber(value) => Some(value.ty()),
                                 Expr::Usize(_) => Some(Ty::Usize),
                                 _ => None,
                             }
@@ -2121,6 +2325,10 @@ impl<'p, 'a> Compiler<'p, 'a> {
                         && t.unsigned_bits().is_some()
                     {
                         unsigned_literal(t, digits, pos)?
+                    } else if let Some(t) = &context
+                        && let Some(n) = Value::contextual_number(t, digits, *negative)
+                    {
+                        n
                     } else if natural
                         || asserted == Some(&Ty::Nat)
                         || self.nat_operand(module, &expression[offset + 1..], &stack, names)
@@ -2147,7 +2355,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                         Instruction::Literal(literal)
                     };
                     let id = self.push(module, instruction, pos)?;
-                    if self.steps[id].ty == Ty::Nat || self.steps[id].ty.unsigned_bits().is_some() {
+                    if matches!(self.steps[id].ty, Ty::Nat | Ty::U8 | Ty::Usize | Ty::RustNumber(_)) {
                         self.source_site(module, pos, id, None);
                     }
                     stack.push(id);
@@ -2709,6 +2917,14 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     } else {
                         Callee::Named(self.target(module, name, pos)?)
                     };
+                    // Resolve user functions and closures first. The intrinsic
+                    // must guard the argument before the normal call evaluates it.
+                    if name.as_ref() == "debug_assert" && matches!(callee, Callee::Named(None)) {
+                        let (id, len) = self.debug_assertion(module, &expression[offset..], names)?;
+                        stack.push(id);
+                        consumed = offset + len;
+                        continue;
+                    }
                     if let Callee::Named(target) = &callee
                         && let Some((id, len)) = self.proof_call(
                             module,
@@ -2902,7 +3118,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 }
             }
             let id = self.arithmetic_expression(module, op, args, names, pos)?;
-            self.source_site(module, pos, id, None);
+            let target = matches!(expr, Expr::Unary(Operator::Assert))
+                .then_some(Target::Builtin(Operator::Assert));
+            self.source_site(module, pos, id, target);
             if matches!(expr, Expr::Field(_)) {
                 self.note_map_use(module, id, names, pos);
             }
@@ -3245,6 +3463,12 @@ impl<'p, 'a> Compiler<'p, 'a> {
         if !self.steps[id].static_text {
             return Ok(id);
         }
+        // JS strings are immutable. Keep the original value visible to
+        // codegen while giving the owned string a distinct checked step.
+        #[cfg(feature = "ts")]
+        if self.project.cfg.is_ts() {
+            return self.push(module, Instruction::Alias(id), pos);
+        }
         let owned = match &self.steps[id].instruction {
             Instruction::Literal(value) => Instruction::Literal(value.clone()),
             _ => Instruction::Alias(id),
@@ -3463,6 +3687,17 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     return Ok(result);
                 }
                 names.readonly.insert(name.into());
+            }
+            #[cfg(feature = "ts")]
+            if self.project.cfg.is_ts()
+                && self.project.modules[module].owned
+                && name != "_"
+                && !name.starts_with('#')
+                && self.steps[result].binding_name.is_none()
+                && !(self.steps[result].block == 0
+                    && matches!(self.steps[result].instruction, Instruction::BlockArgument(_)))
+            {
+                self.steps[result].binding_name = Some(name.into());
             }
             if self.steps[result].ty.owns_resources() {
                 self.replace_owner(module, name, result, names, pos)?;

@@ -494,6 +494,10 @@ impl Function {
             let block = blocks[step.block].unwrap();
             let ty = ir_type(ctx, &step.ty);
             let op = match rewrites.get(&index).unwrap_or(&step.instruction) {
+                #[cfg(feature = "ts")]
+                Instruction::TsCall(..) => {
+                    return Err(Diagnostic::new("BackendError", step.pos, "TypeScript calls require the TypeScript backend").in_file(&step.source));
+                }
                 Instruction::RustCall(function, _) => {
                     return Err(Diagnostic::new("BackendError", step.pos,
                         format!("{} requires the Rust host backend; this program still needs the seed backend", function.display))

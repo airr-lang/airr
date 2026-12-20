@@ -6,6 +6,7 @@ mod contracts;
 pub(crate) use contracts::{Clause, Contract};
 pub(crate) use constants::{ConstLiteral, ConstParameter};
 mod enums;
+mod list_predicate;
 mod format;
 mod items;
 #[cfg(feature = "compiler")]
@@ -30,7 +31,7 @@ pub(crate) use lexer::{Kind, TokenSpan, spans};
 mod templates;
 mod traits;
 use crate::diagnostic::{Diagnostic, Position};
-use crate::value::{NativeType, Operator, PrintMacro};
+use crate::value::{NativeType, Operator, PrintMacro, Ty, Value};
 use std::collections::HashSet;
 use std::rc::Rc;
 use winnow::prelude::*;
@@ -79,8 +80,16 @@ pub enum Expr<'a> {
     Return,
     RequireExit,
     Panic,
+    #[cfg(feature = "ts")]
+    TsCall {
+        target: crate::ts::Target,
+        inputs: Vec<&'a str>,
+        output: TypeName,
+    },
     RustBlock {
         body: &'a str,
+        #[cfg(feature = "compiler")]
+        start: Position,
         inputs: Option<Vec<(&'a str, bool)>>,
         output: Option<TypeName>,
     },
@@ -91,10 +100,7 @@ pub enum Expr<'a> {
     },
     Tuple(usize),
     Usize(&'a str),
-    U64(u64),
-    U32(u32),
-    I32(i32),
-    U8(u8),
+    TypedNumber(Value),
     Number {
         digits: &'a str,
         negative: bool,
@@ -284,8 +290,8 @@ pub struct Parameter<'a> {
 }
 
 pub enum DefaultArgument {
-    /// Parameter position of the vector whose length supplies this Nat.
-    VectorLength(usize),
+    /// Solve length(vector) = n + offset for a leading implicit Nat.
+    VectorLength { vector: usize, offset: i64 },
     Integer(i64),
     Float(f64),
     Bool(bool),
@@ -607,7 +613,76 @@ pub struct Predicate<'a> {
     pub name: &'a str,
     pub public: bool,
     pub pos: Position,
-    pub family: airr_proof_ir::NatPredicate<'a>,
+    pub family: PredicateFamily<'a>,
+}
+
+pub enum PredicateFamily<'a> {
+    Nat(airr_proof_ir::NatPredicate<'a>),
+    Lists(airr_proof_ir::ListPredicate),
+}
+
+impl<'a> PredicateFamily<'a> {
+    pub fn as_nat(&self) -> Option<&airr_proof_ir::NatPredicate<'a>> {
+        match self {
+            Self::Nat(p) => Some(p),
+            Self::Lists(_) => None,
+        }
+    }
+
+    pub fn constructor(&self, name: &str) -> Option<usize> {
+        match self {
+            Self::Nat(p) => p.constructors.iter().position(|c| c.name() == name),
+            Self::Lists(p) => p.constructors.iter().position(|c| c.name == name),
+        }
+    }
+
+    pub fn check(&self, path: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Nat(p) => p.check(path),
+            Self::Lists(p) => p.check(path),
+        }
+    }
+
+    pub fn emit(&self, path: &str) -> anyhow::Result<String> {
+        match self {
+            Self::Nat(p) => p.emit(path),
+            Self::Lists(p) => p.emit(path),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct StructuralDerives {
+    pub partial_eq: bool,
+    pub eq: bool,
+    pub hash: bool,
+}
+
+impl StructuralDerives {
+    pub fn any(self) -> bool {
+        self.partial_eq || self.eq || self.hash
+    }
+
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.partial_eq, "PartialEq"),
+            (self.eq, "Eq"),
+            (self.hash, "Hash"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name))
+    }
+
+    pub fn rust(self) -> String {
+        if self.any() {
+            format!(
+                "#[derive({})]\n",
+                self.names().collect::<Vec<_>>().join(", ")
+            )
+        } else {
+            String::new()
+        }
+    }
 }
 
 pub struct Enum<'a> {
@@ -615,6 +690,7 @@ pub struct Enum<'a> {
     pub successor: Option<usize>,
     pub derive_clone: bool,
     pub derive_copy: bool,
+    pub structural: StructuralDerives,
     pub name: &'a str,
     pub public: bool,
     pub pos: Position,
@@ -662,6 +738,7 @@ pub struct Struct<'a> {
     pub proof_field: Option<ProofField<'a>>,
     pub derive_clone: bool,
     pub derive_copy: bool,
+    pub structural: StructuralDerives,
     pub parameters: Vec<&'a str>,
     pub name: &'a str,
     pub public: bool,
@@ -794,6 +871,26 @@ pub struct Constant<'a> {
     pub expression: Vec<(Expr<'a>, Position)>,
 }
 
+/// A second bound either shares the comparison or supplies its own operation.
+pub struct ProofCompanion<'a> {
+    pub bound: String,
+    pub assignment: Option<(&'a str, String)>,
+}
+
+/// A proof-only implementation using checked operations or projections.
+pub struct ProofImpl<'a> {
+    pub pos: Position,
+    pub class: String,
+    pub parameters: Vec<(&'a str, String)>,
+    pub carrier: &'a str,
+    pub method: &'a str,
+    pub operation: String,
+    pub inputs: Vec<&'a str>,
+    pub companion: Option<ProofCompanion<'a>>,
+    /// Law fields and their theorems, in the order of the trait declaration.
+    pub laws: Vec<(&'a str, String)>,
+}
+
 pub struct ProofDecl<'a> {
     pub proof: airr_proof_ir::ProofSource<'a>,
     pub positions: Vec<Position>,
@@ -815,6 +912,7 @@ pub struct SourceFile<'a> {
     pub assertions: Vec<(Statement<'a>, Position)>,
     pub functions: Vec<Function<'a>>,
     pub proofs: Vec<ProofDecl<'a>>,
+    pub proof_impls: Vec<ProofImpl<'a>>,
     pub predicates: Vec<Predicate<'a>>,
     // Named contract formulas have no executable body or constructor.
     pub relations: Vec<(Function<'a>, Clause<'a>)>,
@@ -999,20 +1097,16 @@ fn hint_expression(nodes: &mut Vec<(Expr<'_>, Position)>, hint: Option<&TypeName
         }
     }
     if let Some(TypeName::Named(name)) = hint
-        && name == "usize"
-        && let [
-            (
-                node @ Expr::Number {
-                    negative: false, ..
-                },
-                _,
-            ),
-        ] = nodes.as_mut_slice()
+        && let [(node, _)] = nodes.as_mut_slice()
+        && let Expr::Number { digits, negative } = node
     {
-        let Expr::Number { digits, .. } = node else {
-            unreachable!()
-        };
-        *node = Expr::Usize(digits);
+        if name == "usize" && !*negative {
+            *node = Expr::Usize(digits);
+        } else if let Some(NativeType::Scalar(t)) = NativeType::named(name)
+            && let Some(n) = Value::contextual_number(t, digits, *negative)
+        {
+            *node = Expr::TypedNumber(n);
+        }
     }
     if let Some(hint) = hint
         && let Some((
@@ -1284,7 +1378,8 @@ impl<'a> Grammar<'_, 'a> {
                 "::" => !matches!(next, Some("<" | "{")),
                 "." if context == PathContext::Expression => {
                     path[0] != "self" && next != Some("await")
-                        && !matches!(&path[..], ["i64" | "u8" | "u32" | "u64" | "usize", "MAX" | "MIN"])
+                        && !matches!(&path[..], [name, "MAX" | "MIN"]
+                            if matches!(NativeType::named(name), Some(NativeType::Scalar(t)) if t.primitive_number()))
                 }
                 "." => context != PathContext::Import || next != Some("{"),
                 _ => false,
@@ -1583,43 +1678,31 @@ impl<'a> Grammar<'_, 'a> {
         let token = self.current();
         self.advance();
         let adjacent = self.current().start == token.start + token.text.len();
-        if adjacent && self.eat("i32") {
-            let sign = if negative { "-" } else { "" };
-            let value = format!("{sign}{}", token.text)
-                .parse::<i32>()
-                .map_err(|_| ParseError {
-                    diagnostic: Diagnostic::new("TypeError", token.pos, "invalid i32 literal"),
+        if adjacent {
+            let suffix = self.current().text;
+            let suffix = suffix.strip_prefix('_').unwrap_or(suffix);
+            if let Some(NativeType::Scalar(t)) = NativeType::named(suffix)
+                && t.primitive_number()
+            {
+                self.advance();
+                if *t == Ty::Usize && !negative {
+                    return Ok(Expr::Usize(token.text));
+                }
+                let value = Value::typed_number(t, token.text, negative).ok_or_else(|| ParseError {
+                    diagnostic: Diagnostic::new(
+                        "TypeError",
+                        token.pos,
+                        format!("invalid {suffix} literal"),
+                    ),
                     incomplete: false,
                 })?;
-            Ok(Expr::I32(value))
-        } else if adjacent && !negative && (self.eat("u64") || self.eat("_u64")) {
-            Ok(Expr::U64(
-                token
-                    .text
-                    .parse()
-                    .map_err(|_| self.error("invalid u64 literal"))?,
-            ))
-        } else if adjacent && !negative && (self.eat("u32") || self.eat("_u32")) {
-            Ok(Expr::U32(
-                token
-                    .text
-                    .parse()
-                    .map_err(|_| self.error("invalid u32 literal"))?,
-            ))
-        } else if adjacent && !negative && (self.eat("u8") || self.eat("_u8")) {
-            let value = token.text.parse::<u8>().map_err(|_| ParseError {
-                diagnostic: Diagnostic::new("TypeError", token.pos, "invalid u8 literal"),
-                incomplete: false,
-            })?;
-            Ok(Expr::U8(value))
-        } else if adjacent && !negative && (self.eat("usize") || self.eat("_usize")) {
-            Ok(Expr::Usize(token.text))
-        } else {
-            Ok(Expr::Number {
-                digits: token.text,
-                negative,
-            })
+                return Ok(Expr::TypedNumber(value));
+            }
         }
+        Ok(Expr::Number {
+            digits: token.text,
+            negative,
+        })
     }
 
     fn expression(
@@ -1765,6 +1848,37 @@ impl<'a> Grammar<'_, 'a> {
                 }
                 out.push((Expr::For { element, body }, t.pos));
             }
+            #[cfg(feature = "ts")]
+            (Kind::Name, "unsafe") if self.rest.get(1).is_some_and(|t| t.text == "ts") => {
+                self.advance();
+                self.advance();
+                self.require("(", "unsafe ts requires an explicit operand list")?;
+                let mut inputs = Vec::new();
+                if !self.eat(")") {
+                    loop {
+                        let name = self.identifier()?.text;
+                        if !crate::ts::inline::operand(name) || inputs.contains(&name) {
+                            return Err(self.error("invalid or duplicate TypeScript operand"));
+                        }
+                        inputs.push(name);
+                        if self.eat(")") { break; }
+                        self.require(",", "expected comma between TypeScript operands")?;
+                    }
+                }
+                self.require("->", "unsafe ts requires an explicit result type")?;
+                let output = self.type_name()?;
+                self.newlines();
+                let brace = self.current().pos;
+                let body = crate::ts::inline::expression(self.current().text, &inputs)
+                    .map_err(|why| self.error(&why))?;
+                self.advance();
+                let target = crate::ts::Target::Inline {
+                    body,
+                    lines_before: brace.line - t.pos.line,
+                    column: brace.column + 1,
+                };
+                out.push((Expr::TsCall {target,inputs,output},t.pos));
+            }
             (Kind::Name, "unsafe") if self.rest.get(1).is_some_and(|t| t.text == "rust") => {
                 self.advance();
                 self.advance();
@@ -1793,8 +1907,8 @@ impl<'a> Grammar<'_, 'a> {
                     None
                 };
                 self.newlines();
-                let text = self.current().text;
-                let body = text
+                let token = self.current();
+                let body = token.text
                     .strip_prefix('{')
                     .and_then(|b| b.strip_suffix('}'))
                     .ok_or_else(|| self.error("expected a complete unsafe rust { ... } block"))?;
@@ -1802,6 +1916,8 @@ impl<'a> Grammar<'_, 'a> {
                 out.push((
                     Expr::RustBlock {
                         body,
+                        #[cfg(feature = "compiler")]
+                        start: Position { column: token.pos.column + 1, ..token.pos },
                         inputs,
                         output,
                     },
@@ -2149,17 +2265,12 @@ impl<'a> Grammar<'_, 'a> {
                 continue;
             }
             if precedence <= 10 && self.eat("as") {
-                let name = self.identifier()?.text;
-                let t = match name {
-                    "i64" => crate::value::Ty::I64,
-                    _ if let Some(NativeType::Scalar(t)) = NativeType::named(name)
-                        && t.unsigned_bits().is_some() =>
-                    {
-                        t.clone()
-                    }
-                    _ => return Err(self.error("expected a supported integer cast target")),
+                self.newlines();
+                let Some(NativeType::Scalar(t)) = NativeType::named(self.current().text) else {
+                    return Err(self.error("expected a primitive scalar type after 'as'"));
                 };
-                out.push((Expr::Unary(Operator::IntegerCast(t)), at));
+                self.advance();
+                out.push((Expr::Unary(Operator::ScalarCast(t.clone())), at));
                 continue;
             }
             if precedence == 0 && self.eat("..") {

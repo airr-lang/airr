@@ -172,6 +172,7 @@ impl Library {
                                 display: path,
                                 signature,
                                 body: None,
+                                body_span: None,
                                 effects: Default::default(),
                             }),
                         ));

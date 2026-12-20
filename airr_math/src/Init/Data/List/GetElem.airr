@@ -1,0 +1,300 @@
+use super::Basic::{cons_append, length_nil, length_cons}
+use crate::Init::Prelude::{le_of_succ_le_succ, not_lt_zero, lt_or_ge, not_succ_le_zero}
+use crate::Init::Data::Nat::Basic::{le_of_not_lt, lt_of_succ_lt_succ}
+use crate::Init::Data::Option::Instances::{some_inj, some_ne_none}
+
+pub proof fn get_elem_opt_nil<A: Type(_)>(i: Nat)
+    ensures List::get_elem_opt(List::nil(A), i) == Option::none(A)
+by { exact(Eq::refl(Option::none(A))) }
+
+pub proof fn get_elem_opt_cons_zero<A: Type(_)>(x: A, xs: List<A>)
+    ensures List::get_elem_opt(List::cons(x, xs), 0) == Option::some(x)
+by { exact(Eq::refl(Option::some(x))) }
+
+pub proof fn get_elem_opt_cons_succ<A: Type(_)>(x: A, xs: List<A>, i: Nat)
+    ensures List::get_elem_opt(List::cons(x, xs), Nat::succ(i)) == List::get_elem_opt(xs, i)
+by { exact(Eq::refl(List::get_elem_opt(xs, i))) }
+
+pub proof fn get_elem_cons_zero<A: Type(_)>(x: A, xs: List<A>)
+    requires h: 0 < List::length(List::cons(x, xs))
+    ensures List::get_elem(List::cons(x, xs), 0, h) == x
+by { exact(Eq::refl(x)) }
+
+pub proof fn get_elem_cons_succ<A: Type(_)>(x: A, xs: List<A>, i: Nat)
+    requires h: Nat::succ(i) < List::length(List::cons(x, xs))
+    requires ht: i < List::length(xs)
+    ensures List::get_elem(List::cons(x, xs), Nat::succ(i), h) == List::get_elem(xs, i, ht)
+by { exact(Eq::refl(List::get_elem(xs, i, ht))) }
+
+proof fn tail_bound<A: Type(_)>(x: A, xs: List<A>, i: Nat)
+    ensures Nat::succ(i) < List::length(List::cons(x, xs)) -> i < List::length(xs)
+by {
+    intro(h)
+    apply(lt_of_succ_lt_succ)
+    rw(length_cons(x, xs).symm())
+    exact(h)
+}
+
+proof fn hits<A: Type(_)>(xs: List<A>)
+    ensures forall |i: Nat, h: i < List::length(xs)|
+        List::get_elem_opt(xs, i) == Option::some(List::get_elem(xs, i, h))
+by {
+    induction(xs) {
+        nil => {
+            intro(i, h)
+            apply(False::elim)
+            apply(not_lt_zero(i))
+            rw(length_nil(A = A).symm())
+            exact(h)
+        },
+        cons(x, l, ih) => {
+            intro(i)
+            cases(i) {
+                zero => {
+                    intro(h)
+                    rw(get_elem_opt_cons_zero(x, l), get_elem_cons_zero(x, l, h))
+                },
+                succ(k) => {
+                    intro(h)
+                    ht: k < List::length(l) := tail_bound(x, l, k, h)
+                    rw(get_elem_opt_cons_succ(x, l, k), get_elem_cons_succ(x, l, k, h, ht))
+                    exact(ih(k, ht))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_eq_get_elem<A: Type(_)>(xs: List<A>, i: Nat)
+    requires h: i < List::length(xs)
+    ensures List::get_elem_opt(xs, i) == Option::some(List::get_elem(xs, i, h))
+by { exact(hits(xs)(i, h)) }
+
+proof fn misses<A: Type(_)>(xs: List<A>)
+    ensures forall |i: Nat| List::length(xs) <= i -> List::get_elem_opt(xs, i) == Option::none(A)
+by {
+    induction(xs) {
+        nil => { intro(i, h) exact(get_elem_opt_nil(i)) },
+        cons(x, l, ih) => {
+            intro(i)
+            cases(i) {
+                zero => {
+                    intro(h)
+                    apply(False::elim)
+                    apply(not_succ_le_zero(List::length(l)))
+                    rw(length_cons(x, l).symm())
+                    exact(h)
+                },
+                succ(k) => {
+                    intro(h)
+                    rw(get_elem_opt_cons_succ(x, l, k))
+                    apply(ih, k)
+                    apply(le_of_succ_le_succ)
+                    rw(length_cons(x, l).symm())
+                    exact(h)
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_eq_none<A: Type(_)>(xs: List<A>, i: Nat)
+    requires h: List::length(xs) <= i
+    ensures List::get_elem_opt(xs, i) == Option::none(A)
+by { exact(misses(xs)(i, h)) }
+
+pub proof fn get_elem_opt_eq_none_iff<A: Type(_)>(xs: List<A>, i: Nat)
+    ensures List::get_elem_opt(xs, i) == Option::none(A) <-> List::length(xs) <= i
+by {
+    apply(Iff::intro)
+    intro(miss)
+    apply(le_of_not_lt)
+    intro(h)
+    apply(some_ne_none(List::get_elem(xs, i, h)))
+    rw(get_elem_opt_eq_get_elem(xs, i, h).symm(), miss)
+    intro(out)
+    exact(get_elem_opt_eq_none(xs, i, out))
+}
+
+pub proof fn get_elem_opt_eq_some_iff<A: Type(_)>(xs: List<A>, i: Nat, x: A)
+    ensures List::get_elem_opt(xs, i) == Option::some(x) <->
+        exists |h: i < List::length(xs)| List::get_elem(xs, i, h) == x
+by {
+    apply(Iff::intro)
+    intro(hit)
+    apply(Or::elim, lt_or_ge(i, List::length(xs)))
+    intro(h)
+    apply(Exists::intro, h)
+    apply(Iff::mp, some_inj)
+    rw(get_elem_opt_eq_get_elem(xs, i, h).symm(), hit)
+    intro(out)
+    apply(False::elim)
+    apply(some_ne_none(x))
+    rw(hit.symm(), get_elem_opt_eq_none(xs, i, out))
+    intro(found)
+    apply(Exists::elim, found)
+    intro(bound, eq)
+    rw(get_elem_opt_eq_get_elem(xs, i, bound), eq)
+}
+
+proof fn append_left<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures forall |i: Nat| i < List::length(xs) ->
+        List::get_elem_opt(List::append(xs, ys), i) == List::get_elem_opt(xs, i)
+by {
+    induction(xs) {
+        nil => {
+            intro(i, h)
+            apply(False::elim)
+            apply(not_lt_zero(i))
+            rw(length_nil(A = A).symm())
+            exact(h)
+        },
+        cons(x, l, ih) => {
+            intro(i)
+            cases(i) {
+                zero => {
+                    intro(h)
+                    rw(cons_append(x, l, ys), get_elem_opt_cons_zero(x, List::append(l, ys)),
+                        get_elem_opt_cons_zero(x, l))
+                },
+                succ(k) => {
+                    intro(h)
+                    rw(cons_append(x, l, ys), get_elem_opt_cons_succ(x, List::append(l, ys), k),
+                        get_elem_opt_cons_succ(x, l, k))
+                    exact(ih(k, tail_bound(x, l, k, h)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_append_left<A: Type(_)>(xs: List<A>, ys: List<A>, i: Nat)
+    requires h: i < List::length(xs)
+    ensures List::get_elem_opt(List::append(xs, ys), i) == List::get_elem_opt(xs, i)
+by { exact(append_left(xs, ys)(i, h)) }
+
+pub proof fn get_elem_opt_append_cons<A: Type(_)>(xs: List<A>, y: A, ys: List<A>)
+    ensures List::get_elem_opt(List::append(xs, List::cons(y, ys)), List::length(xs)) == Option::some(y)
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(Option::some(y))) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, List::cons(y, ys)), length_cons(x, l),
+                get_elem_opt_cons_succ(x, List::append(l, List::cons(y, ys)), List::length(l)))
+            exact(ih)
+        },
+    }
+}
+
+pub proof fn set_nil<A: Type(_)>(i: Nat, y: A)
+    ensures List::set(List::nil(A), i, y) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+pub proof fn set_cons_zero<A: Type(_)>(x: A, xs: List<A>, y: A)
+    ensures List::set(List::cons(x, xs), 0, y) == List::cons(y, xs)
+by { exact(Eq::refl(List::cons(y, xs))) }
+
+pub proof fn set_cons_succ<A: Type(_)>(x: A, xs: List<A>, i: Nat, y: A)
+    ensures List::set(List::cons(x, xs), Nat::succ(i), y) == List::cons(x, List::set(xs, i, y))
+by { exact(Eq::refl(List::cons(x, List::set(xs, i, y)))) }
+
+proof fn set_lengths<A: Type(_)>(xs: List<A>, y: A)
+    ensures forall |i: Nat| List::length(List::set(xs, i, y)) == List::length(xs)
+by {
+    induction(xs) {
+        nil => { intro(i) rw(set_nil(i, y)) },
+        cons(x, l, ih) => {
+            intro(i)
+            cases(i) {
+                zero => { rw(set_cons_zero(x, l, y), length_cons(y, l), length_cons(x, l)) },
+                succ(k) => {
+                    rw(set_cons_succ(x, l, k, y), length_cons(x, List::set(l, k, y)), ih(k),
+                        length_cons(x, l))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn length_set<A: Type(_)>(xs: List<A>, i: Nat, y: A)
+    ensures List::length(List::set(xs, i, y)) == List::length(xs)
+by { exact(set_lengths(xs, y)(i)) }
+
+proof fn set_hits<A: Type(_)>(xs: List<A>, y: A)
+    ensures forall |i: Nat| i < List::length(xs) -> List::get_elem_opt(List::set(xs, i, y), i) == Option::some(y)
+by {
+    induction(xs) {
+        nil => {
+            intro(i, h)
+            apply(False::elim)
+            apply(not_lt_zero(i))
+            rw(length_nil(A = A).symm())
+            exact(h)
+        },
+        cons(x, l, ih) => {
+            intro(i)
+            cases(i) {
+                zero => { intro(h) rw(set_cons_zero(x, l, y), get_elem_opt_cons_zero(y, l)) },
+                succ(k) => {
+                    intro(h)
+                    rw(set_cons_succ(x, l, k, y), get_elem_opt_cons_succ(x, List::set(l, k, y), k))
+                    exact(ih(k, tail_bound(x, l, k, h)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_set_self<A: Type(_)>(xs: List<A>, i: Nat, y: A)
+    requires h: i < List::length(xs)
+    ensures List::get_elem_opt(List::set(xs, i, y), i) == Option::some(y)
+by { exact(set_hits(xs, y)(i, h)) }
+
+proof fn pred_ne(i: Nat, j: Nat)
+    requires ne: !(Nat::succ(i) == Nat::succ(j))
+    ensures !(i == j)
+by { intro(eq) apply(ne) rw(eq) }
+
+proof fn set_other<A: Type(_)>(xs: List<A>, y: A)
+    ensures forall |i: Nat, j: Nat| !(i == j) ->
+        List::get_elem_opt(List::set(xs, i, y), j) == List::get_elem_opt(xs, j)
+by {
+    induction(xs) {
+        nil => { intro(i, j, ne) rw(set_nil(i, y)) },
+        cons(x, l, ih) => {
+            intro(i, j)
+            cases(i) {
+                zero => {
+                    cases(j) {
+                        zero => { intro(ne) exact(False::elim(ne(Eq::refl(0)))) },
+                        succ(k) => {
+                            intro(ne)
+                            rw(set_cons_zero(x, l, y), get_elem_opt_cons_succ(y, l, k),
+                                get_elem_opt_cons_succ(x, l, k))
+                        },
+                    }
+                },
+                succ(k) => {
+                    cases(j) {
+                        zero => {
+                            intro(ne)
+                            rw(set_cons_succ(x, l, k, y), get_elem_opt_cons_zero(x, List::set(l, k, y)),
+                                get_elem_opt_cons_zero(x, l))
+                        },
+                        succ(m) => {
+                            intro(ne)
+                            rw(set_cons_succ(x, l, k, y), get_elem_opt_cons_succ(x, List::set(l, k, y), m),
+                                get_elem_opt_cons_succ(x, l, m))
+                            exact(ih(k, m, pred_ne(k, m, ne)))
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+pub proof fn get_elem_opt_set_ne<A: Type(_)>(xs: List<A>, i: Nat, y: A, j: Nat)
+    requires ne: !(i == j)
+    ensures List::get_elem_opt(List::set(xs, i, y), j) == List::get_elem_opt(xs, j)
+by { exact(set_other(xs, y)(i, j, ne)) }

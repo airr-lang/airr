@@ -1,0 +1,32 @@
+use super::GetElem::get_elem_opt_to_list
+use crate::Init::Data::List::Mem::{Mem, mem_iff_get_elem_opt as in_list, mem_filter as in_filter}
+
+pub proof fn mem_iff_get_elem_opt<A: Type(_)>(x: A, xs: Array<A>)
+    ensures Mem(x, Array::to_list(xs)) <-> exists |i: Nat| Array::get_elem_opt(xs, i) == Option::some(x)
+by {
+    apply(Iff::intro)
+    intro(member)
+    apply(Exists::elim, Iff::mp(in_list(x, Array::to_list(xs)), member))
+    intro(i, hit)
+    apply(Exists::intro, i)
+    rw(get_elem_opt_to_list(xs, i).symm())
+    exact(hit)
+    intro(found)
+    apply(Iff::mpr, in_list(x, Array::to_list(xs)))
+    apply(Exists::elim, found)
+    intro(j, value)
+    apply(Exists::intro, j)
+    rw(get_elem_opt_to_list(xs, j), value)
+}
+
+pub proof fn to_list_filter<A: Type(_)>(p: fn(A) -> Bool, xs: Array<A>)
+    ensures Array::to_list(Array::filter(p, xs)) == List::filter(p, Array::to_list(xs))
+by { exact(Eq::refl(List::filter(p, Array::to_list(xs)))) }
+
+pub proof fn mem_filter<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: Array<A>)
+    ensures Mem(x, Array::to_list(Array::filter(p, xs))) <->
+        Mem(x, Array::to_list(xs)) && p(x) == Bool::true
+by {
+    rw(to_list_filter(p, xs))
+    exact(in_filter(p, x, Array::to_list(xs)))
+}

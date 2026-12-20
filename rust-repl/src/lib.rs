@@ -52,6 +52,8 @@ impl std::str::FromStr for Profile {
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
+    /// Optional worker selected by the embedding frontend.
+    pub backend: Option<String>,
     pub profile: Profile,
     pub toolchain: Option<String>,
     pub manifest_path: Option<PathBuf>,
@@ -65,6 +67,12 @@ pub struct Config {
 
 #[derive(Debug)]
 pub struct SessionLost(String);
+impl SessionLost {
+    /// Report that the frontend can no longer reach its worker's live values.
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
 impl fmt::Display for SessionLost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "session lost: {}", self.0)

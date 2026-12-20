@@ -1,0 +1,20 @@
+[package]
+name = "airr_web"
+version = "0.1.0"
+
+[ts.bindings.host]
+api = "src/host.airr"
+module = "src/host.ts"
+
+[ts.bindings.host.none]
+params_get = "undefined"
+headers_get = "undefined"
+
+[ts.bindings.host.opaque]
+Url = { guard = "isUrl" }
+SearchParams = { guard = "isSearchParams" }
+Headers = { guard = "isHeaders" }
+Request = { guard = "isRequest" }
+Response = { guard = "isResponse" }
+AbortController = { guard = "isAbortController" }
+AbortSignal = { guard = "isAbortSignal" }

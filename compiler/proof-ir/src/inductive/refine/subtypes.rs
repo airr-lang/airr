@@ -55,8 +55,11 @@ impl Attempt<'_> {
             let predicate = if let Some(body) = self.set_predicate(value)? {
                 self.push(Part::Lambda(carrier, body))?
             } else {
-                let mem = self.b.set_const("Set.Mem")?;
-                let mem = self.push(Part::Leaf(mem))?;
+                let level = self.carrier_level(carrier)?;
+                let Level::Succ(u) = self.b.levels[level.0] else {
+                    bail!(Mismatch("set elements must live in Type".into()));
+                };
+                let mem = self.leaf(Expr::Const(self.global("Set.Mem")?, Box::new([u])))?;
                 self.applications(mem, &[carrier, value])?
             };
             return self.assign(slot, predicate);
@@ -175,8 +178,8 @@ impl Attempt<'_> {
                 let val = self.subtype_op("Subtype.val", a, predicate)?;
                 let x = self.data_app(val, left, depth)?;
                 let y = self.data_app(val, right, depth)?;
-                let eq = self.b.exists_const("Eq")?;
-                let eq = self.push(Part::Leaf(eq))?;
+                let level = self.carrier_level(a)?;
+                let eq = self.leaf(Expr::Const(self.global("Eq")?, Box::new([level])))?;
                 let premise = self.applications(eq, &[a, x, y])?;
                 let h = self.push(Part::Hole(None))?;
                 if arity == 0 {

@@ -28,20 +28,6 @@ impl Attempt<'_> {
         matches!(self.b.exprs[term.0], Expr::Const(name, _) if self.global(op).ok() == Some(name))
     }
 
-    // Init's positivity premises are often written k > 0. Keep the
-    // standard LT instance and swap the operands to match source 0 < k.
-    pub(super) fn nat_gt(&self, f: ExprId) -> Option<(ExprId, ExprId)> {
-        let Expr::App(op, lhs) = self.b.exprs[f.0] else {
-            return None;
-        };
-        let Expr::App(gt, inst) = self.b.exprs[op.0] else {
-            return None;
-        };
-        (self.lookup_application(gt, "GT.gt", &[self.nat])
-            && self.lookup_application(inst, "instLTNat", &[]))
-        .then_some((inst, lhs))
-    }
-
     pub(super) fn natural_notation(&mut self, f: ExprId, instance: ExprId) -> Result<Option<Id>> {
         if let Expr::App(_, int) = self.b.exprs[f.0]
             && self.b.is_int(int)

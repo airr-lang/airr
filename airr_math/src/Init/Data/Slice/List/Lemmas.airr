@@ -1,0 +1,75 @@
+use crate::Init::Data::Array::Slice::extract_extract_eq
+use crate::Init::Data::List::Nat::TakeDrop::{length_drop, length_take}
+use crate::Init::Data::List::Slice::{get_elem_opt_drop, get_elem_opt_take_of_lt}
+use crate::Init::Data::Nat::MinMax::min
+
+pub proof fn to_list_mk_slice_rcc<A: Type(_)>(xs: List<A>, r: Rcc<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Rcc::lower(r), List::take(Rcc::upper(r) + 1, xs))
+by { exact(Eq::refl(List::drop(Rcc::lower(r), List::take(Rcc::upper(r) + 1, xs)))) }
+
+pub proof fn to_list_mk_slice_rco<A: Type(_)>(xs: List<A>, r: Rco<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Rco::lower(r), List::take(Rco::upper(r), xs))
+by { exact(Eq::refl(List::drop(Rco::lower(r), List::take(Rco::upper(r), xs)))) }
+
+pub proof fn to_list_mk_slice_rci<A: Type(_)>(xs: List<A>, r: Rci<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Rci::lower(r), xs)
+by { exact(Eq::refl(List::drop(Rci::lower(r), xs))) }
+
+pub proof fn to_list_mk_slice_roc<A: Type(_)>(xs: List<A>, r: Roc<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Roc::lower(r) + 1, List::take(Roc::upper(r) + 1, xs))
+by { exact(Eq::refl(List::drop(Roc::lower(r) + 1, List::take(Roc::upper(r) + 1, xs)))) }
+
+pub proof fn to_list_mk_slice_roo<A: Type(_)>(xs: List<A>, r: Roo<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Roo::lower(r) + 1, List::take(Roo::upper(r), xs))
+by { exact(Eq::refl(List::drop(Roo::lower(r) + 1, List::take(Roo::upper(r), xs)))) }
+
+pub proof fn to_list_mk_slice_roi<A: Type(_)>(xs: List<A>, r: Roi<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::drop(Roi::lower(r) + 1, xs)
+by { exact(Eq::refl(List::drop(Roi::lower(r) + 1, xs))) }
+
+pub proof fn to_list_mk_slice_ric<A: Type(_)>(xs: List<A>, r: Ric<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::take(Ric::upper(r) + 1, xs)
+by { exact(Eq::refl(List::take(Ric::upper(r) + 1, xs))) }
+
+pub proof fn to_list_mk_slice_rio<A: Type(_)>(xs: List<A>, r: Rio<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == List::take(Rio::upper(r), xs)
+by { exact(Eq::refl(List::take(Rio::upper(r), xs))) }
+
+pub proof fn to_list_mk_slice_rii<A: Type(_)>(xs: List<A>, r: Rii<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn get_elem<A: Type(_)>(s: Slice<List<A>>, i: Fin(Slice::size(s)))
+    ensures GetElem::get_elem(s, i.val, i.is_lt) == List::get_elem(Slice::data(s), i.val, i.is_lt)
+by { exact(Eq::refl(GetElem::get_elem(s, i.val, i.is_lt))) }
+
+pub proof fn half_open<A: Type(_)>(xs: List<A>, i: Nat, j: Nat)
+    ensures Slice::data(Slice::slice(xs, Rco::mk(i, j))) == List::drop(i, List::take(j, xs))
+by { exact(Eq::refl(List::drop(i, List::take(j, xs)))) }
+
+pub proof fn size_rco<A: Type(_)>(xs: List<A>, i: Nat, j: Nat)
+    ensures Slice::size(Slice::slice(xs, Rco::mk(i, j))) == min(j, List::length(xs)) - i
+by { rw(half_open(xs, i, j), length_drop(i, List::take(j, xs)), length_take(j, xs)) }
+
+pub proof fn read_rco<A: Type(_)>(xs: List<A>, i: Nat, j: Nat, k: Nat)
+    requires h: i + k < j
+    ensures GetElem::get_elem_opt(Slice::slice(xs, Rco::mk(i, j)), k) ==
+        GetElem::get_elem_opt(xs, i + k)
+by {
+    rw(half_open(xs, i, j), get_elem_opt_drop(List::take(j, xs), i, k))
+    exact(get_elem_opt_take_of_lt(xs, j, i + k, h))
+}
+
+# Array extraction has the same take/drop definition on its underlying list.
+proof fn nested_to_list<A: Type(_)>(xs: List<A>, i: Nat, j: Nat, k: Nat, l: Nat)
+    ensures Slice::data(Slice::slice(Slice::slice(xs, Rco::mk(i, j)), Rco::mk(k, l))) ==
+        Array::to_list(Array::extract(Array::extract(List::to_array(xs), i, j), k, l))
+by { exact(Eq::refl(Array::to_list(Array::extract(Array::extract(List::to_array(xs), i, j), k, l)))) }
+
+pub proof fn nested_rco<A: Type(_)>(xs: List<A>, i: Nat, j: Nat, k: Nat, l: Nat)
+    ensures Slice::data(Slice::slice(Slice::slice(xs, Rco::mk(i, j)), Rco::mk(k, l))) ==
+        List::drop(i + k, List::take(min(i + l, j), xs))
+by {
+    rw(nested_to_list(xs, i, j, k, l), extract_extract_eq(List::to_array(xs), i, j, k, l))
+    exact(Eq::refl(List::drop(i + k, List::take(min(i + l, j), xs))))
+}

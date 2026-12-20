@@ -1,5 +1,80 @@
+use crate::Init::Core::{LawfulBEq, ReflBEq, and_eq_true_imp}
+use crate::Init::Prelude::BEq
 use crate::Init::Data::Nat::Basic::{le_add_left, le_add_right, succ_add, succ_ne_zero, zero_add}
 use crate::Init::Data::Nat::Lemmas::add_eq_zero_iff
+
+pub enum Sublist<A>(xs: List<A>, ys: List<A>) -> Prop {
+    slnil -> Sublist(List::nil, List::nil),
+    cons(implicit l: List<A>, implicit r: List<A>, x: A, p: Sublist(l, r))
+        -> Sublist(l, List::cons(x, r)),
+    cons_cons(implicit l: List<A>, implicit r: List<A>, x: A, p: Sublist(l, r))
+        -> Sublist(List::cons(x, l), List::cons(x, r)),
+}
+
+pub proof fn beq_cons_cons<A: BEq>(x: A, xs: List<A>, y: A, ys: List<A>)
+    ensures List::beq(A::beq, List::cons(x, xs), List::cons(y, ys))
+        == Bool::and(A::beq(x, y), List::beq(A::beq, xs, ys))
+by { exact(Eq::refl(Bool::and(A::beq(x, y), List::beq(A::beq, xs, ys)))) }
+
+pub proof fn beq_refl<A: ReflBEq>(xs: List<A>)
+    ensures List::beq(A::beq, xs, xs) == Bool::true
+by {
+    induction(xs) {
+        nil => { exact(Eq::refl(Bool::true)) },
+        cons(a, l, ih) => {
+            rw(beq_cons_cons(A, A::beq, a, l, a, l), A::rfl(a), ih)
+            exact(Eq::refl(Bool::true))
+        },
+    }
+}
+
+proof fn nil_beq_cons<A: BEq>(x: A, xs: List<A>)
+    ensures List::beq(A::beq, List::nil, List::cons(x, xs)) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn cons_beq_nil<A: BEq>(x: A, xs: List<A>)
+    ensures List::beq(A::beq, List::cons(x, xs), List::nil) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn list_eq_of_beq_imp<A: LawfulBEq>(xs: List<A>)
+    ensures forall |ys: List<A>| List::beq(A::beq, xs, ys) == Bool::true -> xs == ys
+by {
+    induction(xs) {
+        nil => {
+            intro(ys)
+            cases(ys) {
+                nil => { intro(h) exact(Eq::refl(List::nil(A))) },
+                cons(b, bs) => {
+                    rw(nil_beq_cons(A, A::beq, b, bs))
+                    intro(h)
+                    exact(False::elim(Bool::false_ne_true(h)))
+                },
+            }
+        },
+        cons(a, tail, ih) => {
+            intro(ys)
+            cases(ys) {
+                nil => {
+                    rw(cons_beq_nil(A, A::beq, a, tail))
+                    intro(h)
+                    exact(False::elim(Bool::false_ne_true(h)))
+                },
+                cons(b, bs) => {
+                    rw(beq_cons_cons(A, A::beq, a, tail, b, bs))
+                    intro(h)
+                    parts: A::beq(a, b) == Bool::true && List::beq(A::beq, tail, bs) == Bool::true :=
+                        and_eq_true_imp(A::beq(a, b), List::beq(A::beq, tail, bs), h)
+                    rw(A::eq_of_beq(a, b, And::left(parts)), ih(bs, And::right(parts)))
+                },
+            }
+        },
+    }
+}
+
+pub proof fn eq_of_beq<A: LawfulBEq>(xs: List<A>, ys: List<A>)
+    requires h: List::beq(A::beq, xs, ys) == Bool::true
+    ensures xs == ys
+by { exact(list_eq_of_beq_imp(A, A::beq, A::instance, xs, ys, h)) }
 
 pub proof fn length_nil<A: Type(_)>() ensures List::length(List::nil(A)) == 0
 by { exact(Eq::refl(0)) }

@@ -174,31 +174,48 @@ impl Pending {
         self.directory_graph(true)
     }
 
+    /// Lean can share alpha-equivalent subterms across unrelated roots,
+    /// changing local binder names when the export selection changes.
+    /// Use these digests only for scheduling positional source generation.
+    /// Keep the full graph for file integrity and named arguments.
+    pub fn graph_modulo_binder_names(&self) -> DeclarationGraph<'_> {
+        self.content_graph(true, None, true)
+    }
+
     // Frozen v1 directories predate string support. Their graph is used
     // only to verify file integrity, never to authorize a kernel reference.
     pub(crate) fn directory_graph(&self, strings: bool) -> DeclarationGraph<'_> {
-        self.content_graph(strings, None)
+        self.content_graph(strings, None, false)
     }
 
     /// Keep the original table IDs. Hash only terms reachable from the
     /// planned roots, including complete inductive groups and primitives.
-    #[cfg(feature = "files")]
     pub(crate) fn selected_graph(
         &self,
         roots: impl IntoIterator<Item = NameId>,
     ) -> DeclarationGraph<'_> {
-        self.content_graph(true, Some(&self.required_declarations(roots)))
+        self.content_graph(true, Some(&self.required_declarations(roots)), false)
     }
 
-    fn required_declarations(&self, roots: impl IntoIterator<Item = NameId>) -> HashSet<NameId> {
+    pub(crate) fn required_declarations(
+        &self,
+        roots: impl IntoIterator<Item = NameId>,
+    ) -> HashSet<NameId> {
         let nat = self.find("Nat").map(|d| d.name);
         self.required_with(roots, |n, stack| {
             stack.extend(self.direct_edges(&self.declarations[&n], nat));
         })
     }
 
-    fn content_hashes(&self, selected: Option<impl Iterator<Item = ExprId>>) -> Hashes {
-        let mut h = Hashes::default();
+    fn content_hashes(
+        &self,
+        selected: Option<impl Iterator<Item = ExprId>>,
+        ignore_binder_names: bool,
+    ) -> Hashes {
+        let mut h = Hashes {
+            ignore_binder_names,
+            ..Default::default()
+        };
         let mut buf = Record::default();
         for n in &self.names {
             buf.0.clear();
@@ -239,9 +256,11 @@ impl Pending {
         &self,
         strings: bool,
         selected: Option<&HashSet<NameId>>,
+        ignore_binder_names: bool,
     ) -> DeclarationGraph<'_> {
         let h = self.content_hashes(
             selected.map(|rows| rows.iter().flat_map(|name| self.declarations[name].roots())),
+            ignore_binder_names,
         );
         let refs = Refs::Content(&h);
         let mut buf = Record::default();

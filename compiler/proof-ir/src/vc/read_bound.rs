@@ -162,6 +162,8 @@ fn statement() -> Result<Pending> {
         conclusion: rel("<", "i", "lenA"),
         evidence: ClaimEvidence::Strategy(String::new()),
         operators: Default::default(),
+        relations: Default::default(),
+        functions: Default::default(),
         script_ends: vec![],
     };
     Pending::claims(&[("readA".into(), claim)])

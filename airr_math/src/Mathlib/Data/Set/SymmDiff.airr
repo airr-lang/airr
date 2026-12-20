@@ -1,0 +1,9 @@
+use std::proof::rfl
+
+pub proof fn mem_symmDiff<α: Type(_)>(implicit a: α, implicit s: Set<α>, implicit t: Set<α>)
+    ensures member(a, symmDiff(s, t)) <-> ((member(a, s) && !member(a, t)) || (member(a, t) && !member(a, s)))
+by { exact(Iff::rfl) }
+
+pub proof fn symmDiff_def<α: Type(_)>(s: Set<α>, t: Set<α>)
+    ensures symmDiff(s, t) == union(diff(s, t), diff(t, s))
+by { rfl() }

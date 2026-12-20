@@ -230,12 +230,25 @@ impl Tables {
     }
 
     pub(super) fn set(&mut self, handle: u64, key: &[u8], pair: Option<Pair>) -> u64 {
+        self.edit(handle, key, pair, true).0
+    }
+
+    // Return the new version and whether membership changed. A set keeps the
+    // original representative on duplicate insertion, even in a saved version.
+    pub(super) fn edit(
+        &mut self,
+        handle: u64,
+        key: &[u8],
+        pair: Option<Pair>,
+        replace: bool,
+    ) -> (u64, bool) {
         let mut s = self.snapshot_for_edit(handle);
         self.tables[s.table].keep_history();
-        if pair.is_none() && self.get(handle, key).is_none() {
-            return self.save(s);
-        }
         if s.revision != self.tables[s.table].revision {
+            // Avoid copying a historical snapshot for a no-op.
+            if (!replace || pair.is_none()) && self.get(handle, key).is_some() == pair.is_some() {
+                return (self.save(s), false);
+            }
             let rows = self.tables[s.table]
                 .rows
                 .iter()
@@ -253,11 +266,13 @@ impl Tables {
         let table = &mut self.tables[s.table];
         let changes = match table.rows.get_mut(key) {
             Some(changes) => changes,
+            None if pair.is_none() => return (self.save(s), false),
             None => table.rows.entry(key.into()).or_default(),
         };
         let present = changes.last().is_some_and(|(_, v)| v.is_some());
         match (present, pair.is_some()) {
-            (false, false) => unreachable!("checked missing key"),
+            (false, false) => return (self.save(s), false),
+            (true, true) if !replace => return (self.save(s), false),
             (true, false) => s.len -= 1,
             (false, true) => s.len += 1,
             (true, true) => {}
@@ -265,6 +280,6 @@ impl Tables {
         s.revision += 1;
         changes.push((s.revision, pair));
         table.revision = s.revision;
-        self.save(s)
+        (self.save(s), present != pair.is_some())
     }
 }

@@ -74,6 +74,14 @@ fn free_in_expr(
             continue;
         }
         match node {
+            #[cfg(feature = "ts")]
+            Expr::TsCall { inputs, .. } => {
+                for &name in inputs {
+                    if !bound.contains(name) {
+                        free.entry((name.into(), false)).or_insert(*pos);
+                    }
+                }
+            }
             Expr::RustBlock { inputs, body, .. } => {
                 for (name, _) in parser::rust_operands(inputs.as_deref(), body) {
                     if !bound.contains(name) && (inputs.is_some() || visible(name)) {
@@ -332,6 +340,14 @@ impl<'a> Compiler<'_, 'a> {
         uses
     }
 
+    fn consumes_capture(&self, closure: &Closure<'_>, ty: &ClosureType) -> bool {
+        let consumed = self.closure_uses(closure);
+        ty.0.captures.iter().any(|field| {
+            self.moves_data(&field.ty)
+                && consumed.contains(&super::ownership::flag(&field.name))
+        })
+    }
+
     pub(super) fn make_closure(
         &mut self,
         module: usize,
@@ -455,6 +471,24 @@ impl<'a> Compiler<'_, 'a> {
             generics,
             bounds,
         }));
+        #[cfg(feature = "ts")]
+        if self.project.cfg.is_ts() && ty.0.captures.iter().zip(&values).any(|(field, &input)| {
+            // A ref binding can have the same value type as an owned capture.
+            // Retain its origin while the defining scope is still available.
+            self.steps[input].borrowed_slice || self.steps[input].receiver_view
+                || self.borrowed_parameter(&field.name)
+                || names.aliases.get(&field.name).is_some_and(|place| {
+                    // bind_scoped gives loop and pattern locals their own storage.
+                    place.candidates().any(|p| {
+                        !p.path.is_empty()
+                            || !p.root.starts_with('#')
+                            || p.root.split_once(':').map(|(_, n)| n) != Some(field.name.as_str())
+                    })
+                })
+                || matches!(&field.ty, Ty::Closure(c) if self.project.borrowed_callbacks.borrow().contains(c))
+        }) {
+            self.project.borrowed_callbacks.borrow_mut().insert(ty.clone());
+        }
         self.project.closures.borrow_mut().insert(
             (ty.0.module.clone(), ty.0.code.clone()),
             (closure.clone(), self.imports().map(Rc::from)),
@@ -472,6 +506,128 @@ impl<'a> Compiler<'_, 'a> {
             self.track_native_loans(module, result, &sources, names, pos)?;
         }
         Ok(result)
+    }
+
+    #[cfg(feature = "ts")]
+    pub(super) fn ts_callback(
+        &mut self,
+        ty: Ty,
+        hint: Option<&Ty>,
+        pos: Position,
+        dynamic: bool,
+    ) -> Result<crate::ts::callback::Body, Diagnostic> {
+        let Ty::Closure(c) = &ty else { unreachable!() };
+        let error = |message| Diagnostic::new("TypeError", pos, message);
+        if self.project.borrowed_callbacks.borrow().contains(c) {
+            return Err(Diagnostic::new(
+                "BorrowError",
+                pos,
+                "TypeScript callbacks cannot retain borrowed captures",
+            ));
+        }
+        if !c.0.loans.is_empty()
+            || ty.carries_borrow()
+            || ty.owns_resources()
+            || ty.needs_statement_cleanup()
+        {
+            return Err(error(
+                "TypeScript callbacks cannot retain loans or native resources",
+            ));
+        }
+        let project = self.project;
+        let owner = project
+            .modules
+            .iter()
+            .position(|m| m.identity == c.0.module)
+            .ok_or_else(|| error("unknown callback module"))?;
+        let closure = project
+            .closures
+            .borrow()
+            .get(&(c.0.module.clone(), c.0.code.clone()))
+            .map(|(f, _)| f.clone());
+        let mut once = false;
+        let parameters = match (&c.0.code, &closure) {
+            (Code::Lambda(..), Some(f)) => {
+                if f.writable_captures != 0 {
+                    return Err(error("TypeScript callbacks cannot write captured bindings"));
+                }
+                for field in &c.0.captures {
+                    if self.moves_data(&field.ty) {
+                        if !f.moving {
+                            return Err(error(
+                                "use move for a TypeScript callback with owned captures",
+                            ));
+                        }
+                        if matches!(field.ty, Ty::Closure(_)) {
+                            return Err(error(
+                                "TypeScript callbacks cannot capture another closure with owned data",
+                            ));
+                        }
+                    }
+                }
+                once = self.consumes_capture(f, c);
+                &f.parameters
+            }
+            (Code::Named(name), _) => {
+                let Some(Item::Function(m, i)) = project.resolve_item(owner, name, pos, None)?
+                else {
+                    return Err(error(
+                        "expected a function or closure for a TypeScript callback",
+                    ));
+                };
+                let f = &project.modules[m].file.functions[i];
+                if f.is_async || f.return_origins.is_reference() || !f.contract.requires.is_empty()
+                {
+                    return Err(error(
+                        "TypeScript callbacks require a synchronous function without references or requires",
+                    ));
+                }
+                &f.parameters
+            }
+            _ => {
+                return Err(error(
+                    "expected a named function or closure for a TypeScript callback",
+                ));
+            }
+        };
+        let bindings =
+            c.0.generics
+                .iter()
+                .map(|f| (f.name.clone(), f.ty.clone()))
+                .collect();
+        let mut params = vec![];
+        for (i, p) in parameters.iter().enumerate() {
+            if p.mutable || p.reference || p.default.is_some() {
+                return Err(error(
+                    "TypeScript callbacks require by-value arguments without defaults",
+                ));
+            }
+            let t = if let Some(t) = hint.and_then(Ty::tuple_fields).and_then(|ts| ts.get(i)) {
+                t.clone()
+            } else {
+                let name =
+                    p.ty.as_ref()
+                        .ok_or_else(|| error("annotate exported callback parameters"))?;
+                project.bound_type(owner, name, &bindings, None, pos)?
+            };
+            crate::ts::callback::check_value(project, &t, pos, dynamic)?;
+            params.push((t, parser::Access::Read));
+        }
+        let (program, output, effects) = self.callback_body(owner, ty, &params, pos, false)?;
+        if !effects.0.is_empty() {
+            return Err(Diagnostic::new(
+                "EffectError",
+                pos,
+                "TypeScript callback has unhandled errors",
+            ));
+        }
+        crate::ts::callback::check_value(project, &output, pos, dynamic)?;
+        Ok(crate::ts::callback::Body {
+            program,
+            inputs: params.into_iter().map(|(t, _)| t).collect(),
+            output,
+            once,
+        })
     }
 
     pub(super) fn invoke(
@@ -637,6 +793,46 @@ impl<'a> Compiler<'_, 'a> {
                 )
             })?;
         match &ty.0.code {
+            #[cfg(feature = "ts")]
+            Code::TsCallback(params, result) => {
+                let expected = params.tuple_fields().expect("checked callback signature");
+                call.check_read_arguments()?;
+                if ids.len() != expected.len()
+                    || !call.types.is_empty()
+                    || call.arguments.iter().any(|a| a.label.is_some())
+                {
+                    return Err(Diagnostic::new(
+                        "ArgumentError",
+                        call.pos,
+                        "TypeScript callback expects positional arguments",
+                    ));
+                }
+                if !self.panic_allowed() {
+                    return Err(Diagnostic::new(
+                        "EffectError",
+                        call.pos,
+                        "calling a TypeScript callback requires #[panic]",
+                    ));
+                }
+                for (id, t) in ids.iter().zip(expected) {
+                    self.require_type(Some(t.clone()), *id, call.pos, call.name)?;
+                    self.require_owned_slice(caller, *id, call.pos)?;
+                }
+                let target = crate::ts::Call {
+                    target: crate::ts::Target::Callback,
+                    names: vec![],
+                    callbacks: BTreeMap::new(),
+                };
+                let args = std::iter::once(value).chain(ids).collect();
+                let id = self.step(
+                    caller,
+                    Instruction::TsCall(Rc::new(target), args),
+                    result.clone(),
+                    call.pos,
+                );
+                self.source_site(caller, call.pos, id, None);
+                return Ok(id);
+            }
             Code::Named(name) => {
                 let target = self.project.resolve_item(owner, name, call.pos, None)?;
                 return self.call(
@@ -672,14 +868,8 @@ impl<'a> Compiler<'_, 'a> {
         let doc_scope = imports.is_some();
         // Moving a value into the environment still permits multiple reads.
         // Only a call that moves it out of the environment consumes the closure.
-        if names.values.get(call.name) == Some(&value) {
-            let consumed = self.closure_uses(&closure);
-            if ty.0.captures.iter().any(|field| {
-                self.moves_data(&field.ty)
-                    && consumed.contains(&super::ownership::flag(&field.name))
-            }) {
-                self.set_owner_flag(caller, call.name, false, names, call.pos)?;
-            }
+        if names.values.get(call.name) == Some(&value) && self.consumes_capture(&closure, &ty) {
+            self.set_owner_flag(caller, call.name, false, names, call.pos)?;
         }
         let params: Vec<_> = closure.parameters.iter().map(|p| p.name).collect();
         let ids = bind_arguments(call.name, &params, call.arguments, &ids, call.pos)?;
@@ -864,6 +1054,18 @@ impl<'a> Compiler<'_, 'a> {
     }
 }
 
+#[cfg(feature = "ts")]
+pub(crate) fn export_callback(
+    project: &crate::modules::Project<'_>,
+    ty: Ty,
+    pos: Position,
+    allow_panic: bool,
+) -> Result<crate::ts::callback::Body, Diagnostic> {
+    let mut compiler = Compiler::new(project);
+    compiler.script_panic = allow_panic;
+    compiler.ts_callback(ty, None, pos, false)
+}
+
 /// Check a callable's concrete signature using symbolic arguments. None of the
 /// resulting instructions are added to the user's executing function.
 impl Compiler<'_, '_> {
@@ -999,6 +1201,12 @@ pub(crate) fn callable_signature(
             compiler.inferred = variables.to_vec();
         }
         compiler.doc_imports = saved_imports.as_deref();
+        #[cfg(feature = "ts")]
+        if project.cfg.is_ts() {
+            // This probe has no caller. Check panic permission when the function
+            // is invoked or the callback is materialized by its host binding.
+            compiler.script_panic = true;
+        }
         compiler.declared_effects = Some(Default::default());
         let function = compiler.parameter(owner, closure.clone(), pos);
         let mut locals = Locals::default();

@@ -37,11 +37,11 @@ fn known_storage(ty: &Ty, no_alloc: bool) -> bool {
 
 // These operators only touch their arguments. The caller separately checks
 // result storage, implicit error construction and externally writable inputs.
-fn local(op: &Operator, no_alloc: bool) -> bool {
+pub(super) fn local(op: &Operator, no_alloc: bool) -> bool {
     use Operator::*;
     match op {
         Add | Sub | Mul | Div | Rem | Neg | Pos | Not | BitAnd | BitOr | BitXor | BitNot
-        | LeadingZeros | TrailingZeros | IntegerCast(_)
+        | LeadingZeros | TrailingZeros | ScalarCast(_)
         | CheckedInteger(..) | SaturatingInteger(_)
         | ShiftLeft | ShiftRight | Eq | Ne | Lt | Le | Gt | Ge | WrappingAdd | WrappingSub
         | WrappingMul | AddOverflows | SubOverflows | MulOverflows | CheckedI64 | CheckedF64
@@ -125,6 +125,10 @@ impl Compiler<'_, '_> {
                     return Err(fail(
                         "#[no_alloc] cannot rule out allocation on the OverflowError path",
                     ));
+                }
+                #[cfg(feature = "ts")]
+                Instruction::TsCall(..) => {
+                    return Err(fail(&format!("{claim} cannot verify a TypeScript call")));
                 }
                 Instruction::RustCall(f, _) => {
                     let effects = f.call_effects();

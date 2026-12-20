@@ -5,6 +5,111 @@ use super::{
 use std::collections::HashSet;
 
 impl<'a> Grammar<'_, 'a> {
+    // proof impl<A: BEq> BEq for List<A> { beq = List::beq(A::beq) }
+    pub(super) fn proof_impl(&mut self) -> Result<super::ProofImpl<'a>, ParseError> {
+        let pos = self.current().pos;
+        let mut parameters = Vec::new();
+        let mut extra = None;
+        if self.eat("<") {
+            loop {
+                self.newlines();
+                let name = self.identifier()?.text;
+                if parameters.iter().any(|(param, _)| *param == name) {
+                    return Err(self.error("duplicate proof impl parameter"));
+                }
+                self.require(":", "expected a prerequisite trait")?;
+                let class = self.path(false)?.join("::");
+                parameters.push((name, class));
+                if self.eat("+") {
+                    if parameters.len() != 1 {
+                        return Err(self.error("two bounds require a single type parameter"));
+                    }
+                    extra = Some(self.path(false)?.join("::"));
+                    break;
+                }
+                if !self.eat(",") {
+                    break;
+                }
+                if parameters.len() == 2 {
+                    return Err(self.error("expected at most two proof impl parameters"));
+                }
+            }
+            self.require(">", "expected '>' after prerequisite")?;
+        }
+        let class = self.path(false)?.join("::");
+        self.require("for", "expected 'for' before the instance type")?;
+        let carrier = if extra.is_some() {
+            let name = parameters[0].0;
+            self.require(name, "expected the shared type parameter")?;
+            name
+        } else if let [(left, _), (right, _)] = &parameters[..] {
+            self.require("(", "expected a pair of the declared type parameters")?;
+            self.require(left, "expected the first type parameter")?;
+            self.require(",", "expected ',' in the pair type")?;
+            self.require(right, "expected the second type parameter")?;
+            self.require(")", "expected ')' after the pair type")?;
+            "Prod"
+        } else {
+            let carrier = self.identifier()?.text;
+            if let [(name, _)] = &parameters[..]
+                && carrier != *name
+            {
+                self.require("<", "expected a container applied to the type parameter")?;
+                self.require(name, "expected the declared type parameter")?;
+                self.require(">", "expected '>' after element type")?;
+            }
+            carrier
+        };
+        self.newlines();
+        self.require("{", "expected a method assignment")?;
+        self.newlines();
+        let method = self.identifier()?.text;
+        self.require("=", "expected '=' before the operation")?;
+        let operation = self.path(false)?.join("::");
+        let mut inputs = Vec::new();
+        if self.eat("(") {
+            if parameters.is_empty() {
+                return Err(self.error("expected an operation without prerequisites"));
+            }
+            for (i, (name, _)) in parameters.iter().enumerate() {
+                if i > 0 {
+                    self.require(",", "expected another prerequisite method")?;
+                }
+                self.require(name, "expected the prerequisite type parameter")?;
+                self.require("::", "expected a prerequisite method")?;
+                inputs.push(self.identifier()?.text);
+            }
+            self.require(")", "expected ')' after the prerequisite method")?;
+        }
+        let mut fields = Vec::new();
+        while self.eat(",") {
+            self.newlines();
+            if self.current().text == "}" {
+                break;
+            }
+            let field = self.identifier()?.text;
+            self.require("=", "expected '=' before a method or law proof")?;
+            fields.push((field, self.path(false)?.join("::")));
+        }
+        self.newlines();
+        let companion = extra.map(|bound| super::ProofCompanion {
+            bound,
+            assignment: (!fields.is_empty()).then(|| fields.remove(0)),
+        });
+        self.require("}", "expected '}' after proof impl assignments")?;
+        Ok(super::ProofImpl {
+            pos,
+            class,
+            parameters,
+            carrier,
+            method,
+            operation,
+            inputs,
+            companion,
+            laws: fields,
+        })
+    }
+
     fn associated_value(&mut self) -> Result<Vec<super::TypeName>, ParseError> {
         let mut types = vec![self.type_name()?];
         while self.eat("|") {
@@ -245,6 +350,7 @@ impl<'a> Grammar<'_, 'a> {
                 }
                 if attrs.derive_clone
                     || attrs.derive_copy
+                    || attrs.structural.any()
                     || attrs.test
                     || attrs.ignore
                     || attrs.expected_error.is_some()

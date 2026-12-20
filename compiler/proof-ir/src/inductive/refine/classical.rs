@@ -4,9 +4,50 @@ use super::*;
 
 impl Attempt<'_> {
     pub(super) fn named_leaf(&mut self, id: Id, path: &str) -> Result<bool> {
+        self.template_named_leaf(id, path, &[])
+    }
+
+    // The name of a projection or constructor is known before its universe
+    // arguments. Template holes are recorded in increasing arena order.
+    pub(super) fn template_leaf(
+        &mut self,
+        id: Id,
+        constants: &[(Id, ExprId)],
+    ) -> Result<Option<ExprId>> {
         let id = self.root(id)?;
-        Ok(matches!(self.parts[id], Part::Leaf(e) if matches!(
-            self.b.exprs[e.0], Expr::Const(n, _) if self.global(path).ok() == Some(n))))
+        Ok(match self.parts[id] {
+            Part::Leaf(e) => Some(e),
+            Part::Hole(None) if let Ok(i) = constants.binary_search_by_key(&id, |c| c.0) => {
+                Some(constants[i].1)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn template_named_leaf(
+        &mut self,
+        id: Id,
+        path: &str,
+        constants: &[(Id, ExprId)],
+    ) -> Result<bool> {
+        let Some(e) = self.template_leaf(id, constants)? else {
+            return Ok(false);
+        };
+        let Expr::Const(mut name, _) = self.b.exprs[e.0] else {
+            return Ok(false);
+        };
+        // Reduction tries many projections at each application. Compare
+        // existing names directly, without allocating a name for every miss.
+        for expected in path.rsplit('.') {
+            let Name::Str(parent, actual) = &self.b.names[name.0] else {
+                return Ok(false);
+            };
+            if actual.as_ref() != expected {
+                return Ok(false);
+            }
+            name = *parent;
+        }
+        Ok(name == NameId(0))
     }
 
     fn set_element(&mut self, ty: Id) -> Result<Id> {
@@ -23,25 +64,39 @@ impl Attempt<'_> {
 
     pub(super) fn fill_empty(&mut self, slot: Id, want: Id) -> Result<()> {
         let domain = self.set_element(want)?;
+        let level = self.carrier_level(domain)?;
+        let Level::Succ(u) = self.b.levels[level.0] else {
+            bail!("set elements must live in Type");
+        };
         let bottom = self.leaf(Expr::Const(self.global("False")?, Box::new([])))?;
         let pred = self.push(Part::Lambda(domain, bottom))?;
-        let ctor = self.leaf(Expr::Const(
-            self.global("Set.ofPred")?,
-            Box::new([LevelId(0)]),
-        ))?;
+        let ctor = self.leaf(Expr::Const(self.global("Set.ofPred")?, Box::new([u])))?;
         let set = self.applications(ctor, &[domain, pred])?;
         self.assign(slot, set)
     }
 
     pub(super) fn set_predicate(&mut self, set: Id) -> Result<Option<Id>> {
+        self.template_set_predicate(set, &[])
+    }
+
+    pub(super) fn template_set_predicate(
+        &mut self,
+        set: Id,
+        constants: &[(Id, ExprId)],
+    ) -> Result<Option<Id>> {
         if let Some((f, pred)) = self.application(set)?
             && let Some((ctor, _)) = self.application(f)?
-            && self.named_leaf(ctor, "Set.ofPred")?
+            && self.template_named_leaf(ctor, "Set.ofPred", constants)?
         {
             let pred = self.root(pred)?;
             if let Part::Lambda(_, body) = self.parts[pred] {
                 return Ok(Some(body));
             }
+            // A predicate supplied by name has the same membership rule
+            // as its eta expansion, including under another binder.
+            let pred = self.under_binder(pred, 0)?;
+            let x = self.push(Part::Bound(0))?;
+            return Ok(Some(self.push(Part::App(pred, x))?));
         }
         Ok(None)
     }

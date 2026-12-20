@@ -49,9 +49,11 @@ pub(super) fn operation(
             };
             Some(format!("{{ let mut a = {owner}; {slot} = {element}; a }}"))
         }
-        (SliceSlot(_), [v, index]) => Some(format!(
-            "((_value{index} as usize) < _value{v}.len()).then_some((_value{index} as i64,))"
-        )),
+        (SliceSlot(_), [v, index]) => {
+            let Ty::Struct(slot) = option_item(&step.ty)? else { return None };
+            let value = aggregates::construct(slot, vec![format!("_value{index} as i64")]);
+            Some(format!("((_value{index} as usize) < _value{v}.len()).then_some({value})"))
+        }
         (SliceFirst(_), [v]) => Some(if vector == VectorStorage::FixedView && scalar_vector(&steps[*v].ty) {
             format!("_value{v}.get(0)")
         } else {

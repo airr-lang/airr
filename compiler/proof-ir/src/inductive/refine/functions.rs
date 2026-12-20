@@ -1,4 +1,4 @@
-//! Specialize funext and congrFun to ordinary nondependent functions.
+//! Elaborate callbacks, closures, composition, funext and congrFun.
 use super::*;
 
 struct Functions {
@@ -9,6 +9,102 @@ struct Functions {
 }
 
 impl Attempt<'_> {
+    pub(super) fn local_type_family(&self, name: &str) -> bool {
+        self.locals
+            .get(name)
+            .and_then(|&i| self.b.family_type(self.telescope[i].1))
+            .is_some_and(|(_, level)| level != LevelId(0))
+    }
+
+    // Keep ordinary calls (including named type arguments) on their
+    // original signature. A dependent callback needs the indexed one.
+    pub(super) fn has_dependent_callback(
+        &mut self,
+        mut terms: &[ProofPath],
+        arity: usize,
+        locals: &[Id],
+    ) -> Result<bool> {
+        for _ in 0..arity {
+            let (arg, rest) = terms.split_at(ProofPath::term_len(terms)?);
+            terms = rest;
+            // A closure has no type until we know the callback domain.
+            // Named family arguments can supply it, e.g. Pi.map on id.
+            if let [label, value] = arg
+                && label.argument_name().is_some()
+                && self.local_type_family(&value.text)
+            {
+                return Ok(true);
+            }
+            if let [head] = arg
+                && let Some(&i) = self.locals.get(&head.text)
+                && let ty = self.telescope[i].1
+                && matches!(self.b.exprs[ty.0], Expr::Forall(_))
+                && let ty = self.read(ty, &locals[..i], 0)?
+                && let Part::Quantified(_, _, _, body) = self.parts[ty]
+                && self.uses_binder(body)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // Composition with constructors or partially applied data operations
+    // uses the ordinary implicit argument solver for both operands.
+    pub(super) fn fill_composition(
+        &mut self,
+        site: ApplicationSite<'_>,
+        terms: &mut &[ProofPath],
+    ) -> Result<()> {
+        let ApplicationSite {
+            slot,
+            want,
+            depth,
+            locals,
+            ..
+        } = site;
+        let marker = self.b.name(NameId(0), ProofPath::FUNCTION);
+        let mut operand = |mid: Option<Id>| -> Result<_> {
+            let value = self.push(Part::Hole(None))?;
+            // In comp(f, |x| ...), the expected input of the composition
+            // and the domain of f determine the entire closure type.
+            let ty = if let Some(mid) = mid
+                && terms
+                    .first()
+                    .is_some_and(|p| p.closure_parameter().is_some())
+                && let target = self.root(want)?
+                && let Part::Quantified(Quantifier::Forall, _, a, _) = self.parts[target]
+            {
+                self.push(Part::Quantified(Quantifier::Forall, marker, a, mid))?
+            } else {
+                self.push(Part::Hole(None))?
+            };
+            self.fill(value, ty, terms, 0, false, depth + 1, locals)?;
+            let ty = self.root(ty)?;
+            let part = self.parts[ty];
+            match part {
+                Part::Arrow(a, b) | Part::Quantified(Quantifier::Forall, _, a, b)
+                    if !self.uses_binder(b)? =>
+                {
+                    Ok((value, a, b))
+                }
+                _ => bail!("comp expects nondependent functions"),
+            }
+        };
+        let (f, mid, c) = operand(None)?;
+        let (g, a, b) = operand(Some(mid))?;
+        self.unify(mid, b)?;
+        let result = self.push(Part::Quantified(Quantifier::Forall, marker, a, c))?;
+        self.unify(want, result)?;
+        let x = self.push(Part::Bound(0))?;
+        let f = self.under_binder(f, depth)?;
+        let g = self.under_binder(g, depth)?;
+        let gx = self.data_app(g, x, depth)?;
+        let body = self.data_app(f, gx, depth)?;
+        let value = self.push(Part::Lambda(a, body))?;
+        self.assign(slot, value)
+    }
+
     // Elaborate the body in a temporary telescope. Reopening its emitted
     // term under one binder abstracts just the input, including occurrences
     // inside the predicate supplied to Classical.choose.
@@ -28,7 +124,8 @@ impl Attempt<'_> {
             // function, as in the summand (n : Nat) → Nat.
             Part::Quantified(Quantifier::Forall, marker, domain, range)
                 if state::label(&self.b.names, marker) == ProofPath::FUNCTION
-                    || (self.data_domain(range)? && !self.uses_binder(range)?) =>
+                    || ((self.data_domain(range)? || self.predicate_type(range)?)
+                        && !self.uses_binder(range)?) =>
             {
                 (domain, range)
             }
@@ -42,6 +139,13 @@ impl Attempt<'_> {
         let outer = self.locals.len();
         self.bind(name, ty, &mut inner)?;
         let body = (|| {
+            // The codomain lives under the function binder. Open it at
+            // the same temporary local used to elaborate the closure body.
+            let range = if self.uses_binder(range)? {
+                self.instantiate(range, inner[outer], 0, depth)?
+            } else {
+                range
+            };
             let expected = self.root(range)?;
             if matches!(self.parts[expected], Part::Leaf(id) if matches!(self.b.exprs[id.0], Expr::Sort(LevelId(0))))
             {
@@ -84,15 +188,15 @@ impl Attempt<'_> {
         let fx = self.data_app(f, x, depth)?;
         let fy = self.data_app(f, y, depth)?;
 
-        let eq = self.b.exists_const("Eq")?;
-        let Expr::Const(_, levels) = &self.b.exprs[eq.0] else {
-            unreachable!()
-        };
-        let one = levels[0];
-        let eq = self.push(Part::Leaf(eq))?;
+        // congrArg can change the universe, e.g. projecting an optional
+        // value into its carrier or mapping a pair to its first component.
+        let domain = self.infer(a, locals, &mut vec![], 0)?;
+        let codomain = self.infer(b, locals, &mut vec![], 0)?;
+        let (u, v) = (self.sort_of(domain)?, self.sort_of(codomain)?);
+        let eq = self.leaf(Expr::Const(self.global("Eq")?, Box::new([v])))?;
         let actual = self.applications(eq, &[b, fx, fy])?;
         self.unify(want, actual)?;
-        let op = self.leaf(Expr::Const(self.global("congrArg")?, Box::new([one, one])))?;
+        let op = self.leaf(Expr::Const(self.global("congrArg")?, Box::new([u, v])))?;
         let proof = self.applications(op, &[a, b, x, y, f, h])?;
         self.assign(slot, proof)
     }

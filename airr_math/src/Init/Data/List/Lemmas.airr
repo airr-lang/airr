@@ -1,7 +1,7 @@
 use super::Basic::{
-    append_assoc, append_nil, cons_append, length_append, length_cons, length_singleton, nil_append
+    Sublist, append_assoc, append_nil, cons_append, length_append, length_cons, length_singleton, nil_append
 }
-use crate::Init::Prelude::{le_refl, le_succ_of_le, succ_le_succ}
+use super::Sublist::length_le
 use crate::Init::Data::Nat::Basic::add_one
 
 pub proof fn reverse_nil<A: Type(_)>() ensures List::reverse(List::nil(A)) == List::nil(A)
@@ -118,23 +118,26 @@ by {
     }
 }
 
-pub proof fn length_filter_le<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
-    ensures List::length(List::filter(p, xs)) <= List::length(xs)
+pub proof fn filter_sublist<A: Type(_)>(implicit p: fn(A) -> Bool, implicit xs: List<A>)
+    ensures Sublist(List::filter(p, xs), xs)
 by {
     induction(xs) {
-        nil => { rw(filter_nil(p)) exact(le_refl(List::length(List::nil(A)))) },
+        nil => { rw(filter_nil(p)) exact(Sublist::slnil) },
         cons(x, l, ih) => {
-            rw(length_cons(x, l))
             apply(Or::elim, Bool::dichotomy(p(x)))
             intro(no)
             rw(filter_cons_of_neg(p, x, l, no))
-            exact(le_succ_of_le(ih))
+            exact(Sublist::cons(x, ih))
             intro(yes)
-            rw(filter_cons_of_pos(p, x, l, yes), length_cons(x, List::filter(p, l)))
-            exact(succ_le_succ(ih))
+            rw(filter_cons_of_pos(p, x, l, yes))
+            exact(Sublist::cons_cons(x, ih))
         },
     }
 }
+
+pub proof fn length_filter_le<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
+    ensures List::length(List::filter(p, xs)) <= List::length(xs)
+by { exact(length_le(filter_sublist)) }
 
 pub proof fn filter_filter_self<A: Type(_)>(p: fn(A) -> Bool, xs: List<A>)
     ensures List::filter(p, List::filter(p, xs)) == List::filter(p, xs)

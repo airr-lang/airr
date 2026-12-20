@@ -9,6 +9,9 @@ use std::{
 };
 type Counts<T> = IndexMap<T, i64>;
 
+#[path = "compat_queues.rs"]
+mod compat_queues;
+
 #[derive(Clone)]
 pub struct Storage(Arc<Mutex<Items>>);
 

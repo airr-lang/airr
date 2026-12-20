@@ -5,6 +5,8 @@ use super::*;
 pub(super) enum Rewrite<'a> {
     Simplify,
     Rule(&'a [ProofPath]),
+    Conditional(&'a [ProofPath]),
+    ConditionalExpr(Id),
     Local { proof: Id, ty: Id },
 }
 
@@ -91,6 +93,53 @@ impl Attempt<'_> {
         self.assign(slot, result)
     }
 
+    // Undo partial assignments before asking the kernel to compare the
+    // two terms in the current telescope.
+    fn unify_refl(&mut self, lhs: Id, rhs: Id, script: Option<&Script<'_, '_>>) -> Result<()> {
+        if let Err(error) = self.try_unify(lhs, rhs) {
+            if error.is::<Mismatch>()
+                && let Some(script) = script
+                && self.convertible(
+                    lhs,
+                    rhs,
+                    script.path,
+                    script.statement,
+                    script.select.options,
+                )?
+            {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // Iff.rfl is Iff.intro with the identity proof in both directions.
+    // Emit the constructor so the kernel checks both implications without
+    // needing a declaration of Iff.rfl in the source environment.
+    pub(super) fn fill_iff_rfl(
+        &mut self,
+        slot: Id,
+        want: Id,
+        script: Option<&Script<'_, '_>>,
+    ) -> Result<()> {
+        let iff = self.leaf(Expr::Const(self.global("Iff")?, Box::new([])))?;
+        let p = self.push(Part::Hole(None))?;
+        let q = self.push(Part::Hole(None))?;
+        let actual = self.applications(iff, &[p, q])?;
+        self.unify(want, actual)?;
+        self.unify_refl(p, q, script)?;
+        self.iff_reflexivity(slot, p)
+    }
+
+    fn iff_reflexivity(&mut self, slot: Id, p: Id) -> Result<()> {
+        let intro = self.leaf(Expr::Const(self.global("Iff.intro")?, Box::new([])))?;
+        let h = self.push(Part::Bound(0))?;
+        let identity = self.push(Part::Lambda(p, h))?;
+        let proof = self.applications(intro, &[p, p, identity, identity])?;
+        self.assign(slot, proof)
+    }
+
     pub(super) fn fill_refl(
         &mut self,
         slot: Id,
@@ -106,24 +155,7 @@ impl Attempt<'_> {
         let value = self.push(Part::Hole(None))?;
         self.fill(value, eq.carrier, terms, 0, false, depth + 1, locals)?;
         for side in [eq.lhs, eq.rhs] {
-            // An explicit exact(Eq::refl(...)) can also close by reduction.
-            // Undo partial assignments before asking the kernel to compare
-            // the two terms in the current telescope.
-            if let Err(error) = self.try_unify(side, value) {
-                if error.is::<Mismatch>()
-                    && let Some(script) = script
-                    && self.convertible(
-                        side,
-                        value,
-                        script.path,
-                        script.statement,
-                        script.select.options,
-                    )?
-                {
-                    continue;
-                }
-                return Err(error);
-            }
+            self.unify_refl(side, value, script)?;
         }
         self.reflexivity(slot, Equality { lhs: value, ..eq })
     }
@@ -510,7 +542,8 @@ impl Attempt<'_> {
                     return self.push(Part::App(succ, sum));
                 }
                 if !add_succ_only && self.zero(y)? {
-                    if name == self.global("Nat.add")? || self.global("Nat.sub").ok() == Some(name) {
+                    if name == self.global("Nat.add")? || self.global("Nat.sub").ok() == Some(name)
+                    {
                         return Ok(lhs);
                     }
                     if name == self.global("Nat.mul")? {
@@ -566,17 +599,60 @@ impl Attempt<'_> {
             self.reflexivity(slot, eq)?;
             return Ok(true);
         }
+        // As with equality, this automatic step must not instantiate
+        // metavariables shared with another goal.
+        if let Some((partial, rhs)) = self.application(want)?
+            && let Some((iff, lhs)) = self.application(partial)?
+            && self.named_leaf(iff, "Iff")?
+            && self.identical(lhs, rhs)?
+        {
+            self.iff_reflexivity(slot, lhs)?;
+            return Ok(true);
+        }
         Ok(false)
+    }
+
+    pub(super) fn reflexive_goal(
+        &mut self,
+        slot: Id,
+        want: Id,
+        script: &Script<'_, '_>,
+    ) -> Result<()> {
+        let simplified = self.simplify(want, 0, false)?;
+        if self.close_identical(slot, simplified)? {
+            return Ok(());
+        }
+        // After cases, a recursor can compute on the new constructor.
+        // Compare the original sides in this branch's telescope without
+        // assigning any metavariables shared with the other branches.
+        if let Some(eq) = self.equality(want)?
+            && self.convertible(
+                eq.lhs,
+                eq.rhs,
+                script.path,
+                script.statement,
+                script.select.options,
+            )?
+        {
+            return self.reflexivity(slot, eq);
+        }
+        bail!(Mismatch("rfl requires a reflexive equality".into()))
     }
 
     // A nonmatching rule is ordinary control flow for a simplifier. A malformed
     // rule is still an error. The caller rolls back unsuccessful probes.
     pub(super) fn rewrite_main(&mut self, rule: Rewrite<'_>, slots: &[Id]) -> Result<bool> {
         let (slot, want) = self.goals.pop().context("no remaining proof goal")?;
+        let siblings = self.goals.len();
         let result = match rule {
             Rewrite::Simplify => return self.simplify_main(slot, want, false),
-            Rewrite::Rule([p]) if p.text == "Nat::add_succ" && p.arity == 0 => {
+            Rewrite::Rule([p]) | Rewrite::Conditional([p])
+                if p.text == "Nat::add_succ" && p.arity == 0 =>
+            {
                 return self.simplify_main(slot, want, true);
+            }
+            Rewrite::Conditional(_) | Rewrite::ConditionalExpr(_) => {
+                self.conditional_rewrite(want, rule, slots)?
             }
             Rewrite::Rule(mut args) => {
                 let result = self.rewrite_argument(want, &mut args, slots)?;
@@ -589,7 +665,108 @@ impl Attempt<'_> {
             return Ok(false);
         };
         self.assign(slot, proof)?;
-        self.finish_rewrite(next, want, changed)
+        let mut premises = self.goals.split_off(siblings);
+        let progress = self.finish_rewrite(next, want, changed)?;
+        // Arguments inferred from the matched subterm are assigned already.
+        // All remaining conditions must be proved before the continuation.
+        premises.retain(|&(g, _)| matches!(self.parts[g], Part::Hole(None)));
+        self.goals.extend(premises);
+        Ok(progress)
+    }
+
+    // Elaborate the rule as an application, then infer data arguments from
+    // the first matching occurrence. No assumption is made about its guards.
+    fn conditional_rewrite(
+        &mut self,
+        want: Id,
+        rule: Rewrite<'_>,
+        slots: &[Id],
+    ) -> Result<Option<(Id, Id, Id)>> {
+        let first = self.goals.len();
+        let proof = self.push(Part::Hole(None))?;
+        let ty = self.push(Part::Hole(None))?;
+        let mut reverse = false;
+        match rule {
+            Rewrite::Conditional(mut args) => {
+                reverse = args.first().is_some_and(|p| p.text == ".symm");
+                if reverse {
+                    args = &args[1..];
+                }
+                self.fill(proof, ty, &mut args, 0, true, 0, slots)?;
+                ensure!(args.is_empty(), "unexpected rewrite argument");
+            }
+            Rewrite::ConditionalExpr(term) => {
+                let actual = self.infer(term, slots, &mut vec![], 0)?;
+                let site = ApplicationSite {
+                    text: "simp",
+                    slot: proof,
+                    want: ty,
+                    arity: 0,
+                    apply: true,
+                    depth: 0,
+                    locals: slots,
+                };
+                self.finish_application(site, term, actual, &mut &[][..])?;
+            }
+            _ => unreachable!(),
+        }
+        let Some(eq) = self.equality(ty)? else {
+            bail!(Mismatch("expected a rule concluding in equality".into()))
+        };
+        let pattern = if reverse { eq.rhs } else { eq.lhs };
+        let mut open = false;
+        self.visit_proof(pattern, |_, part| {
+            open |= matches!(part, Part::Hole(None));
+            Ok(())
+        })?;
+        if open {
+            // A rule with a bare metavariable on the left has no usable
+            // pattern. Do not instantiate it with an arbitrary proposition.
+            if self.is_hole(pattern)? {
+                return Ok(None);
+            }
+            let mut work = vec![want];
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                let Some(t) = work.pop() else { return Ok(None) };
+                self.tick()?;
+                let t = self.root(t)?;
+                if !seen.insert(t) {
+                    continue;
+                }
+                // Never assign a sibling's hole or capture a bound variable.
+                let mut closed = true;
+                self.visit_proof(t, |_, part| {
+                    closed &= !matches!(part, Part::Hole(None) | Part::Bound(_));
+                    Ok(())
+                })?;
+                if closed {
+                    match self.try_unify(pattern, t) {
+                        Ok(()) => break,
+                        Err(e) if e.is::<Mismatch>() => (),
+                        Err(e) => return Err(e),
+                    }
+                }
+                match self.parts[t] {
+                    Part::App(f, x)
+                    | Part::Arrow(f, x)
+                    | Part::Lambda(f, x)
+                    | Part::Quantified(_, _, f, x) => work.extend([x, f]),
+                    _ => (),
+                }
+            }
+            // In particular a higher-order pattern can match a partial
+            // application of the wrong type. Check each inferred argument
+            // before accepting a rewrite or discharging its guards.
+            for i in first..self.goals.len() {
+                let (arg, domain) = self.goals[i];
+                if !self.is_hole(arg)? {
+                    let actual = self.infer(arg, slots, &mut Vec::new(), 0)?;
+                    self.unify(domain, actual)?;
+                }
+            }
+        }
+        self.transport(want, proof, eq, reverse)
     }
 
     fn simplify_main(&mut self, slot: Id, want: Id, add_succ_only: bool) -> Result<bool> {
@@ -616,11 +793,7 @@ impl Attempt<'_> {
         slots: &[Id],
     ) -> Result<()> {
         let simp = matches!(call.action.text.as_str(), "simp" | "simp_only");
-        let refl = matches!(call.kind, StepKind::Refl);
-        ensure!(
-            simp || refl || call.action.arity > 0,
-            "rw expects an equality"
-        );
+        ensure!(simp || call.action.arity > 0, "rw expects an equality");
         let mut args = call.arguments.as_slice();
         let initial = want;
         if simp && call.action.arity > 0 {
@@ -657,14 +830,11 @@ impl Attempt<'_> {
             self.active = Some(want);
         }
         ensure!(args.is_empty(), "unexpected rewrite argument");
-        if simp || refl {
+        if simp {
             want = self.simplify(want, 0, false)?;
         }
         if self.close_identical(slot, want)? {
             return Ok(());
-        }
-        if refl {
-            bail!(Mismatch("rfl requires a reflexive equality".into()));
         }
         if call.action.text == "simp" {
             for (i, &local) in slots.iter().enumerate() {

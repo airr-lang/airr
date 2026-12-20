@@ -4,7 +4,7 @@ mod hash;
 mod proof;
 pub use proof::{GoalOp, ProofOp};
 mod scalars;
-pub use scalars::{BigOp, CharOp, NatOp, NatResult, Pattern, RegexOp, UnicodeScalar};
+pub use scalars::{BigOp, CharOp, NatOp, NatResult, Pattern, RegexOp, UnicodeScalar, WideBits};
 mod streams;
 mod tensor;
 pub use tensor::{
@@ -251,6 +251,34 @@ pub struct Layout {
 pub struct RecordType(pub Arc<Layout>);
 
 impl RecordType {
+    // The slice cursor can be reduced to just its index when reads have
+    // been forwarded to the vector owner. Its layout then varies per use.
+    pub(crate) fn is_slice_iter(&self) -> bool {
+        self.0.module == "std/src/slice.airr" && self.0.name == "Iter"
+    }
+
+    // Keep the nominal type when all payloads have a concrete host layout.
+    // The checker tracks the source of a Ref separately from its payload.
+    pub(crate) fn named_layout(&self) -> bool {
+        fn plain(ty: &Ty) -> bool {
+            match ty {
+                Ty::I64 | Ty::Usize | Ty::U8 | Ty::RustNumber(_) | Ty::Char | Ty::F64
+                | Ty::Bool | Ty::Null | Ty::String => true,
+                Ty::Vector(e) => plain(&e.ty()),
+                Ty::Struct(s) if s.is_borrow() => plain(&s.0.arguments[0]),
+                Ty::Struct(s) if s.is_tuple() || s.is_array() => s.0.fields.iter().all(|f| plain(&f.ty)),
+                Ty::Struct(s) => s.named_layout(),
+                Ty::Enum(e) => e.0.variants.iter().flat_map(|v| &v.fields).all(plain),
+                _ => false,
+            }
+        }
+        !self.0.module.starts_with('<')
+            && !self.is_array()
+            && !self.is_slice_iter()
+            && self.marker_kind().is_none()
+            && self.0.fields.iter().all(|f| plain(&f.ty))
+    }
+
     /// Only the defining crate constructs these values. No fields are projected
     /// into AirR and re-exports share the same public Rust path.
     pub fn opaque(path: &str, name: &str) -> Self {
@@ -633,12 +661,24 @@ impl Parsable for EnumType {
     }
 }
 
+#[cfg(not(feature = "ts"))]
 #[cfg_attr(feature = "compiler", format)]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Code {
     Lambda(String, usize, usize),
     Named(String),
     Builtin(Operator),
+}
+
+#[cfg(feature = "ts")]
+// pliron expands format before Rust removes disabled enum variants.
+#[cfg_attr(feature = "compiler", format)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Code {
+    Lambda(String, usize, usize),
+    Named(String),
+    Builtin(Operator),
+    TsCallback(Ty, Ty),
 }
 
 #[cfg_attr(
@@ -1123,11 +1163,24 @@ impl Ty {
         matches!(self, Self::I64 | Self::F64)
     }
 
+    // Rust casts include host primitives that do not participate in AirR's
+    // implicit arithmetic promotions or machine-integer proofs.
+    pub(crate) fn primitive_number(&self) -> bool {
+        matches!(self, Ty::I64 | Ty::U8 | Ty::Usize | Ty::F64 | Ty::RustNumber(_))
+    }
+
+    fn can_cast_to(&self, target: &Ty) -> bool {
+        match target {
+            Ty::Bool => *self == Ty::Bool,
+            Ty::Char => matches!(self, Ty::U8 | Ty::Char),
+            Ty::F64 | Ty::RustNumber(RustNumber::F32) => self.primitive_number(),
+            _ => target.primitive_number() && (self.primitive_number() || matches!(self, Ty::Bool | Ty::Char)),
+        }
+    }
+
     pub fn element(&self) -> Option<Element> {
         Some(match self {
-            Self::RustNumber(n @ (RustNumber::F32 | RustNumber::I32 | RustNumber::U64)) => {
-                Element::RustNumber(*n)
-            }
+            Self::RustNumber(n) => Element::RustNumber(*n),
             Self::U8 => Element::U8,
             Self::Char => Element::Char,
             Self::I64 => Element::I64,
@@ -1276,12 +1329,20 @@ pub enum Value {
     Nat(Text),
     Hash(HashType, u64, Values),
     Stream(Stream, u64),
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    Isize(i64),
+    I128(WideBits),
     U8(u8),
+    U16(u16),
     U32(u32),
     U64(u64),
+    U128(WideBits),
     Char(UnicodeScalar),
     I64(i64),
     Usize(usize),
+    F32(u32),
     F64(u64),
     Bool(bool),
     String(Text),
@@ -1293,7 +1354,6 @@ pub enum Value {
     Struct(RecordType, Values),
     Variant(EnumType, usize, Values),
     Closure(ClosureType, Values),
-    I32(i32),
 }
 
 impl Ty {
@@ -1387,7 +1447,14 @@ impl Value {
             Self::Nat(_) => Ty::Nat,
             Self::Hash(t, ..) => Ty::Hash(t.clone()),
             Self::Stream(s, _) => Ty::Stream(*s),
+            Self::I8(_) => Ty::RustNumber(RustNumber::I8),
+            Self::I16(_) => Ty::RustNumber(RustNumber::I16),
+            Self::Isize(_) => Ty::RustNumber(RustNumber::Isize),
+            Self::I128(_) => Ty::RustNumber(RustNumber::I128),
             Self::U8(_) => Ty::U8,
+            Self::U16(_) => Ty::RustNumber(RustNumber::U16),
+            Self::U128(_) => Ty::RustNumber(RustNumber::U128),
+            Self::F32(_) => Ty::RustNumber(RustNumber::F32),
             Self::U64(_) => Ty::RustNumber(RustNumber::U64),
             Self::U32(_) => Ty::RustNumber(RustNumber::U32),
             Self::Char(_) => Ty::Char,
@@ -1468,7 +1535,14 @@ impl fmt::Display for Value {
                 f.write_str(")")
             }
             Self::Stream(s, _) => write!(f, "<{s:?}>"),
+            Self::I8(n) => write!(f, "{n}"),
+            Self::I16(n) => write!(f, "{n}"),
+            Self::Isize(n) => write!(f, "{n}"),
+            Self::I128(n) => write!(f, "{}", n.signed()),
             Self::U8(n) => write!(f, "{n}"),
+            Self::U16(n) => write!(f, "{n}"),
+            Self::U128(n) => write!(f, "{}", n.bits()),
+            Self::F32(bits) => write!(f, "{}", f32::from_bits(*bits)),
             Self::U32(n) => write!(f, "{n}"),
             Self::U64(n) => write!(f, "{n}"),
             Self::Char(ch) => write!(f, "{:?}", ch.0),
@@ -1654,7 +1728,7 @@ pub enum Operator {
     ShiftRight,
     LeadingZeros,
     TrailingZeros,
-    IntegerCast(Ty),
+    ScalarCast(Ty),
     Neg,
     Pos,
     Eq,
@@ -1820,7 +1894,7 @@ impl Operator {
                 | Self::TrailingZeros
                 | Self::CheckedInteger(..)
                 | Self::SaturatingInteger(_)
-                | Self::IntegerCast(_)
+                | Self::ScalarCast(_)
                 | Self::Tensor(_)
                 | Self::GuardRead
                 | Self::GuardWrite
@@ -1939,6 +2013,7 @@ impl Operator {
                     && matches!(
                         s.0.arguments[0],
                         Ty::I64 | Ty::F64 | Ty::Bool | Ty::U8 | Ty::Char | Ty::Null
+                        | Ty::Usize | Ty::RustNumber(_)
                     ) =>
             {
                 Ok(s.0.arguments[0].clone())
@@ -2124,9 +2199,8 @@ impl Operator {
             (BorrowStr, [Ty::String]) => Ok(Ty::Struct(RecordType::borrowed(Ty::String))),
             (StartsWith, [Ty::String, Ty::String]) => Ok(Ty::Bool),
             (Not, [Ty::Bool]) => Ok(Ty::Bool),
-            (IntegerCast(t), [a]) if a.integer_bits().is_some() && t.integer_bits().is_some() => {
-                Ok(t.clone())
-            }
+            (ScalarCast(t), [a]) if a.can_cast_to(t) => Ok(t.clone()),
+            (ScalarCast(t), [a]) => Err(format!("cannot cast {a:?} as {t:?}")),
             (Not | BitNot, [a]) if a.integer_bits().is_some() => Ok(a.clone()),
             (LeadingZeros | TrailingZeros, [a]) if a.integer_bits().is_some() => {
                 Ok(Ty::RustNumber(RustNumber::U32))

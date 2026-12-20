@@ -21,8 +21,7 @@ pub(crate) fn check_interrupt() -> Result<()> {
     Ok(())
 }
 
-const HELP: &str = "[OPTIONS] [-e CODE]...
-  --toolchain NAME       use one rustup toolchain for the session
+const HELP: &str = "  --toolchain NAME       use one rustup toolchain for the session
   --debug, --release     choose the session build profile (default: debug)
   --profile NAME         equivalent to --debug or --release
   --manifest-path FILE   load a Cargo package's direct dependencies
@@ -52,6 +51,8 @@ impl std::fmt::Display for UsageError {
 impl std::error::Error for UsageError {}
 
 pub trait Frontend {
+    /// Alternate workers and, if unavailable, how to enable them.
+    const BACKENDS: &'static [(&'static str, Option<&'static str>)] = &[];
     const COMMAND_HELP: &'static str = "";
     const BANNER: Option<&'static str> = None;
 
@@ -62,6 +63,9 @@ pub trait Frontend {
 
     fn eval(&mut self, source: &str) -> Result<Report>;
     fn session(&self) -> Option<&Session>;
+    fn active(&self) -> bool {
+        self.session().is_some()
+    }
     fn reset(&mut self) -> Result<()>;
     fn has_rust_header(header: &Table) -> bool;
 
@@ -219,7 +223,14 @@ pub fn run_with_initial<F: Frontend>(
     let mut skip = false;
     let mut inputs = Vec::new();
     let mut notebook = false;
-    let usage = |reason: &str| UsageError(format!("{reason}\nUsage: {program} {HELP}"));
+    let mut help = String::from("[OPTIONS] [-e CODE]...\n");
+    for (name, reason) in F::BACKENDS {
+        let option = format!("  --backend={name}");
+        let description = reason.unwrap_or("select an alternate session backend");
+        help.push_str(&format!("{option:<25}{description}\n"));
+    }
+    help.push_str(HELP);
+    let usage = |reason: &str| UsageError(format!("{reason}\nUsage: {program} {help}"));
     while let Some(flag) = args.next() {
         let mut value = || {
             args.next()
@@ -227,7 +238,7 @@ pub fn run_with_initial<F: Frontend>(
         };
         match flag.as_str() {
             "-h" | "--help" => {
-                println!("Usage: {program} {HELP}{}", F::COMMAND_HELP);
+                println!("Usage: {program} {help}{}", F::COMMAND_HELP);
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -235,6 +246,15 @@ pub fn run_with_initial<F: Frontend>(
                 return Ok(());
             }
             "--toolchain" => config.toolchain = Some(value()?),
+            flag if let Some(name) = flag.strip_prefix("--backend=")
+                && let Some((_, reason)) = F::BACKENDS.iter().find(|(s, _)| *s == name) =>
+            {
+                if let Some(reason) = reason {
+                    anyhow::bail!("{reason}");
+                }
+                ensure!(config.backend.is_none(), usage("select one REPL backend"));
+                config.backend = Some(name.to_owned());
+            }
             "--debug" | "--release" | "--profile" => {
                 let selected = match flag.as_str() {
                     "--debug" => Profile::Debug,
@@ -268,13 +288,13 @@ pub fn run_with_initial<F: Frontend>(
         usage("--notebook cannot be combined with -e")
     );
     let cwd = std::env::current_dir()?;
-    let select_profile = || match profile {
-        Some(profile) => Ok(profile),
-        None => F::default_profile(&cwd),
-    };
     let mut original = None;
     let mut origin = String::new();
     let mut run = |backend: &mut Option<F>, source: &str| -> Result<Report> {
+        let select_profile = || match profile {
+            Some(profile) => Ok(profile),
+            None => F::default_profile(&cwd),
+        };
         let text = |s: String| Report {
             stdout: s.clone(),
             output: s,
@@ -290,20 +310,28 @@ pub fn run_with_initial<F: Frontend>(
                 return Ok(text(format!("{profile}\n")));
             }
             ":toolchain" => {
+                if let Some(name) = &config.backend {
+                    return Ok(text(format!("{name}\n")));
+                }
                 let version = match backend.as_ref().and_then(Frontend::session) {
                     Some(session) => session.toolchain().to_owned(),
                     None => crate::toolchain::Toolchain::select(&config)?.version,
                 };
                 return Ok(text(format!("{version}\n")));
             }
-            ":help" => return Ok(text(format!("{program} {HELP}{}\n", F::COMMAND_HELP))),
+            ":help" => return Ok(text(format!("{program} {help}{}\n", F::COMMAND_HELP))),
             ":reset" => {
                 backend.as_mut().context("no session yet")?.reset()?;
                 return Ok(Report::default());
             }
             ":deps" => {
                 let mut s = format!("pwd: {}\n", cwd.display());
-                if let Some(session) = backend.as_ref().and_then(Frontend::session) {
+                if let Some(name) = &config.backend {
+                    s.push_str(&format!(
+                        "profile: {}\nbackend: {name}\n",
+                        select_profile()?
+                    ));
+                } else if let Some(session) = backend.as_ref().and_then(Frontend::session) {
                     let (cached, built) = session.dependency_counts();
                     s.push_str(&format!(
                         "profile: {}\nsource: {origin}\nCargo artifacts: {cached} reused, {built} built\n",
@@ -332,6 +360,7 @@ pub fn run_with_initial<F: Frontend>(
         }
         let mut options = config.clone();
         options.profile = select_profile()?;
+        let selected = options.profile;
         let inline = header.as_ref().is_some_and(F::has_rust_header);
         origin = if let Some(path) = &config.manifest_path {
             ensure!(
@@ -341,7 +370,7 @@ pub fn run_with_initial<F: Frontend>(
             path.canonicalize()?.display().to_string()
         } else if inline {
             "inline".into()
-        } else if notebook {
+        } else if notebook && config.backend.is_none() {
             discover(&cwd, &mut options)?
         } else {
             "defaults".into()
@@ -357,7 +386,8 @@ pub fn run_with_initial<F: Frontend>(
         };
         let mut candidate = open(options, script)?;
         let result = candidate.eval(source);
-        if candidate.session().is_some() {
+        if candidate.active() {
+            profile = Some(selected);
             original = header;
             *backend = Some(candidate);
         }

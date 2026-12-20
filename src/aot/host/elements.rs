@@ -13,7 +13,13 @@ pub(super) fn expression(steps: &[Step], id: usize, access: Access) -> String {
     };
     match access {
         Access::Borrow { vector, index } => read(id, vector, index),
-        Access::Field { record, field } => format!("_value{record}.{field}"),
+        Access::Field { record, field } => {
+            let field = match &steps[record].ty {
+                super::Ty::Struct(s) => super::aggregates::field(s, field),
+                _ => field.to_string(),
+            };
+            format!("_value{record}.{field}")
+        }
         Access::Swap {
             vector,
             reads: [(a, i), (b, j)],

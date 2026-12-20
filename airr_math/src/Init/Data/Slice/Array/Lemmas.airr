@@ -1,0 +1,78 @@
+use crate::Init::Data::Array::Slice as Extract
+use crate::Init::Data::Array::Extract::{size_extract_eq_zero_of_le, size_extract_of_ge}
+use crate::Init::Data::Nat::MinMax::min
+
+pub proof fn to_array_mk_slice_rcc<A: Type(_)>(xs: Array<A>, r: Rcc<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Rcc::lower(r), Rcc::upper(r) + 1)
+by { exact(Eq::refl(Array::extract(xs, Rcc::lower(r), Rcc::upper(r) + 1))) }
+
+pub proof fn to_array_mk_slice_rco<A: Type(_)>(xs: Array<A>, r: Rco<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Rco::lower(r), Rco::upper(r))
+by { exact(Eq::refl(Array::extract(xs, Rco::lower(r), Rco::upper(r)))) }
+
+pub proof fn to_array_mk_slice_rci<A: Type(_)>(xs: Array<A>, r: Rci<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Rci::lower(r), Array::size(xs))
+by { exact(Eq::refl(Array::extract(xs, Rci::lower(r), Array::size(xs)))) }
+
+pub proof fn to_array_mk_slice_roc<A: Type(_)>(xs: Array<A>, r: Roc<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Roc::lower(r) + 1, Roc::upper(r) + 1)
+by { exact(Eq::refl(Array::extract(xs, Roc::lower(r) + 1, Roc::upper(r) + 1))) }
+
+pub proof fn to_array_mk_slice_roo<A: Type(_)>(xs: Array<A>, r: Roo<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Roo::lower(r) + 1, Roo::upper(r))
+by { exact(Eq::refl(Array::extract(xs, Roo::lower(r) + 1, Roo::upper(r)))) }
+
+pub proof fn to_array_mk_slice_roi<A: Type(_)>(xs: Array<A>, r: Roi<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, Roi::lower(r) + 1, Array::size(xs))
+by { exact(Eq::refl(Array::extract(xs, Roi::lower(r) + 1, Array::size(xs)))) }
+
+pub proof fn to_array_mk_slice_ric<A: Type(_)>(xs: Array<A>, r: Ric<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, 0, Ric::upper(r) + 1)
+by { exact(Eq::refl(Array::extract(xs, 0, Ric::upper(r) + 1))) }
+
+pub proof fn to_array_mk_slice_rio<A: Type(_)>(xs: Array<A>, r: Rio<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, 0, Rio::upper(r))
+by { exact(Eq::refl(Array::extract(xs, 0, Rio::upper(r)))) }
+
+pub proof fn to_array_mk_slice_rii<A: Type(_)>(xs: Array<A>, r: Rii<Nat>)
+    ensures Slice::data(Slice::slice(xs, r)) == Array::extract(xs, 0, Array::size(xs))
+by { exact(Eq::refl(Array::extract(xs, 0, Array::size(xs)))) }
+
+pub proof fn get_elem<A: Type(_)>(s: Slice<Array<A>>, i: Fin(Slice::size(s)))
+    ensures GetElem::get_elem(s, i.val, i.is_lt) == Array::get_elem(Slice::data(s), i.val, i.is_lt)
+by { exact(Eq::refl(GetElem::get_elem(s, i.val, i.is_lt))) }
+
+pub proof fn half_open<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat)
+    ensures Slice::data(Slice::slice(xs, Rco::mk(i, j))) == Array::extract(xs, i, j)
+by { exact(Eq::refl(Array::extract(xs, i, j))) }
+
+pub proof fn size_rco<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat)
+    ensures Slice::size(Slice::slice(xs, Rco::mk(i, j))) == min(j, Array::size(xs)) - i
+by { rw(half_open(xs, i, j), Extract::size_extract_eq(xs, i, j)) }
+
+pub proof fn size_eq_zero<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat)
+    requires h: j <= i
+    ensures Slice::size(Slice::slice(xs, Rco::mk(i, j))) == 0
+by { rw(size_rco(xs, i, j), size_extract_eq_zero_of_le(Array::size(xs), h)) }
+
+pub proof fn size_clipped<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat)
+    requires h: Array::size(xs) <= j
+    ensures Slice::size(Slice::slice(xs, Rco::mk(i, j))) == Array::size(xs) - i
+by { rw(size_rco(xs, i, j), size_extract_of_ge(i, h)) }
+
+pub proof fn read_rco<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat, k: Nat)
+    requires h: i + k < j
+    ensures GetElem::get_elem_opt(Slice::slice(xs, Rco::mk(i, j)), k) ==
+        GetElem::get_elem_opt(xs, i + k)
+by {
+    rw(half_open(xs, i, j))
+    exact(Extract::get_elem_opt_extract_of_lt(xs, i, j, k, h))
+}
+
+pub proof fn nested_rco<A: Type(_)>(xs: Array<A>, i: Nat, j: Nat, k: Nat, l: Nat)
+    ensures Slice::data(Slice::slice(Slice::slice(xs, Rco::mk(i, j)), Rco::mk(k, l))) ==
+        Array::extract(xs, i + k, min(i + l, j))
+by {
+    rw(half_open(Slice::data(Slice::slice(xs, Rco::mk(i, j))), k, l), half_open(xs, i, j))
+    exact(Extract::extract_extract_eq(xs, i, j, k, l))
+}

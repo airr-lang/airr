@@ -109,6 +109,12 @@ cargo build --locked --release --no-default-features --features core,query --bin
 cargo build --locked --release --no-default-features --features core,lsp --bin airr
 ```
 
+### Enable TypeScript
+
+The default compiler targets Rust. To add [TypeScript and Bun](docs/typescript.md)
+to the same CLI, run `./tools/build-airr.rs core --ts` or `cargo build --locked --features ts`.
+Generating TypeScript works without Bun. Use Bun to run scripts or build a standalone executable.
+
 ## Optional builds on ARM64 Linux
 
 Run `./tools/build-airr.rs PROFILE` from the repository root. Each build

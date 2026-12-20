@@ -1,0 +1,60 @@
+use crate::Init::Prelude::BEq
+use crate::Init::Core::{LawfulBEq, ReflBEq, and_eq_true_imp}
+
+#[cfg(feature = "mathlib")]
+pub fn swap<α, β>(p: (α, β)) -> (β, α) { (p.1, p.0) }
+
+pub proof fn fst_mk<A: Type(_), B: Type(_)>(a: A, b: B) ensures (a, b).0 == a
+by { exact(Eq::refl(a)) }
+
+pub proof fn snd_mk<A: Type(_), B: Type(_)>(a: A, b: B) ensures (a, b).1 == b
+by { exact(Eq::refl(b)) }
+
+pub proof fn eta<A: Type(_), B: Type(_)>(x: (A, B)) ensures (x.0, x.1) == x
+by {
+    cases(x) {
+        mk(a, b) => { exact(Eq::refl((a, b))) },
+    }
+}
+
+pub proof fn ext<A: Type(_), B: Type(_)>(implicit x: (A, B), implicit y: (A, B))
+    requires hx: x.0 == y.0
+    requires hy: x.1 == y.1
+    ensures x == y
+by {
+    exact(Eq::trans(congrArg(|a| (a, x.1), hx), congrArg(|b| (y.0, b), hy)))
+}
+
+pub proof fn mk_inj<A: Type(_), B: Type(_)>(a: A, b: B, c: A, d: B)
+    ensures (a, b) == (c, d) <-> (a == c && b == d)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(congrArg(|p| p.0, h), congrArg(|p| p.1, h)))
+    intro(parts)
+    rw(And::left(parts), And::right(parts))
+}
+
+pub proof fn beq_def<A: BEq, B: BEq>(x: (A, B), y: (A, B))
+    ensures Prod::beq(A::beq, B::beq, x, y) == Bool::and(A::beq(x.0, y.0), B::beq(x.1, y.1))
+by { exact(Eq::refl(Bool::and(A::beq(x.0, y.0), B::beq(x.1, y.1)))) }
+
+pub proof fn beq_refl<A: ReflBEq, B: ReflBEq>(x: (A, B))
+    ensures Prod::beq(A::beq, B::beq, x, x) == Bool::true
+by {
+    rw(beq_def(x, x), A::rfl(x.0), B::rfl(x.1))
+    exact(Eq::refl(Bool::true))
+}
+
+pub proof fn eq_of_beq<A: LawfulBEq, B: LawfulBEq>(x: (A, B), y: (A, B))
+    requires h: Prod::beq(A::beq, B::beq, x, y) == Bool::true
+    ensures x == y
+by {
+    both: Bool::and(A::beq(x.0, y.0), B::beq(x.1, y.1)) == Bool::true :=
+        Eq::trans(Eq::symm(beq_def(x, y)), h)
+    parts: A::beq(x.0, y.0) == Bool::true && B::beq(x.1, y.1) == Bool::true :=
+        and_eq_true_imp(A::beq(x.0, y.0), B::beq(x.1, y.1), both)
+    left: x.0 == y.0 := A::eq_of_beq(x.0, y.0, And::left(parts))
+    right: x.1 == y.1 := B::eq_of_beq(x.1, y.1, And::right(parts))
+    exact(Eq::trans(congrArg(|a| (a, x.1), left), congrArg(|b| (y.0, b), right)))
+}

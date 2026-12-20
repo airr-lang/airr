@@ -2,6 +2,7 @@
 //! executing operations proved only under preconditions. Unsupported guards
 //! prevent export. No postcondition, entry snapshot or loop proof is emitted.
 use super::*;
+use crate::check::{EntryGuards, GuardField};
 use crate::parser::{ConstLiteral, TypeName};
 use airr_proof_ir::vc::{Node, Sort, V};
 
@@ -56,12 +57,9 @@ pub(super) fn entry(project: &Project<'_>, owner: usize, f: &Function<'_>) -> Op
         // Use the same typed formulas as verification, including expanded
         // predicates. A missing guard must prevent an external export.
         let session = project.contracts.borrow();
-        let (inputs, guards) = session.entry_guards(owner, f)?;
-        if guards.len() != c.requires.len() {
-            return None;
-        }
-        for guard in guards {
-            let goal = expression(f, inputs, &[], guard)?;
+        let guards = session.entry_guards(owner, f)?;
+        for guard in &guards.conditions {
+            let goal = expression(f, guards, &[], guard)?;
             writeln!(code, "assert!({goal}, \"ContractError\");").ok()?;
         }
     }
@@ -100,29 +98,14 @@ fn scalar(f: &Function<'_>, name: &str) -> Option<String> {
 
 fn expression(
     f: &Function<'_>,
-    inputs: &[(V, usize)],
+    inputs: &EntryGuards,
     indices: &[(usize, String)],
     x: &V,
 ) -> Option<String> {
     let sub = |v| expression(f, inputs, indices, v);
-    let parameter = |v: &V| f.parameters.get(inputs.iter().find(|(t, _)| t == v)?.1);
     Some(match x.node() {
-        // Verifier::clause encodes a half-open range as a guarded forall.
-        // Admit only this shape. Both comparisons must bind this exact index,
-        // and the bounds are evaluated in the enclosing scope.
         Node::All(id, formula) => {
-            let Node::Implies(domain, body) = formula.node() else {
-                return None;
-            };
-            let Node::And(lower, upper) = domain.node() else {
-                return None;
-            };
-            let (Node::Le(lo, i), Node::Lt(j, hi)) = (lower.node(), upper.node()) else {
-                return None;
-            };
-            if i != j || !matches!(i.node(), Node::Var(k, Sort::Int) if k == id) {
-                return None;
-            }
+            let (lo, hi, body) = EntryGuards::range(*id, formula)?;
             let mut name = format!("__airr_index_{id}");
             while f.parameters.iter().any(|p| p.name == name) {
                 name.push('_');
@@ -145,7 +128,10 @@ fn expression(
                     sub(index)?
                 ),
             };
-            let p = parameter(data)?;
+            let (arg, GuardField::Data) = inputs.parameter(data)? else {
+                return None;
+            };
+            let p = f.parameters.get(arg)?;
             if !matches!(&p.ty, Some(TypeName::Applied {constructor, arguments})
                 if constructor == "Vec" && matches!(&arguments[..], [TypeName::Named(n)]
                     if matches!(n.as_str(), "i64" | "u8" | "u64" | "usize")))
@@ -156,32 +142,30 @@ fn expression(
             format!("(*{name}.get({i}).expect(\"ContractError\") as i128)")
         }
         Node::Var(_, Sort::Int | Sort::Bool) => {
-            let p = parameter(x)?;
+            let (arg, field) = inputs.parameter(x)?;
+            let p = f.parameters.get(arg)?;
             if let Some(TypeName::Applied { constructor, .. }) = &p.ty {
                 let name = parameter_name(p.name)?;
-                // guard_inputs records the tag before its integer payloads.
                 // An absent payload is never unwrapped on a failing guard.
-                let field = inputs
-                    .iter()
-                    .filter(|(_, i)| f.parameters[*i].name == p.name)
-                    .position(|(t, _)| t == x)?;
                 match (constructor.as_str(), field) {
-                    ("Vec", 0) => format!("({name}.len() as i128)"),
-                    ("Option", 0) => format!("{name}.is_some()"),
-                    ("Option", 1) => {
+                    ("Vec", GuardField::Length) => format!("({name}.len() as i128)"),
+                    ("Option", GuardField::Tag) => format!("{name}.is_some()"),
+                    ("Option", GuardField::Payload) => {
                         format!("({name}.as_ref().copied().unwrap_or_default() as i128)")
                     }
-                    ("Result", 0) => format!("{name}.is_ok()"),
-                    ("Result", 1) => {
+                    ("Result", GuardField::Tag) => format!("{name}.is_ok()"),
+                    ("Result", GuardField::Payload) => {
                         format!("({name}.as_ref().ok().copied().unwrap_or_default() as i128)")
                     }
-                    ("Result", 2) => {
+                    ("Result", GuardField::Error) => {
                         format!("({name}.as_ref().err().copied().unwrap_or_default() as i128)")
                     }
                     _ => return None,
                 }
-            } else {
+            } else if matches!(field, GuardField::Scalar) {
                 scalar(f, p.name)?
+            } else {
+                return None;
             }
         }
         Node::Bool(b) => b.to_string(),

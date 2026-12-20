@@ -20,6 +20,7 @@ LANGUAGES = {
     "rust": ("Rust", ".rs", "text/x-rust"),
     "airr": ("AirR", ".airr", "text/x-airr"),
 }
+AIRR_BACKENDS = {"bun": "Bun"}
 
 
 class ReplKernel(Kernel):
@@ -107,7 +108,9 @@ class ReplKernel(Kernel):
             response = json.loads(line)
             self.lost |= bool(response.get("lost"))
             if self.lost:
-                response["error"] += ". Restart the kernel."
+                # Only a fresh kernel can send more requests after session loss.
+                reason = response["error"].removesuffix(", use :reset")
+                response["error"] = reason + ". Restart the kernel."
         except (OSError, EOFError, ValueError) as exc:
             self.lost = True
             response = {"error": f"{exc}. Restart the kernel.", "lost": True}
@@ -190,6 +193,8 @@ class ReplKernel(Kernel):
 
 
 def backend_options(args):
+    if args.backend:
+        yield f"--backend={args.backend}"
     for flag in (
         "offline",
         "no_rc",
@@ -206,6 +211,11 @@ def backend_options(args):
                 yield str(value.resolve() if isinstance(value, Path) else value)
 
 
+def kernel_label(language, backend):
+    label = LANGUAGES[language][0] + " REPL"
+    return f"{label} ({AIRR_BACKENDS[backend]})" if backend else label
+
+
 def install(args):
     manager = KernelSpecManager()
     languages = [args.language] if args.language else LANGUAGES
@@ -215,6 +225,16 @@ def install(args):
         if not path:
             raise SystemExit(f"Cannot find {executable}. Build it or specify its path.")
         name = f"{language}-repl"
+        if args.backend:
+            # Check the selected compiler before replacing an existing spec.
+            probe = subprocess.run(
+                [path, "repl", f"--backend={args.backend}", "--help"],
+                capture_output=True,
+                text=True,
+            )
+            if probe.returncode:
+                raise SystemExit(probe.stderr.strip() or "Unsupported REPL backend")
+            name = f"{language}-{args.backend}-repl"
         directory = (
             args.prefix.resolve() / "share/jupyter/kernels"
             if args.prefix
@@ -252,7 +272,7 @@ def install(args):
         ]
         spec = {
             "argv": argv,
-            "display_name": LANGUAGES[language][0] + " REPL",
+            "display_name": kernel_label(language, args.backend),
             "language": language,
             "interrupt_mode": "message",
             "metadata": {
@@ -280,6 +300,9 @@ def main():
     start.add_argument("--executable", required=True)
     for cmd in (register, start):
         cmd.add_argument("--language", choices=LANGUAGES, required=cmd is start)
+        cmd.set_defaults(backend=None)
+        if AIRR_BACKENDS:
+            cmd.add_argument("--backend", choices=AIRR_BACKENDS, help="AirR REPL backend")
         cmd.add_argument("--offline", action="store_true")
         cmd.add_argument("--no-rc", action="store_true")
         cmd.add_argument("--toolchain")
@@ -288,16 +311,20 @@ def main():
         cmd.add_argument("--manifest-path", type=Path)
         cmd.add_argument("--package")
     args = parser.parse_args()
+    if args.backend:
+        if args.language == "rust":
+            parser.error("--backend requires the AirR kernel")
+        args.language = "airr"
     if args.action == "install":
         return install(args)
-    label, suffix, mime = LANGUAGES[args.language]
+    _, suffix, mime = LANGUAGES[args.language]
     command = [args.executable]
     if args.language == "airr":
         command.append("repl")
     command.append("--notebook")
     command.extend(backend_options(args))
     ReplKernel.command = command
-    ReplKernel.banner = f"{label} REPL"
+    ReplKernel.banner = kernel_label(args.language, args.backend)
     ReplKernel.language_info = {
         "name": args.language,
         "file_extension": suffix,

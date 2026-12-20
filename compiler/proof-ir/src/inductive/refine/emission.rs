@@ -13,6 +13,7 @@ fn with_local(test: impl FnOnce(&mut Attempt<'_>, Id, Id) -> Result<()>) -> Resu
         opening: None,
         nat,
         parts: Vec::new(),
+        diagnostic_constants: Vec::new(),
         goals: Vec::new(),
         active: None,
         fuel: &mut fuel,

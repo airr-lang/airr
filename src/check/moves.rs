@@ -56,7 +56,9 @@ impl LastUses {
                 && (matches!(
                     p.steps[i].ty,
                     Ty::Hash(_) | Ty::Vector(_) | Ty::ByteView | Ty::BigInt
-                ) || p.steps[i].ty.tensor_parts().is_some() || string_moves && p.steps[i].ty == Ty::String)
+                ) || matches!(p.steps[i].instruction,
+                    Instruction::Apply(Operator::Hash(HashOp::SetInsert | HashOp::SetRemove), _))
+                    || p.steps[i].ty.tensor_parts().is_some() || string_moves && p.steps[i].ty == Ty::String)
         };
         for (i, step) in p.steps.iter().enumerate() {
             let Some(op) = instruction(i) else { continue };
@@ -146,19 +148,15 @@ impl LastUses {
                     Instruction::Alias(_)
                         | Instruction::Apply(
                             Operator::Append
+                                | Operator::Field(_)
                                 | Operator::AsBytes
                                 | Operator::Slice
                                 | Operator::SetElement
                                 | Operator::StoreElement
+                                | Operator::SetRange
                                 | Operator::ExtendPrefix
                                 | Operator::ReserveHint
-                                | Operator::Hash(
-                                    HashOp::Rebind
-                                        | HashOp::Put
-                                        | HashOp::Replace
-                                        | HashOp::Remove
-                                        | HashOp::Ensure
-                                ),
+                                | Operator::Hash(HashOp::Rebind | HashOp::Remove | HashOp::SetRemove | HashOp::SetInsert),
                             _
                         )
                 ) && movable(args[0])
@@ -178,6 +176,7 @@ impl LastUses {
                         Operator::Construct(_)
                             | Operator::Closure(_)
                             | Operator::Variant(..)
+                            | Operator::Hash(HashOp::Put | HashOp::Replace | HashOp::Ensure)
                             | Operator::Big(BigOp::Add | BigOp::Sub | BigOp::Mul | BigOp::Neg),
                         _
                     )

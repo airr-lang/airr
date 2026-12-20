@@ -1,0 +1,64 @@
+pub proof fn size_to_array<A: Type(_)>(implicit n: Nat, v: Vector<A>(n))
+    ensures Array::size(Vector::to_array(v)) == n
+by { exact(Vector::size_eq(v)) }
+
+pub proof fn size_eq_length<A: Type(_)>(implicit n: Nat, v: Vector<A>(n))
+    ensures Vector::size(v) == n
+by { exact(Eq::refl(n)) }
+
+pub proof fn to_array_mk<A: Type(_)>(implicit n: Nat, xs: Array<A>)
+    requires h: Array::size(xs) == n
+    ensures Vector::to_array(Vector::mk(xs, h)) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn mk_to_array<A: Type(_)>(implicit n: Nat, v: Vector<A>(n))
+    ensures Vector::mk(Vector::to_array(v), Vector::size_eq(v)) == v
+by {
+    cases(v) {
+        mk(xs, h) => { exact(Eq::refl(Vector::mk(xs, h))) },
+    }
+}
+
+pub proof fn to_array_to_vector<A: Type(_)>(xs: Array<A>)
+    ensures Vector::to_array(Array::to_vector(xs)) == xs
+by { exact(Eq::refl(xs)) }
+
+pub proof fn cast_rfl<A: Type(_)>(implicit n: Nat, v: Vector<A>(n))
+    ensures Vector::cast(Eq::refl(n), v) == v
+by { exact(Eq::refl(v)) }
+
+pub proof fn to_array_cast<A: Type(_)>(implicit n: Nat, implicit m: Nat, v: Vector<A>(n))
+    requires h: n == m
+    ensures Vector::to_array(Vector::cast(h, v)) == Vector::to_array(v)
+by { exact(Eq::refl(Vector::to_array(v))) }
+
+pub proof fn cast_cast<A: Type(_)>(implicit n: Nat, implicit m: Nat, v: Vector<A>(n))
+    requires h: n == m
+    ensures Vector::cast(Eq::symm(h), Vector::cast(h, v)) == v
+by { exact(Eq::refl(v)) }
+
+pub proof fn array_bound<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Fin(n))
+    ensures i.val < Array::size(Vector::to_array(v))
+by { rw(Vector::size_eq(v)) exact(i.is_lt) }
+
+pub proof fn get_to_array<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Fin(n))
+    requires h: i.val < Array::size(Vector::to_array(v))
+    ensures Vector::get(v, i) == Array::get_elem(Vector::to_array(v), i.val, h)
+by { exact(Eq::refl(Vector::get(v, i))) }
+
+pub proof fn get_elem_mk<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Nat)
+    requires h: i < n
+    ensures Vector::get_elem(v, i, h) == Vector::get(v, Fin::mk(i, h))
+by { exact(Eq::refl(Vector::get_elem(v, i, h))) }
+
+pub proof fn get_elem_val<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Fin(n))
+    ensures GetElem::get_elem(v, i.val, i.is_lt) == Vector::get(v, i)
+by { exact(Eq::refl(Vector::get(v, i))) }
+
+pub proof fn get_elem_opt_to_array<A: Type(_)>(implicit n: Nat, v: Vector<A>(n), i: Nat)
+    ensures Vector::get_elem_opt(v, i) == Array::get_elem_opt(Vector::to_array(v), i)
+by { exact(Eq::refl(Array::get_elem_opt(Vector::to_array(v), i))) }
+
+pub proof fn get_to_vector<A: Type(_)>(xs: Array<A>, i: Fin(Array::size(xs)))
+    ensures Vector::get(Array::to_vector(xs), i) == Array::get_elem(xs, i.val, i.is_lt)
+by { exact(Eq::refl(Vector::get(Array::to_vector(xs), i))) }

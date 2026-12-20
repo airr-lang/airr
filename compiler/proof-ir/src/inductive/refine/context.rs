@@ -3,6 +3,7 @@
 use super::rewrite::Rewrite;
 use super::*;
 mod expressions;
+mod frontier;
 mod goals;
 mod search;
 
@@ -30,6 +31,7 @@ pub struct Refinement {
     hypotheses: Vec<(Id, Id)>,
     fuel: usize,
     saved: Vec<Snapshot>,
+    frontier: Option<Box<frontier::Frontier>>,
     focused: Vec<goals::Focus>,
     failure_hint: Option<crate::WorkerHint>,
 }
@@ -54,6 +56,7 @@ impl Attempt<'_> {
             hypotheses: vec![],
             fuel: *self.fuel,
             saved: vec![],
+            frontier: None,
             focused: vec![],
             failure_hint: None,
         })
@@ -111,17 +114,16 @@ impl Attempt<'_> {
         // The temporary declaration reserves the original theorem, just like
         // into_goal. No proof under construction can be used as evidence.
         let (mut ty, count) = statement;
-        // A Sort(_) or Type(_) binder contributes its own universe.
-        // Keep the parameters in their original binder order.
+        // A type family contributes the universe of its codomain, just
+        // as a Sort(_) or Type(_) binder contributes its own universe.
         let levels = self.telescope[..count]
             .iter()
             .filter_map(|&(_, domain)| {
-                if let Expr::Sort(u) = env.exprs[domain.0]
-                    && let Some((p, _)) = env.level_parameter(u)
-                {
-                    return Some(p);
-                }
-                None
+                let u = match env.exprs[domain.0] {
+                    Expr::Sort(u) => u,
+                    _ => env.family_type(domain)?.1,
+                };
+                env.level_parameter(u).map(|(p, _)| p)
             })
             .collect::<indexmap::IndexSet<_>>();
         for &(name, domain) in self.telescope[..count].iter().rev() {
@@ -149,30 +151,7 @@ impl Attempt<'_> {
         optional: bool,
     ) -> Result<()> {
         let mut ctx = self.refinement(slots, script)?;
-        ctx.hypotheses = ctx.with_attempt(|a, slots| {
-            let mut hyps = vec![];
-            for (i, &slot) in slots.iter().enumerate() {
-                let ty = a.telescope[i].1;
-                // Keep proof binders, including intro, let and induction hypotheses.
-                // A variable of type T is evidence only when T : Prop.
-                match a.b.exprs[ty.0] {
-                    Expr::Sort(_) => continue,
-                    Expr::Forall(ref b) if matches!(a.b.exprs[b.body.0], Expr::Sort(_)) => continue,
-                    Expr::BVar(n) => {
-                        let j = i
-                            .checked_sub(usize::try_from(n)? + 1)
-                            .context("invalid proof variable")?;
-                        if !matches!(a.b.exprs[a.telescope[j].1.0], Expr::Sort(LevelId(0))) {
-                            continue;
-                        }
-                    }
-                    _ if a.same_leaf(ty, a.nat) => continue,
-                    _ => (),
-                }
-                hyps.push((a.read(ty, &slots[..i], 0)?, slot));
-            }
-            Ok(hyps)
-        })?;
+        ctx.extend_hypotheses(0)?;
         let (ctx, outcome) = (script.select.context)(script.path, call, ctx)?;
         ensure!(ctx.focused.is_empty(), "unfinished proof callback");
         *self.fuel = ctx.fuel;
@@ -195,6 +174,35 @@ impl Attempt<'_> {
 }
 
 impl Refinement {
+    fn extend_hypotheses(&mut self, start: usize) -> Result<()> {
+        let added = self.with_attempt(|a, slots| {
+            let mut hyps = vec![];
+            for (i, &slot) in slots.iter().enumerate().skip(start) {
+                let ty = a.telescope[i].1;
+                // Keep proof binders, including intro, let and induction hypotheses.
+                // A variable of type T is evidence only when T : Prop.
+                match a.b.exprs[ty.0] {
+                    Expr::Sort(_) => continue,
+                    Expr::Forall(ref b) if matches!(a.b.exprs[b.body.0], Expr::Sort(_)) => continue,
+                    Expr::BVar(n) => {
+                        let j = i
+                            .checked_sub(usize::try_from(n)? + 1)
+                            .context("invalid proof variable")?;
+                        if !matches!(a.b.exprs[a.telescope[j].1.0], Expr::Sort(LevelId(0))) {
+                            continue;
+                        }
+                    }
+                    _ if a.same_leaf(ty, a.nat) => continue,
+                    _ => (),
+                }
+                hyps.push((a.read(ty, &slots[..i], 0)?, slot));
+            }
+            Ok(hyps)
+        })?;
+        self.hypotheses.extend(added);
+        Ok(())
+    }
+
     /// Only the final failing alternative can contribute a diagnostic hint.
     pub fn set_failure_hint(&mut self, hint: crate::WorkerHint) {
         self.failure_hint = Some(hint);
@@ -212,6 +220,7 @@ impl Refinement {
             telescope: take(&mut self.telescope),
             nat: self.nat,
             parts: take(&mut self.parts),
+            diagnostic_constants: Vec::new(),
             goals: take(&mut self.goals),
             opening: None,
             active: None,
@@ -241,6 +250,10 @@ impl Refinement {
     }
     pub fn hypotheses(&self) -> &[(Id, Id)] {
         &self.hypotheses
+    }
+
+    pub fn local_slot(&self, name: &str) -> Option<Id> {
+        self.locals.get(name).map(|&i| self.slots[i])
     }
 
     fn check(&self, x: Id) -> Result<()> {
@@ -449,12 +462,41 @@ impl Refinement {
     /// Omit just the new arguments fixed by matching the conclusion.
     /// Ordinary apply keeps these goals for scripts that supply them explicitly.
     pub fn apply_inferred(&mut self, terms: &[ProofPath]) -> Result<Result<(), String>> {
+        self.infer_arguments(|ctx| ctx.apply(terms, true))
+    }
+
+    /// Apply a local implication or an already constructed function. Its
+    /// identity comes from the current telescope, never from a printed name.
+    pub fn apply_expr_inferred(&mut self, term: Id) -> Result<Result<(), String>> {
+        self.check(term)?;
+        self.infer_arguments(|ctx| {
+            ctx.trial(|a, slots| {
+                let (slot, want) = a.goals.pop().context("no remaining proof goal")?;
+                let actual = a.infer(term, slots, &mut vec![], 0)?;
+                let site = ApplicationSite {
+                    text: "expression",
+                    slot,
+                    want,
+                    arity: 0,
+                    apply: true,
+                    depth: 0,
+                    locals: slots,
+                };
+                a.finish_application(site, term, actual, &mut &[][..])
+            })
+        })
+    }
+
+    fn infer_arguments(
+        &mut self,
+        apply: impl FnOnce(&mut Self) -> Result<Result<(), String>>,
+    ) -> Result<Result<(), String>> {
         let siblings = self
             .goals
             .len()
             .checked_sub(1)
             .context("no remaining proof goal")?;
-        let result = self.apply(terms, true)?;
+        let result = apply(self)?;
         if result.is_ok() {
             let mut pending = self.goals.split_off(siblings);
             pending.retain(|&(arg, _)| matches!(self.parts[arg], Part::Hole(None)));
@@ -476,6 +518,15 @@ impl Refinement {
 
     pub fn simplify(&mut self) -> Result<Result<bool, String>> {
         self.probe_rewrite(Rewrite::Simplify)
+    }
+
+    pub fn simp_rule(&mut self, rule: &[ProofPath]) -> Result<Result<bool, String>> {
+        self.probe_rewrite(Rewrite::Conditional(rule))
+    }
+
+    pub fn simp_local(&mut self, proof: Id) -> Result<Result<bool, String>> {
+        self.check(proof)?;
+        self.probe_rewrite(Rewrite::ConditionalExpr(proof))
     }
 
     pub fn normalize_nat(&mut self, rules: &[&str]) -> Result<Result<(), String>> {
@@ -557,5 +608,52 @@ impl Refinement {
         self.check(old)?;
         let current = self.target().context("no remaining proof goal")?;
         self.with_attempt(|a, _| a.identical(old, current))
+    }
+
+    pub fn has_mvars(&mut self, term: Id) -> Result<bool> {
+        self.check(term)?;
+        self.with_attempt(|a, _| {
+            let mut open = false;
+            a.visit_proof(term, |_, part| {
+                open |= matches!(part, Part::Hole(None));
+                Ok(())
+            })?;
+            Ok(open)
+        })
+    }
+
+    /// Compare the ordered obligations on the active path. Comparing only the
+    /// head would prune the second half of a conjunction such as P ∧ P.
+    pub fn same_goals(&mut self, saved: usize) -> Result<bool> {
+        let snapshot = self.saved.get(saved).context("invalid proof snapshot")?;
+        if snapshot.goals.len() != self.goals.len() {
+            return Ok(false);
+        }
+        let states = std::mem::take(&mut self.saved);
+        let prior = &states[saved];
+        let result = self.with_attempt(|a, _| {
+            for (i, &(old, ty)) in prior.goals.iter().enumerate() {
+                let (goal, current) = a.goals[i];
+                if matches!(prior.parts[old], Part::Hole(None))
+                    != matches!(a.parts[goal], Part::Hole(None))
+                {
+                    return Ok(false);
+                }
+                // Do not dereference a formerly open hole on both sides.
+                // Its assignment may constrain another pending obligation.
+                let mut changed = false;
+                a.visit_proof(ty, |id, part| {
+                    changed |= matches!(part, Part::Hole(Some(_)))
+                        && matches!(prior.parts.get(id), Some(Part::Hole(None)));
+                    Ok(())
+                })?;
+                if changed || !a.identical(ty, current)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        });
+        self.saved = states;
+        result
     }
 }

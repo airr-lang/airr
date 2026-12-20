@@ -230,11 +230,18 @@ impl Compiler<'_, '_> {
         if !call.types.is_empty() {
             return Err(Diagnostic::new("TypeError", call.pos, "slice lookup infers the element type"));
         }
-        let index = if matches!(call.name, "first" | "first_mut") {
-            super::bind_arguments(call.name, &[], call.arguments, ids, call.pos)?;
-            self.push(module, Instruction::Literal(Value::I64(0)), call.pos)?
-        } else {
+        let index = if matches!(call.name, "get" | "get_mut") {
             super::bind_arguments(call.name, &["index"], call.arguments, ids, call.pos)?[0]
+        } else {
+            super::bind_arguments(call.name, &[], call.arguments, ids, call.pos)?;
+            if matches!(call.name, "last" | "last_mut") {
+                // Empty vectors produce -1, which SliceSlot handles as None.
+                let len = self.push(module, Instruction::Apply(Operator::Length, vec![receiver]), call.pos)?;
+                let one = self.push(module, Instruction::Literal(Value::I64(1)), call.pos)?;
+                self.push(module, Instruction::Apply(Operator::WrappingSub, vec![len, one]), call.pos)?
+            } else {
+                self.push(module, Instruction::Literal(Value::I64(0)), call.pos)?
+            }
         };
         let ty = self.slice_source(
             module,
@@ -242,7 +249,7 @@ impl Compiler<'_, '_> {
             place,
             names,
             call,
-            Some((index, matches!(call.name, "get_mut" | "first_mut"))),
+            Some((index, matches!(call.name, "get_mut" | "first_mut" | "last_mut"))),
         )?;
         let option = self.option_of(Ty::Struct(ty), call.pos)?;
         let result = self.push(module, Instruction::Apply(Operator::SliceSlot(Ty::Enum(option)), vec![receiver, index]), call.pos)?;

@@ -1,0 +1,22 @@
+use std::proof::rfl
+use crate::Init::Prelude::Function::const_fn
+use crate::Init::Prelude::Prod::{fst, snd, mk}
+use crate::Init::Core::Prod::map
+
+pub proof fn snd_comp_mk<α: Type(_), β: Type(_)>(x: α)
+    ensures comp(snd(α = α, β = β), mk(β = β, x)) == Function::id(β)
+by { rfl() }
+
+pub proof fn fst_comp_mk<α: Type(_), β: Type(_)>(x: α)
+    ensures comp(fst(α = α, β = β), mk(β = β, x)) == const_fn(β = β, x)
+by { rfl() }
+
+pub proof fn map_apply_prime<α: Type(_), β: Type(_), γ: Type(_), δ: Type(_)>(
+    f: fn(α) -> γ, g: fn(β) -> δ, p: (α, β),
+)
+    ensures map(f, g, p) == (f(fst(p)), g(snd(p)))
+by { rfl() }
+
+pub proof fn id_prod<α: Type(_), β: Type(_)>()
+    ensures (|p| (fst(p), snd(p))) == Function::id((α, β))
+by { rfl() }

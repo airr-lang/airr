@@ -36,6 +36,27 @@ impl Compiler<'_, '_> {
         pos: Position,
     ) -> Result<(Ty, Option<usize>), Diagnostic> {
         use Operator::*;
+        if let Some(&first) = args.first()
+            && let Ty::Hash(table) = &self.steps[first].ty
+            && (matches!(op, Hash(h) if h.needs_key())
+                || matches!(op, Eq | Ne | AssertEq | AssertNe))
+        {
+            self.project.check_hash_key(table, pos)?;
+            if let Hash(h) = op && let [map, q] = args
+                && h.accepts_borrowed_key()
+                && self.native_key(table.key())
+                && self.project.has_borrowed_projection(table.key(), &self.steps[*q].ty)
+            {
+                return h.result_type(&[self.steps[*map].ty.clone(), table.key().clone()])
+                    .map(|ty| (ty, None)).map_err(|why| Diagnostic::new("TypeError", pos, why));
+            }
+            if let Some(&key) = args.get(1)
+                && matches!(op, Hash(_))
+                && (self.steps[key].ty.has_inference() || self.steps[key].empty_group.is_some())
+            {
+                self.require_type(Some(table.key().clone()), key, pos, "hash key")?;
+            }
+        }
         if self.on_device()
             && matches!(op, Add | Sub | Mul)
             && let &[a, b] = args

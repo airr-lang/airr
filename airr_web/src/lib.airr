@@ -1,0 +1,170 @@
+pub use host::{Url, SearchParams, Headers, Request, Response, AbortController, AbortSignal}
+pub use host::{JsError, response_text, response_json, response_bytes, encode_utf8, decode_utf8}
+use host
+use std::js::{JsPromise, wait}
+
+pub async fn wait_response(promise: JsPromise) raises JsError -> Response {
+    host::as_response(wait(promise).await?)?
+}
+
+pub async fn fetch(request: Request) raises JsError -> Response {
+    wait_response(request.send()?).await?
+}
+
+pub async fn fetch_with_signal(request: Request, signal: AbortSignal) raises JsError -> Response {
+    wait_response(request.send_with_signal(signal)?).await?
+}
+
+impl Url {
+    pub fn parse(text: String) raises JsError -> Url {
+        host::url_parse(text)?
+    }
+
+    pub fn resolve(base: Url, relative: String) raises JsError -> Url {
+        host::url_resolve(base, relative)?
+    }
+
+    pub fn href(self) raises JsError -> String {
+        host::url_href(self)?
+    }
+
+    pub fn origin(self) raises JsError -> String {
+        host::url_origin(self)?
+    }
+
+    pub fn pathname(self) raises JsError -> String {
+        host::url_pathname(self)?
+    }
+
+    pub fn search_params(self) raises JsError -> SearchParams {
+        host::url_params(self)?
+    }
+}
+
+impl SearchParams {
+    pub fn parse(text: String) raises JsError -> SearchParams {
+        host::params_parse(text)?
+    }
+
+    pub fn get(self, name: String) raises JsError -> Option<String> {
+        host::params_get(self, name)?
+    }
+
+    pub fn get_all(self, name: String) raises JsError -> Vec<String> {
+        host::params_get_all(self, name)?
+    }
+
+    pub fn has(self, name: String) raises JsError -> bool {
+        host::params_has(self, name)?
+    }
+
+    pub fn append(self, name: String, value: String) raises JsError -> Null {
+        host::params_append(self, name, value)?
+    }
+
+    pub fn set(self, name: String, value: String) raises JsError -> Null {
+        host::params_set(self, name, value)?
+    }
+
+    pub fn delete(self, name: String) raises JsError -> Null {
+        host::params_delete(self, name)?
+    }
+
+    pub fn encode(self) raises JsError -> String {
+        host::params_encode(self)?
+    }
+}
+
+impl Headers {
+    pub fn new() raises JsError -> Headers {
+        host::headers_new()?
+    }
+
+    pub fn get(self, name: String) raises JsError -> Option<String> {
+        host::headers_get(self, name)?
+    }
+
+    pub fn has(self, name: String) raises JsError -> bool {
+        host::headers_has(self, name)?
+    }
+
+    pub fn append(self, name: String, value: String) raises JsError -> Null {
+        host::headers_append(self, name, value)?
+    }
+
+    pub fn set(self, name: String, value: String) raises JsError -> Null {
+        host::headers_set(self, name, value)?
+    }
+
+    pub fn delete(self, name: String) raises JsError -> Null {
+        host::headers_delete(self, name)?
+    }
+}
+
+impl AbortController {
+    pub fn new() raises JsError -> AbortController {
+        host::controller_new()?
+    }
+
+    pub fn signal(self) raises JsError -> AbortSignal {
+        host::controller_signal(self)?
+    }
+
+    pub fn abort(self) raises JsError -> Null {
+        host::controller_abort(self)?
+    }
+}
+
+impl AbortSignal {
+    pub fn aborted(self) raises JsError -> bool {
+        host::signal_aborted(self)?
+    }
+}
+
+impl Request {
+    pub fn get(url: String) raises JsError -> Request {
+        host::request_get(url)?
+    }
+
+    pub fn text(url: String, method: String, body: String) raises JsError -> Request {
+        host::request_text(url, method, body)?
+    }
+
+    pub fn headers(self) raises JsError -> Headers {
+        host::request_headers(self)?
+    }
+
+    pub fn send(self) raises JsError -> JsPromise {
+        host::request_send(self)?
+    }
+
+    pub fn send_with_signal(self, signal: AbortSignal) raises JsError -> JsPromise {
+        host::request_send_with_signal(self, signal)?
+    }
+}
+
+impl Response {
+    pub fn status(self) raises JsError -> i64 {
+        host::response_status(self)?
+    }
+
+    pub fn ok(self) raises JsError -> bool {
+        host::response_ok(self)?
+    }
+
+    pub fn url(self) raises JsError -> String {
+        host::response_url(self)?
+    }
+
+    pub fn headers(self) raises JsError -> Headers {
+        host::response_headers(self)?
+    }
+
+    pub fn body_used(self) raises JsError -> bool {
+        host::response_body_used(self)?
+    }
+
+    pub fn copy(self) raises JsError -> Response {
+        host::response_copy(self)?
+    }
+}

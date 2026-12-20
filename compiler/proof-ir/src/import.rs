@@ -237,12 +237,23 @@ struct Reader {
 }
 
 impl Pending {
-    pub fn read(mut input: impl BufRead) -> Result<Self> {
+    pub fn read(input: impl BufRead) -> Result<Self> {
+        Self::read_into(input, None)
+    }
+
+    // A selected dependency closure has its own wire IDs. Reuse the reader
+    // to rebase them onto a private foundation, keeping duplicate checks.
+    pub(super) fn read_into(mut input: impl BufRead, base: Option<Self>) -> Result<Self> {
         let mut line = String::new();
         input.read_line(&mut line).context("line 1")?;
         let Header { meta } =
             serde_json::from_str(&line).context("line 1: expected Lean export metadata")?;
         let mut reader = Reader::new(meta)?;
+        if let Some(mut base) = base {
+            base.group_index = Default::default();
+            base.dependency_index = None;
+            reader.pending = base;
+        }
         loop {
             line.clear();
             reader.line += 1;

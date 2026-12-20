@@ -3,6 +3,8 @@
 //! the result. Projections are ordinary And eliminations in the proof IR.
 mod hierarchy;
 mod operations;
+mod synthesis;
+use synthesis::Carrier;
 
 use hierarchy::Algebra;
 
@@ -23,7 +25,17 @@ fn static_operations(tr: &Trait<'_>) -> bool {
 }
 
 pub(crate) fn algebraic(tr: &Trait<'_>) -> bool {
-    !tr.parents.is_empty() || (!tr.laws.is_empty() && static_operations(tr))
+    !tr.parents.is_empty() || (static_operations(tr) && (!tr.laws.is_empty() || uses_uint64(tr)))
+}
+
+pub(super) fn uses_uint64(tr: &Trait<'_>) -> bool {
+    tr.methods.iter().any(|m| {
+        let f = &m.function;
+        f.returns
+            .iter()
+            .chain(f.parameters.iter().filter_map(|p| p.ty.as_ref()))
+            .any(|t| matches!(t, TypeName::Named(s) if s == "UInt64"))
+    })
 }
 
 fn part(text: &str, arity: usize, token: usize) -> ProofPath {
@@ -39,19 +51,42 @@ enum Domain {
     Carrier,
     Nat,
     Int,
+    Bool,
+    UInt64,
 }
 
 impl Domain {
-    fn name(self, carrier: &str) -> &str {
+    fn parse(ty: Option<&TypeName>, method: &str) -> Result<Self> {
+        match ty {
+            Some(TypeName::Named(s)) if s == "Self" => Ok(Self::Carrier),
+            Some(TypeName::Named(s)) if s == "Nat" => Ok(Self::Nat),
+            Some(TypeName::Named(s)) if s == "Int" => Ok(Self::Int),
+            Some(TypeName::Named(s)) if s == "bool" => Ok(Self::Bool),
+            Some(TypeName::Named(s)) if s == "UInt64" => Ok(Self::UInt64),
+            _ => bail!("expected Self, Nat, Int, UInt64 or bool in {method}"),
+        }
+    }
+
+    fn name(self) -> &'static str {
         match self {
-            Self::Carrier => carrier,
+            Self::Carrier => "Self",
             Self::Nat => "Nat",
             Self::Int => "Int",
+            Self::Bool => "Bool",
+            Self::UInt64 => "UInt64",
+        }
+    }
+
+    fn emit(self, carrier: &[ProofPath], token: usize, out: &mut Vec<ProofPath>) {
+        if self == Self::Carrier {
+            out.extend_from_slice(carrier);
+        } else {
+            out.push(part(self.name(), 0, token));
         }
     }
 }
 
-fn signature(f: &Function<'_>) -> Result<Vec<Domain>> {
+fn parameter_types(f: &Function<'_>) -> Result<Vec<Domain>> {
     ensure!(
         !f.is_generic() && !f.is_async && !f.infer_raises && f.raises.is_none(),
         "expected a plain signature for {}",
@@ -65,24 +100,33 @@ fn signature(f: &Function<'_>) -> Result<Vec<Domain>> {
                 "expected a by-value parameter in {}",
                 f.name
             );
-            match &p.ty {
-                Some(TypeName::Named(s)) if s == "Self" => Ok(Domain::Carrier),
-                Some(TypeName::Named(s)) if s == "Nat" => Ok(Domain::Nat),
-                Some(TypeName::Named(s)) if s == "Int" => Ok(Domain::Int),
-                _ => bail!("expected Self, Nat or Int in {}", f.name),
-            }
+            Domain::parse(p.ty.as_ref(), f.name)
         })
         .collect()
 }
 
-fn operation_signature(f: &Function<'_>) -> Result<Vec<Domain>> {
-    let inputs = signature(f)?;
+struct Operation {
+    inputs: Vec<Domain>,
+    output: Domain,
+}
+
+impl Operation {
+    fn is_operator(&self, inputs: &[Domain]) -> bool {
+        self.inputs == inputs && self.output == Domain::Carrier
+    }
+}
+
+fn operation_signature(f: &Function<'_>) -> Result<Operation> {
+    let inputs = parameter_types(f)?;
     ensure!(
-        inputs.len() <= 2 && matches!(&f.returns, Some(TypeName::Named(n)) if n == "Self"),
-        "expected a constant, unary or binary operation returning Self for {}",
+        inputs.len() <= 2,
+        "expected a constant, unary or binary operation for {}",
         f.name
     );
-    Ok(inputs)
+    Ok(Operation {
+        inputs,
+        output: Domain::parse(f.returns.as_ref(), f.name)?,
+    })
 }
 
 // Every result has type Self. Only natCast consumes a natural number.
@@ -104,10 +148,10 @@ struct LawTerm {
 // for an unused trait. A law never executes arbitrary program code.
 fn law_type(
     law: &Function<'_>,
-    methods: &HashMap<&str, Vec<Domain>>,
+    methods: &HashMap<&str, Operation>,
     forwards: &HashMap<&str, operations::Forward<'_>>,
     instance: &str,
-    carrier: &str,
+    carrier: &[ProofPath],
     token: usize,
 ) -> Result<Vec<ProofPath>> {
     let contract = &law.contract;
@@ -115,27 +159,43 @@ fn law_type(
         bail!("expected one equation")
     };
     ensure!(
-        law.returns.is_none()
-            && contract.requires.is_empty()
-            && clause.quantifier.is_none()
-            && clause.apply.is_none(),
-        "expected an unconditional law"
+        law.returns.is_none(),
+        "expected a law without a return value"
     );
     let mut vars = HashMap::new();
     let mut ty = vec![];
-    for (param, domain) in law.parameters.iter().zip(signature(law)?) {
+    for (param, domain) in law.parameters.iter().zip(parameter_types(law)?) {
         // Quantified names must not capture the theorem's parameters.
         let name = format!("{instance}::{}::{}", law.name, param.name);
-        ty.extend([
-            ProofPath::forall(token),
-            part(&name, 0, token),
-            part(domain.name(carrier), 0, token),
-        ]);
+        ty.extend([ProofPath::forall(token), part(&name, 0, token)]);
+        domain.emit(carrier, token, &mut ty);
         ensure!(
             vars.insert(param.name, (domain, name)).is_none(),
             "duplicate law parameter"
         );
     }
+    let equation =
+        |c: &crate::parser::Clause<'_>| law_equation(c, methods, forwards, &vars, instance, token);
+    for premise in &contract.requires {
+        ty.push(part(ProofPath::IMPLIES, 2, token));
+        ty.extend(equation(premise).context("invalid law premise")?);
+    }
+    ty.extend(equation(clause)?);
+    Ok(ty)
+}
+
+fn law_equation(
+    clause: &crate::parser::Clause<'_>,
+    methods: &HashMap<&str, Operation>,
+    forwards: &HashMap<&str, operations::Forward<'_>>,
+    vars: &HashMap<&str, (Domain, String)>,
+    instance: &str,
+    token: usize,
+) -> Result<Vec<ProofPath>> {
+    ensure!(
+        clause.quantifier.is_none() && clause.apply.is_none(),
+        "expected a plain equation"
+    );
     let Some(((Expr::Binary(Operator::Eq), _), terms)) = clause.goal.split_last() else {
         bail!("expected an equality")
     };
@@ -145,11 +205,11 @@ fn law_type(
             .find(|&&(op, _, _)| ProofPath::operator_key(symbol) == op)
             .context("unknown algebraic operation")?;
         ensure!(
-            methods.get(method).map(Vec::as_slice) == Some(inputs),
+            methods.get(method).is_some_and(|op| op.is_operator(inputs)),
             "expected Self::{method}({}) for {symbol}",
             inputs
                 .iter()
-                .map(|d| d.name("Self"))
+                .map(|d| d.name())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -175,6 +235,10 @@ fn law_type(
     let mut stack: Vec<LawTerm> = vec![];
     for (node, _) in terms {
         let (domain, parts) = match node {
+            Expr::Name(n) if matches!(n.as_str(), "true" | "false") => (
+                Some(Domain::Bool),
+                vec![part(&format!("Bool::{n}"), 0, token)],
+            ),
             Expr::Name(n) => {
                 let (domain, name) = vars
                     .get(n.as_str())
@@ -191,6 +255,10 @@ fn law_type(
                 let right = stack.pop().context("missing right operand")?;
                 let left = stack.pop().context("missing left operand")?;
                 let domain = left.domain.or(right.domain);
+                ensure!(
+                    domain != Some(Domain::Bool),
+                    "invalid Bool operand for {symbol}"
+                );
                 let head = if domain == Some(Domain::Carrier) {
                     specialize(symbol)?
                 } else {
@@ -240,13 +308,13 @@ fn law_type(
                     } else {
                         method
                     };
-                    let inputs = methods
+                    let op = methods
                         .get(method)
                         .with_context(|| format!("unknown operation {name}"))?;
                     (
                         format!("{instance}::{method}"),
-                        inputs.as_slice(),
-                        Domain::Carrier,
+                        op.inputs.as_slice(),
+                        op.output,
                     )
                 };
                 ensure!(
@@ -268,7 +336,7 @@ fn law_type(
     }
     ensure!(stack.len() == 2, "expected two sides of an equation");
     let domain = stack[0].domain.or(stack[1].domain);
-    ty.push(part("==", 2, token));
+    let mut ty = vec![part("==", 2, token)];
     for side in stack {
         ty.extend(check(side, domain).context("expected two sides of the same type")?);
     }
@@ -278,19 +346,20 @@ fn law_type(
 fn telescope(
     shape: &Algebra<'_, '_>,
     instance: &str,
-    carrier: &str,
+    carrier: &[ProofPath],
     token: usize,
 ) -> Result<Vec<(String, Vec<ProofPath>)>> {
     let mut methods = HashMap::new();
     let mut binders = vec![];
     for &f in &shape.methods {
-        let inputs = operation_signature(f)?;
+        let op = operation_signature(f)?;
         let mut ty = vec![];
-        for input in &inputs {
-            ty.extend([ProofPath::arrow(token), part(input.name(carrier), 0, token)]);
+        for input in &op.inputs {
+            ty.push(ProofPath::arrow(token));
+            input.emit(carrier, token, &mut ty);
         }
-        ty.push(part(carrier, 0, token));
-        methods.insert(f.name, inputs);
+        op.output.emit(carrier, token, &mut ty);
+        methods.insert(f.name, op);
         binders.push((format!("{instance}::{}", f.name), ty));
     }
     let mut laws = vec![];
@@ -376,27 +445,34 @@ enum Projection {
     Parent(TraitId),
 }
 
-#[derive(Clone, Copy)]
-struct Carrier<'a> {
-    name: &'a str,
-    generic: bool,
-}
-
 #[derive(Default)]
 pub(super) struct Instances<'a> {
     locals: Vec<Local<'a>>,
     pub(super) evidence_slots: Vec<usize>,
-    types: HashMap<(&'a str, usize), Carrier<'a>>,
+    types: HashMap<(&'a str, usize), Carrier>,
+    generics: Vec<&'a str>,
     projections: HashMap<String, (usize, Projection)>,
     forwards: HashMap<String, operations::Forward<'a>>,
 }
 
 pub(super) struct Selection {
     pub target: usize,
-    pub evidence: Option<(usize, usize)>,
+    pub evidence: Vec<(usize, usize)>,
     pub arity: usize,
     pub args: Vec<ProofPath>,
     pub after_type: bool,
+}
+
+impl Selection {
+    fn deferred(target: usize, token: usize, marker: &str) -> Self {
+        Self {
+            target,
+            evidence: vec![],
+            arity: 1,
+            args: vec![part(marker, 0, token)],
+            after_type: false,
+        }
+    }
 }
 
 enum InstanceInput {
@@ -434,7 +510,7 @@ impl Instances<'_> {
                 else {
                     continue;
                 };
-                if signature(&member.function)? != inputs {
+                if !operation_signature(&member.function)?.is_operator(inputs) {
                     continue;
                 }
                 ensure!(
@@ -550,31 +626,93 @@ impl Instances<'_> {
         &self,
         project: &Project<'_>,
         caller: usize,
-        owner: usize,
-        index: usize,
+        (owner, index): (usize, usize),
         head: &ProofPath,
-        argument: impl FnOnce(usize) -> Option<&'p ProofPath>,
+        argument: impl Fn(usize) -> Option<&'p [ProofPath]>,
         arity: usize,
+        goal: Option<&[ProofPath]>,
+        live_domain: Option<&[ProofPath]>,
     ) -> Result<Option<Selection>> {
         let Some((index, path, pos, input)) = project.constrained_proof(owner, index) else {
-            return Ok(None);
+            return self.infer_instances(project, caller, (owner, index), head.token, argument);
         };
         let id = project.proof_trait(owner, path, pos)?;
+        let shape = project.algebra(id)?;
+        let comparison = synthesis::comparison(&shape);
+        let supported = synthesis::supported(&shape);
+        let mut inferred = vec![];
+        let mut omitted = 0;
         let mut after_type = false;
         let input = match input {
-            InstanceInput::Argument { index, remaining } => {
+            InstanceInput::Argument {
+                index: arg,
+                remaining,
+            } => {
                 // A function parameter supplies the carrier of its result.
                 // In sum_range_add(f, n, m), f still expects one argument.
-                let Some(&value) = argument(index)
-                    .and_then(|p| self.types.get(&(p.text.as_str(), p.arity + remaining)))
-                else {
+                let mut carrier = argument(arg).and_then(|terms| {
+                    if supported {
+                        self.operand_type(terms, remaining)
+                    } else {
+                        let head = terms.first()?;
+                        self.types
+                            .get(&(head.text.as_str(), head.arity + remaining))
+                            .filter(|t| t.scalar())
+                            .cloned()
+                    }
+                });
+                // A leading empty container has no element type. A later
+                // argument of the same type may determine it.
+                if supported
+                    && carrier.is_none()
+                    && remaining == 0
+                    && let ProofSource::Claim(target) =
+                        &project.modules[owner].file.proofs[index].proof
+                {
+                    let inputs = target.binders.iter().skip(1).enumerate();
+                    carrier = inputs.skip(arg + 1)
+                        .filter(|(_, (_, domain))| {
+                            matches!(&domain[..], [t] if t.arity == 0 && t.text == target.generics[0])
+                        })
+                        .find_map(|(j, _)| self.operand_type(argument(j)?, 0));
+                    if carrier.is_none()
+                        && arg == 0
+                        && let Some(method) = comparison
+                        && let Some(goal) = goal
+                        && let Some((ty, values)) =
+                            self.comparison_goal(target, method, goal, arity, argument(0))
+                    {
+                        carrier = Some(ty);
+                        inferred = values;
+                    }
+                    if carrier.is_none()
+                        && arg == 0
+                        && let Some((n, marker)) = self.omitted_operands(
+                            target,
+                            &shape,
+                            arity,
+                            argument(0),
+                            goal.is_some(),
+                        )
+                    {
+                        let Some(domain) = live_domain else {
+                            return Ok(Some(Selection::deferred(index, head.token, marker)));
+                        };
+                        carrier = Some(
+                            Carrier::from_domain(domain, &self.generics)
+                                .context("invalid comparison type in current goal")?,
+                        );
+                        omitted = n;
+                    }
+                }
+                let Some(value) = carrier else {
                     return Ok(None);
                 };
                 value
             }
             InstanceInput::Naturals(n) => {
                 let name = if arity == n + 1 {
-                    let Some(ty) = argument(0).filter(|p| p.arity == 0) else {
+                    let Some([ty]) = argument(0).filter(|p| p[0].arity == 0) else {
                         return Ok(None);
                     };
                     after_type = true;
@@ -596,26 +734,36 @@ impl Instances<'_> {
                 } else {
                     return Ok(None);
                 };
-                Carrier {
-                    name,
-                    generic: true,
-                }
+                Carrier::simple(name, true)
             }
         };
-        let carrier = input.name;
+        let carrier = &input.name();
         let tr = project.trait_decl(id);
-        let shape = project.algebra(id)?;
         let token = head.token;
         let mut args = Vec::new();
         if !after_type {
-            args.push(part(carrier, 0, token));
+            input.emit(token, &mut args);
         }
-        let mut evidence = None;
+        let mut evidence = Vec::new();
         if let Some(selected) = self.select(project, id, path, carrier)? {
             for m in &shape.methods {
                 args.push(part(&format!("{}::{}", selected.name, m.name), 0, token));
             }
             selected.project(&mut args, &shape, token)?;
+        } else if supported {
+            let selected = match self.synthesize(project, caller, id, &input, token) {
+                Ok(solution) => solution,
+                // A missing instance in a speculative branch is an ordinary
+                // mismatch. Ambiguity and exhausted budgets remain fatal.
+                Err(e) if live_domain.is_some() && e.is::<synthesis::Unavailable>() => {
+                    let failure = format!("{}{e}", ProofPath::MISSING_COMPARISON);
+                    return Ok(Some(Selection::deferred(index, token, &failure)));
+                }
+                Err(e) => return Err(e),
+            };
+            args.extend(selected.operation);
+            args.extend(selected.law);
+            evidence = selected.evidence;
         } else if !input.generic && !shape.blocks.is_empty() {
             let name = format!("inst{}", tr.name);
             let (m, i) = match project.module_evidence(id.owner, carrier, &name) {
@@ -629,14 +777,18 @@ impl Instances<'_> {
                 anyhow::anyhow!("invalid module instance {name} for {path}<{carrier}>: {e}")
             })?;
             args.push(part(&project.claim_name(m, i)?, 0, token));
-            evidence = Some((m, i));
+            evidence.push((m, i));
         } else {
             bail!("missing local instance {path}<{carrier}>")
         }
+        args.extend((0..omitted).map(|_| part(ProofPath::COMPARISON_OPERAND, 0, token)));
+        args.extend(inferred.iter().flat_map(|term| term.iter().cloned()));
         Ok(Some(Selection {
             target: index,
             evidence,
             arity: shape.methods.len()
+                + inferred.len()
+                + omitted
                 + usize::from(!shape.blocks.is_empty())
                 + usize::from(!after_type),
             args,
@@ -758,7 +910,7 @@ impl<'a> Project<'a> {
     pub(crate) fn validate_algebraic(&self, id: TraitId) -> Result<()> {
         let owner = id.owner;
         let tr = self.trait_decl(id);
-        let fields = telescope(&self.algebra(id)?, "inst", "Self", 0)?;
+        let fields = telescope(&self.algebra(id)?, "inst", &[part("Self", 0, 0)], 0)?;
         if fields.iter().flat_map(|(_, ty)| ty).any(|p| {
             matches!(
                 p.text.as_str(),
@@ -770,17 +922,21 @@ impl<'a> Project<'a> {
                 .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[owner].source)))?;
             ensure!(!shadowed, "algebraic laws require the standard Nat family");
         }
-        if fields
-            .iter()
-            .flat_map(|(_, ty)| ty)
-            .any(|p| p.text == "Int" || p.text.starts_with("Int::"))
-        {
+        for name in ["Int", "UInt64"] {
+            if !fields.iter().flat_map(|(_, ty)| ty).any(|p| {
+                p.text == name
+                    || p.text
+                        .split_once("::")
+                        .is_some_and(|(prefix, _)| prefix == name)
+            }) {
+                continue;
+            }
             let shadowed = self
-                .resolve_item(owner, "Int", tr.pos, None)
+                .resolve_item(owner, name, tr.pos, None)
                 .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[owner].source)))?;
             ensure!(
                 shadowed.is_none(),
-                "algebraic laws require the proof type Int"
+                "algebraic laws require the proof type {name}"
             );
         }
         Ok(())
@@ -802,7 +958,10 @@ impl<'a> Project<'a> {
         claim: &mut Claim<'a>,
         positions: &[Position],
     ) -> Result<Instances<'a>> {
-        let mut instances = Instances::default();
+        let mut instances = Instances {
+            generics: claim.generics.clone(),
+            ..Instances::default()
+        };
         if claim
             .binders
             .iter()
@@ -814,20 +973,9 @@ impl<'a> Project<'a> {
         // instance expansion. For pow_two(M::pow(a, m)), only the complete
         // application of M::npow returns M.
         for &(param, ref ty) in &claim.binders {
-            if let Some((arity, t)) = ProofPath::result_type(ty) {
-                let carrier = if let Some(&name) = claim.generics.iter().find(|&&g| g == t.text) {
-                    Carrier {
-                        name,
-                        generic: true,
-                    }
-                } else if let Some(name) = t.instance_carrier() {
-                    Carrier {
-                        name,
-                        generic: false,
-                    }
-                } else {
-                    continue;
-                };
+            if let Some((arity, result)) = ProofPath::result_domain(ty)
+                && let Some(carrier) = Carrier::from_domain(result, &claim.generics)
+            {
                 instances.types.insert((param, arity), carrier);
             }
         }
@@ -869,15 +1017,16 @@ impl<'a> Project<'a> {
                 claim.binders.push((instance, ty));
                 continue;
             };
-            let [class, t] = ty.as_slice() else {
-                bail!("invalid local instance {instance}")
-            };
+            let (class, domain) = ty.split_first().context("missing instance type")?;
+            let carrier = Carrier::from_domain(domain, &claim.generics)
+                .with_context(|| format!("invalid local instance {instance}"))?
+                .name();
             let token = class.token;
             let id = self.proof_trait(owner, name, positions[token])?;
             let shape = self.algebra(id)?;
             // M: Trait uses M::field and a distinct proof binder, since M
             // already denotes the carrier. Named instances bind the proof directly.
-            let evidence = if instance == t.text {
+            let evidence = if instance == carrier {
                 self.keep_source(format!("{instance}::instance"))
             } else {
                 instance
@@ -904,7 +1053,7 @@ impl<'a> Project<'a> {
                     .projections
                     .insert(key, (slot, Projection::Parent(parent)));
             }
-            for (key, domain) in telescope(&shape, instance, &t.text, token)? {
+            for (key, domain) in telescope(&shape, instance, domain, token)? {
                 let param = if key == instance {
                     instances
                         .evidence_slots
@@ -921,7 +1070,7 @@ impl<'a> Project<'a> {
                     .insert(format!("{instance}::{name}"), forward);
             }
             instances.locals.push(Local {
-                carrier: t.text.clone(),
+                carrier,
                 name: instance,
                 evidence,
                 blocks: shape.blocks.iter().map(|(id, _)| *id).collect(),

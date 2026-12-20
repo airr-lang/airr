@@ -1,86 +1,20 @@
-//! Elaborate List.Perm in the same telescope as its proof and annotations.
+//! Elaborate indices and list relations in the same telescope as the proof.
 use super::*;
 use sets::Binding;
 
 impl Builder {
-    pub(in crate::inductive) fn list_domain(
-        &mut self,
-        elements: &[ProofPath],
-        locals: &IndexMap<String, usize>,
-        telescope: &[(NameId, ExprId)],
-        scope: &[Binding<'_>],
-        nat: ExprId,
-        int: Option<ExprId>,
-    ) -> Result<ExprId> {
-        // Read prefix types from right to left. Nested List preserves the
-        // universe, while a zipped pair takes the maximum of its two levels.
-        let mut stack = Vec::<(LevelId, ExprId)>::new();
-        for element in elements.iter().rev() {
-            let item = match (element.text.as_str(), element.arity) {
-                ("Nat", 0) => (LevelId(0), nat),
-                ("Int", 0) => (LevelId(0), int.context("missing Int library")?),
-                ("Bool", 0) => {
-                    let name = self.path("Bool")?;
-                    (LevelId(0), self.node(Expr::Const(name, Box::new([]))))
-                }
-                (ProofPath::LIST, 1) => {
-                    let (u, a) = stack.pop().context("missing List element")?;
-                    (u, self.list_type(u, a)?)
-                }
-                (ProofPath::PRODUCT, 2) => {
-                    let (u, a) = stack.pop().context("missing first component")?;
-                    let (v, b) = stack.pop().context("missing second component")?;
-                    let name = self.path("Prod")?;
-                    let prod = self.node(Expr::Const(name, Box::new([u, v])));
-                    (self.product_level(u, v), self.apply(prod, &[a, b]))
-                }
-                (name, 0) => {
-                    let (i, ty) = operators::local_type(name, locals, telescope, scope)
-                        .with_context(|| format!("unknown List element type {name}"))?;
-                    let Expr::Sort(sort) = self.exprs[ty.0] else {
-                        bail!("expected a List element type, got {name}");
-                    };
-                    let Level::Succ(u) = self.levels[sort.0] else {
-                        bail!("List requires a Type parameter");
-                    };
-                    let index = locals.len() + scope.len() - 1 - i;
-                    (u, self.node(Expr::BVar(index as u64)))
-                }
-                _ => bail!("expected a List element type"),
-            };
-            stack.push(item);
-        }
-        let [(u, a)] = stack[..] else {
-            bail!("expected a List element type")
-        };
-        self.list_type(u, a)
-    }
-
-    fn list_type(&mut self, u: LevelId, a: ExprId) -> Result<ExprId> {
-        let name = self.path("List")?;
-        let list = self.node(Expr::Const(name, Box::new([u])));
-        Ok(self.node(Expr::App(list, a)))
-    }
-
-    pub(super) fn product_level(&mut self, u: LevelId, v: LevelId) -> LevelId {
-        if self.levels[u.0] == self.levels[v.0] {
-            u
-        } else {
-            self.level(Level::Max(u, v))
-        }
-    }
-
-    pub(in crate::inductive) fn list_permutation(
+    pub(in crate::inductive) fn scoped_term(
         &mut self,
         mut atom: &[ProofPath],
-        locals: &IndexMap<String, usize>,
-        telescope: &[(NameId, ExprId)],
+        types: &domains::Domains<'_>,
         scope: &[Binding<'_>],
-        nat: ExprId,
+        expected: ExprId,
+        annotation: Option<&Annotation<'_>>,
     ) -> Result<ExprId> {
         let mut fuel = kernel::TERM_LIMIT;
-        let mut a = Attempt::new(self, locals, telescope, nat, &mut fuel);
-        let mut slots = (0..locals.len())
+        let mut a = Attempt::new(self, types.locals, types.telescope, types.nat, &mut fuel);
+        a.annotation = annotation;
+        let mut slots = (0..types.locals.len())
             .map(|i| a.push(Part::Local(i)))
             .collect::<Result<Vec<_>>>()?;
         let prop = a.b.node(Expr::Sort(LevelId(0)));
@@ -93,15 +27,16 @@ impl Builder {
             }
         }
         let term = a.push(Part::Hole(None))?;
-        let want = a.push(Part::Leaf(prop))?;
+        // A cursor's index type List<A> can refer to an outer or local binder.
+        let want = a.read(expected, &slots, 0)?;
         a.fill(term, want, &mut atom, 0, false, 0, &slots)?;
-        ensure!(atom.is_empty(), "unexpected List.Perm argument");
+        ensure!(atom.is_empty(), "unexpected argument after scoped term");
         a.emit(term, 0)
     }
 }
 
 impl Attempt<'_> {
-    pub(super) fn list_split(
+    pub(super) fn container_split(
         &mut self,
         split: &ProofSplit,
         i: usize,
@@ -111,50 +46,88 @@ impl Attempt<'_> {
     ) -> Result<Id> {
         let subject = slots[i];
         let ty = self.read(self.telescope[i].1, &slots[..i], 0)?;
-        let error = || format!("expected a list or List::Perm proof, got {}", split.subject);
-        let (f, arg) = self.application(ty)?.with_context(error)?;
-        let (family, carrier, indices) = if self.named_leaf(f, "List")? {
-            (f, arg, None)
-        } else {
-            let (predicate, xs) = self.application(f)?.with_context(error)?;
-            let (family, carrier) = self.application(predicate)?.with_context(error)?;
-            ensure!(self.named_leaf(family, "List.Perm")?, "{}", error());
-            ensure!(
-                matches!((self.parts[xs], self.parts[arg]), (Part::Local(l), Part::Local(r)) if l != r),
-                "List::Perm induction requires two distinct list variables"
-            );
-            (family, carrier, Some((predicate, xs, arg)))
+        let error = || {
+            format!(
+                "expected a supported data type or list relation proof, got {}",
+                split.subject
+            )
         };
+        let mut family = ty;
+        let mut indices = Vec::new();
+        while let Some((f, arg)) = self.application(family)? {
+            indices.push(arg);
+            family = f;
+        }
+        indices.reverse();
         let Part::Leaf(id) = self.parts[family] else {
             bail!("{}", error());
         };
-        let Expr::Const(_, ref us) = self.b.exprs[id.0] else {
+        let Expr::Const(family_name, ref us) = self.b.exprs[id.0] else {
             bail!("{}", error());
         };
-        let [level] = **us else {
-            bail!("expected one List universe");
+        let mut levels = us.to_vec();
+        let Some(Kind::Inductive {
+            num_params,
+            num_indices,
+            ..
+        }) = self.b.declarations.get(&family_name).map(|d| &d.kind)
+        else {
+            bail!("{}", error())
         };
+        let (arity, n) = (*num_params as usize, *num_indices as usize);
+        ensure!(indices.len() == arity + n, "{}", error());
+        let params = indices.drain(..arity).collect::<Vec<_>>();
 
         // A branch must not solve a shared metavariable with its local proof.
         let checkpoint = self.b.exprs.len();
         self.emit(want, 0)?;
         self.b.exprs.truncate(checkpoint);
-        let list = self.leaf(Expr::Const(self.global("List")?, Box::new([level])))?;
-        let list = self.push(Part::App(list, carrier))?;
-        let mut major = vec![subject];
-        let mut domains = vec![list];
-        let (path, levels) = if let Some((predicate, xs, ys)) = indices {
-            major = vec![xs, ys, subject];
-            let l = self.push(Part::Bound(1))?;
-            let r = self.push(Part::Bound(0))?;
-            let domain = self.applications(predicate, &[l, r])?;
-            domains.extend([list, domain]);
-            ("List.Perm.rec", vec![level])
+        let (major, domains) = if n == 0 {
+            ensure!(
+                self.std_container(family)?
+                    || self.named_leaf(family, "Std.Legacy.Range")?
+                    || self.named_leaf(family, "List.Cursor")?
+                    || matches!(
+                        state::label(&self.b.names, family_name).as_str(),
+                        "List" | "Option" | "Bool" | "Prod" | "Sum" | "Except" | "Vector"
+                    ),
+                "{}",
+                error()
+            );
+            // Eliminate into Prop, preserving each parameter's universe.
+            levels.insert(0, LevelId(0));
+            (vec![subject], vec![ty])
         } else {
-            ("List.rec", vec![LevelId(0), level])
+            // Fixed parameters (including a comparison relation) stay
+            // outside the motive. Abstract the indices and the evidence.
+            ensure!(levels.len() == 1 && matches!(arity, 1 | 2), "{}", error());
+            let mut seen = std::collections::HashSet::new();
+            let count = if n == 2 { "two".into() } else { n.to_string() };
+            ensure!(
+                indices
+                    .iter()
+                    .all(|&id| matches!(self.parts[id], Part::Local(s) if seen.insert(s))),
+                "{} induction requires {count} distinct list variables",
+                state::label(&self.b.names, family_name)
+            );
+            let predicate = self.applications(family, &params)?;
+            let vars = (0..n)
+                .rev()
+                .map(|j| self.push(Part::Bound(j)))
+                .collect::<Result<Vec<_>>>()?;
+            let domain = self.applications(predicate, &vars)?;
+            // Each index is a distinct local. Its telescope entry retains
+            // the actual domain (A or List<A>), even in a mixed family.
+            let mut domains = Vec::with_capacity(n + 1);
+            for &index in &indices {
+                domains.push(self.infer(index, slots, &mut vec![], 0)?);
+            }
+            domains.push(domain);
+            indices.push(subject);
+            (indices, domains)
         };
         // Abstract the indices and the evidence under quantifiers, leaving
-        // all other parameters fixed. List.rec abstracts only the list.
+        // all other parameters fixed. Containers abstract only the value.
         let mut motive = want;
         for (index, &local) in major.iter().rev().enumerate() {
             let var = self.push(Part::Bound(index))?;
@@ -163,12 +136,9 @@ impl Attempt<'_> {
         for domain in domains.into_iter().rev() {
             motive = self.push(Part::Lambda(domain, motive))?;
         }
-        let name = self.global(path)?;
-        let rec = self
-            .b
-            .declarations
-            .get(&name)
-            .context("missing list recursor")?;
+        let name = self.b.name(family_name, "rec");
+        let path = state::label(&self.b.names, name).replace("::", ".");
+        let rec = self.b.declarations.get(&name).context("missing recursor")?;
         let Kind::Recursor { rules, .. } = &rec.kind else {
             bail!("expected a recursor");
         };
@@ -182,20 +152,28 @@ impl Attempt<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        let &param = rec.level_params.last().context("missing list universe")?;
+        ensure!(
+            rec.level_params.len() == levels.len(),
+            "invalid recursor universes for {path}"
+        );
         let mut template = implicit::Implicits {
-            universe: Some((param, level)),
+            level_params: rec.level_params.clone(),
+            levels: levels.clone(),
             ..Default::default()
         };
         let forall = |b: &Builder, id: ExprId| -> Result<(ExprId, ExprId)> {
             let Expr::Forall(f) = &b.exprs[id.0] else {
-                bail!("expected a list recursor binder");
+                bail!("expected a recursor binder");
             };
             Ok((f.domain, f.body))
         };
-        let mut ty = forall(self.b, forall(self.b, rec.ty)?.1)?.1;
+        let mut ty = rec.ty;
         let outer = slots.len();
-        let mut args = vec![carrier, motive];
+        let mut args = params;
+        args.push(motive);
+        for _ in &args {
+            ty = forall(self.b, ty)?.1;
+        }
         ensure!(
             split.branches.len() == shape.len(),
             "expected {} branches for {path}",

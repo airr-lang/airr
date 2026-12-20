@@ -35,7 +35,7 @@ impl<'a> Compiler<'_, 'a> {
             // which fail the same bounds check.
             args[1] = self.push(
                 module,
-                Instruction::Apply(Operator::IntegerCast(Ty::I64), vec![args[1]]),
+                Instruction::Apply(Operator::ScalarCast(Ty::I64), vec![args[1]]),
                 pos,
             )?;
         }

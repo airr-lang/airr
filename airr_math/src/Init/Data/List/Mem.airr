@@ -1,0 +1,150 @@
+use super::GetElem::{get_elem_opt_nil, get_elem_opt_cons_zero, get_elem_opt_cons_succ}
+use super::Lemmas::{filter_nil, filter_cons_of_pos, filter_cons_of_neg}
+use crate::Init::Data::Option::Instances::{some_inj, some_ne_none}
+
+pub enum Mem<A>(x: A, xs: List<A>) -> Prop {
+    head(x: A, l: List<A>) -> Mem(x, List::cons(x, l)),
+    tail(x: A, y: A, l: List<A>, h: Mem(x, l)) -> Mem(x, List::cons(y, l)),
+}
+
+pub proof fn mem_iff_get_elem_opt<A: Type(_)>(x: A, xs: List<A>)
+    ensures Mem(x, xs) <-> exists |i: Nat| List::get_elem_opt(xs, i) == Option::some(x)
+by {
+    apply(Iff::intro)
+    intro(member)
+    induction(member) {
+        head(a, l) => { exact(Exists::intro(0, get_elem_opt_cons_zero(a, l))) },
+        tail(a, b, l, ha, ih) => {
+            apply(Exists::elim, ih)
+            intro(i, hit)
+            apply(Exists::intro, Nat::succ(i))
+            rw(get_elem_opt_cons_succ(b, l, i), hit)
+        },
+    }
+    induction(xs) {
+        nil => {
+            intro(found)
+            apply(Exists::elim, found)
+            intro(i, hit)
+            apply(False::elim)
+            apply(some_ne_none(x))
+            rw(hit.symm())
+            exact(get_elem_opt_nil(i))
+        },
+        cons(y, l, ih) => {
+            intro(found)
+            apply(Exists::elim, found)
+            intro(i)
+            cases(i) {
+                zero => {
+                    intro(hit)
+                    same: y == x := Iff::mp(some_inj, Eq::trans(Eq::symm(get_elem_opt_cons_zero(y, l)), hit))
+                    rw(same)
+                    exact(Mem::head(x, l))
+                },
+                succ(k) => {
+                    intro(hit)
+                    apply(Mem::tail, x, y, l)
+                    apply(ih)
+                    apply(Exists::intro, k)
+                    rw(get_elem_opt_cons_succ(y, l, k).symm())
+                    exact(hit)
+                },
+            }
+        },
+    }
+}
+
+pub proof fn not_mem_nil<A: Type(_)>(x: A)
+    ensures !Mem(x, List::nil(A))
+by {
+    intro(member)
+    apply(Exists::elim, Iff::mp(mem_iff_get_elem_opt(x, List::nil(A)), member))
+    intro(i, hit)
+    apply(some_ne_none(x))
+    rw(hit.symm())
+    exact(get_elem_opt_nil(i))
+}
+
+pub proof fn mem_cons<A: Type(_)>(x: A, y: A, xs: List<A>)
+    ensures Mem(x, List::cons(y, xs)) <-> x == y || Mem(x, xs)
+by {
+    apply(Iff::intro)
+    intro(member)
+    apply(Exists::elim, Iff::mp(mem_iff_get_elem_opt(x, List::cons(y, xs)), member))
+    intro(i)
+    cases(i) {
+        zero => {
+            intro(hit)
+            apply(Or::inl)
+            apply(Iff::mp, some_inj)
+            rw(hit.symm(), get_elem_opt_cons_zero(y, xs))
+        },
+        succ(k) => {
+            intro(hit)
+            apply(Or::inr)
+            apply(Iff::mpr, mem_iff_get_elem_opt(x, xs))
+            apply(Exists::intro, k)
+            rw(get_elem_opt_cons_succ(y, xs, k).symm())
+            exact(hit)
+        },
+    }
+    intro(either)
+    apply(Or::elim, either)
+    intro(same)
+    rw(same)
+    exact(Mem::head(y, xs))
+    intro(later)
+    exact(Mem::tail(x, y, xs, later))
+}
+
+pub proof fn mem_filter<A: Type(_)>(p: fn(A) -> Bool, x: A, xs: List<A>)
+    ensures Mem(x, List::filter(p, xs)) <-> Mem(x, xs) && p(x) == Bool::true
+by {
+    induction(xs) {
+        nil => {
+            rw(filter_nil(p))
+            apply(Iff::intro)
+            intro(h)
+            exact(False::elim(not_mem_nil(x, h)))
+            intro(both)
+            exact(And::left(both))
+        },
+        cons(y, l, ih) => {
+            apply(Or::elim, Bool::dichotomy(p(y)))
+            intro(no)
+            rw(filter_cons_of_neg(p, y, l, no))
+            apply(Iff::intro)
+            intro(hit)
+            kept: Mem(x, l) && p(x) == Bool::true := Iff::mp(ih, hit)
+            exact(And::intro(Mem::tail(x, y, l, And::left(kept)), And::right(kept)))
+            intro(pair)
+            apply(Iff::mpr, ih)
+            apply(Or::elim, Iff::mp(mem_cons(x, y, l), And::left(pair)))
+            intro(bad)
+            apply(False::elim)
+            apply(Bool::false_ne_true)
+            rw(no.symm(), bad.symm(), And::right(pair))
+            intro(rest)
+            exact(And::intro(rest, And::right(pair)))
+            intro(yes)
+            rw(filter_cons_of_pos(p, y, l, yes))
+            apply(Iff::intro)
+            intro(result)
+            apply(Or::elim, Iff::mp(mem_cons(x, y, List::filter(p, l)), result))
+            intro(first)
+            rw(first)
+            exact(And::intro(Mem::head(y, l), yes))
+            intro(tail)
+            both: Mem(x, l) && p(x) == Bool::true := Iff::mp(ih, tail)
+            exact(And::intro(Mem::tail(x, y, l, And::left(both)), And::right(both)))
+            intro(want)
+            apply(Or::elim, Iff::mp(mem_cons(x, y, l), And::left(want)))
+            intro(eq)
+            rw(eq)
+            exact(Mem::head(y, List::filter(p, l)))
+            intro(inside)
+            exact(Mem::tail(x, y, List::filter(p, l), Iff::mpr(ih, And::intro(inside, And::right(want)))))
+        },
+    }
+}

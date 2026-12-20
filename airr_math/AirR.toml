@@ -2,5 +2,8 @@
 name = "airr_math"
 version = "0.1.0"
 
+[features]
+mathlib = []
+
 [proof]
 axioms = "airr-strict"

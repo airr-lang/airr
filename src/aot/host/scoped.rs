@@ -50,6 +50,18 @@ pub(super) fn transfer(ty: &Ty, code: &str, send: bool) -> Option<String> {
             "Box::new({})",
             transfer(&s.0.arguments[0], &format!("*({code})"), send)?
         ),
+        Ty::Struct(s) if s.named_layout() && !crate::aot::columns::contains_vector(ty) => code.into(),
+        Ty::Struct(s) if s.named_layout() => {
+            // Transfer frozen columns as a tuple and restore the record
+            // on the receiving thread, where local storage is available.
+            let fields = s.0.fields.iter().enumerate().map(|(i, f)| {
+                let name = if send { aggregates::field(s, i) } else { i.to_string() };
+                transfer(&f.ty, &format!("record.{name}"), send)
+            }).collect::<Option<Vec<_>>>()?;
+            let result = if send { tuple(fields) } else { aggregates::construct(s, fields) };
+            // The input expression may itself clone the entire record.
+            format!("{{ let mut record = {code}; {result} }}")
+        }
         Ty::Struct(_) | Ty::Closure(_) => {
             let fields = ty.fields()?;
             tuple(
@@ -85,15 +97,16 @@ fn replace(
     };
     Some(match first {
         RegionStep::Field(i) => {
+            let field = match ty { Ty::Struct(s) => super::aggregates::field(s, *i), _ => i.to_string() };
             let update = replace(
                 &ty.fields()?.get(*i)?.ty,
-                &format!("node.{i}.clone()"),
+                &format!("node.{field}.clone()"),
                 rest,
                 offsets,
                 item,
                 error,
             )?;
-            format!("{{ let mut node = {root}; node.{i} = {update}; node }}")
+            format!("{{ let mut node = {root}; node.{field} = {update}; node }}")
         }
         RegionStep::Boxed => {
             let Ty::Struct(s) = ty else { return None };

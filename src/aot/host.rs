@@ -128,10 +128,10 @@ pub(super) fn source_with_items(
         }
     }
     let parameters = if let Some((items, published, parameters)) = items {
-        aggregates::declarations(program, items, features, Some(published));
+        aggregates::declarations(project, program, items, features, Some(published))?;
         Some(parameters)
     } else {
-        aggregates::declarations(program, &mut rust, features, None);
+        aggregates::declarations(project, program, &mut rust, features, None)?;
         None
     };
     let mut emitted = BTreeSet::new();
@@ -314,6 +314,7 @@ fn local_type(ty: &Ty, vector: VectorStorage) -> Option<String> {
                 let item = local_type(&record.0.arguments[0], vector)?;
                 return Some(format!("[{item}; {}]", record.0.fields.len()));
             }
+            Ty::Struct(record) if record.named_layout() => return aggregates::record_path(record),
             Ty::Struct(record) if record.is_tuple() || record.0.module != "<builtin>" => {
                 return Some(tuple(
                     record
@@ -382,7 +383,7 @@ fn initial_value(ty: &Ty) -> String {
     match ty {
         ty if ty.tensor_parts().is_some() || ty.is_dimension() || ty.is_symbolic_shape() || ty.float16().is_some() => "Default::default()".into(),
         ty if ty.graph_inputs(false).is_some() || ty.graph_inputs(true).is_some() || ty.is_tensor_layout() || ty.is_thread_layout() || ty.is_cuda_stream() || ty.is_cuda_graph() => "Default::default()".into(),
-        Ty::Struct(s) if s.rust_path().is_some() || s.marker_kind().is_some() => "Default::default()".into(),
+        Ty::Struct(s) if s.named_layout() || s.rust_path().is_some() || s.marker_kind().is_some() => "Default::default()".into(),
         Ty::Struct(s) if s.is_entry() || s.is_borrow() => initial_value(&s.0.fields[0].ty),
         Ty::Struct(s) if s.is_box() || s.is_thread_scope() || s.is_scoped_handle() || s.is_native_join_handle() || s.is_native_handle() => {
             "Default::default()".into()
@@ -456,6 +457,8 @@ fn local_tables(
                     return true;
                 }
                 match rewrites.instructions.get(&i).unwrap_or(&s.instruction) {
+                    #[cfg(feature = "ts")]
+                    Instruction::TsCall(..) => false,
                     Instruction::BlockArgument(_) | Instruction::Alias(_) => true,
                     Instruction::Apply(_, inputs) | Instruction::RustCall(_, inputs) => {
                         !is_map(i) && !inputs.iter().any(|&a| is_map(a))
@@ -504,6 +507,8 @@ fn table_access(
 fn unsupported(step: &Step) -> Diagnostic {
     use crate::value::ThreadOp;
     let operation = match &step.instruction {
+        #[cfg(feature = "ts")]
+        Instruction::TsCall(..) => "TypeScript call".into(),
         Instruction::Apply(Operator::Thread(op), _) => match op {
             ThreadOp::Id => "std::thread::current",
             ThreadOp::Name => "Thread::name",
@@ -523,6 +528,9 @@ fn unsupported(step: &Step) -> Diagnostic {
         .into(),
         Instruction::Apply(Operator::Io(op, _), _) => format!("I/O operation {op:?}"),
         Instruction::Apply(Operator::Hash(op), _) => match op {
+            HashOp::Finish => "hash input finalization",
+            HashOp::Bytes => "structural hash input",
+            HashOp::Keys => "hash key traversal",
             HashOp::New(_) => "hash table construction",
             HashOp::Entry(..) => "HashMap::entry",
             HashOp::Get(..) => "HashMap::get",
@@ -531,10 +539,10 @@ fn unsupported(step: &Step) -> Diagnostic {
             HashOp::Entries => "hash table traversal",
             HashOp::Contains => "hash table lookup",
             HashOp::SlotValue => "hash entry read",
-            HashOp::Put => "hash table insertion",
+            HashOp::Put | HashOp::SetInsert => "hash table insertion",
             HashOp::Ensure => "hash entry insertion",
             HashOp::Replace => "hash entry update",
-            HashOp::Remove => "hash table removal",
+            HashOp::Remove | HashOp::SetRemove => "hash table removal",
             HashOp::Len => "hash table length",
             HashOp::GetOrDefault => "hash entry lookup with default",
         }
@@ -919,8 +927,24 @@ fn body(
         testing,
         |rust, block_id, indent, item| {
             let mut last_site = None;
-            for (id, ty, instruction, items) in &blocks[block_id] {
+            let mut previous = None;
+            let block = &blocks[block_id];
+            for (index, (id, ty, instruction, items)) in block.iter().enumerate() {
                 let id = *id;
+                // The checked IR separates the old value and the new table.
+                // Rust insert/remove already return that value in one lookup.
+                if let Instruction::Apply(Operator::Hash(HashOp::Previous(_)), query) = instruction
+                    && let Some((next, _, Instruction::Apply(Operator::Hash(HashOp::Put | HashOp::Remove), update), _)) = block.get(index + 1)
+                    && update.starts_with(query)
+                    && !rewrites.word_maps.contains_key(&id) && !rewrites.word_maps.contains_key(next)
+                    && !receiver_views.releases.contains_key(&id)
+                {
+                    if !outer[id] {
+                        writeln!(rust, "{indent}let _value{id}: {ty};").unwrap();
+                    }
+                    previous = Some(id);
+                    continue;
+                }
                 let step = &steps[id];
                 let site = (&*step.artifact_source, step.pos);
                 // Line comments from the growing script would change the cache key.
@@ -1115,6 +1139,7 @@ fn body(
                         steps,
                         vector,
                         args.first().and_then(|&arg| values.take(id, arg)),
+                        previous.take(),
                     )
                     .ok_or_else(|| unsupported(&steps[id]))?
                 } else if let Instruction::Alias(input) = instruction {
@@ -1216,6 +1241,7 @@ fn body(
                             | Ty::Nat
                     ) || steps[id].ty.tensor_parts().is_some()
                         || steps[id].ty.is_cuda_graph()
+                        || matches!(instruction, Instruction::Apply(Operator::Hash(HashOp::SetInsert | HashOp::SetRemove), _))
                         || matches!(&steps[id].instruction, Instruction::RustCall(f, _) if
                         f.signature.as_ref().is_ok_and(|sig| sig.has_writebacks()))
                     {
@@ -1303,8 +1329,12 @@ fn local_str_views(
 ) -> Vec<bool> {
     let mut views = vec![false; program.steps.len()];
     let returns_view = |op: &Instruction| match op {
-        Instruction::RustCall(f, _) => f.signature.as_ref().is_ok_and(|s| {
-            s.output.is_str_view() && !s.inputs.iter().any(|(_, t)| t.record().is_some())
+        Instruction::RustCall(f, ids) => f.signature.as_ref().is_ok_and(|s| {
+            // A record passed by value carries the caller's string lifetime.
+            // A reference to a temporary wrapper can only live inside the call.
+            s.output.is_str_view() && s.inputs.iter().zip(ids).all(|((_, t), &arg)| {
+                !matches!(t, RustType::Shared(inner) if inner.record().is_some()) || native_records[arg]
+            })
         }),
         Instruction::Apply(Operator::Field(_), ids) => matches!(&program.steps[ids[0]].ty,
                 Ty::Struct(s) if s.rust_path().is_some()),
@@ -1397,6 +1427,13 @@ pub(super) fn scalar_constant(value: &Value) -> Option<String> {
         Value::Nat(n) if n.as_str() == "0" => "airr_host_std::Nat::default()".into(),
         Value::Nat(n) => format!("airr_host_std::Nat::decimal({:?})", n.as_str()),
         Value::Usize(n) => format!("{n}usize"),
+        Value::Isize(n) => format!("{n}isize"),
+        Value::I8(n) => format!("{n}i8"),
+        Value::I16(n) => format!("{n}i16"),
+        Value::I128(n) => format!("{}i128", n.signed()),
+        Value::U16(n) => format!("{n}u16"),
+        Value::U128(n) => format!("{}u128", n.bits()),
+        Value::F32(bits) => format!("f32::from_bits({bits})"),
         Value::I64(n) => format!("{n}i64"),
         Value::I32(n) => format!("{n}i32"),
         Value::U64(n) => format!("{n}u64"),
@@ -1414,16 +1451,27 @@ pub(super) fn scalar_constant(value: &Value) -> Option<String> {
 
 fn constant_literal(value: &Value, vector: VectorStorage) -> Option<String> {
     Some(match value {
-        Value::Hash(map, _, items) if map.value().is_some() => {
-            let entries = items.0.as_chunks::<2>().0.iter()
-                .map(|[key, item]| {
-                    // Byte-vector keys use Vec<u8> in the emitted table.
-                    let key = constant_literal(key, VectorStorage::Owned)?;
-                    let item = constant_literal(item, vector)?;
-                    Some(format!("({key}, {item})"))
+        Value::Hash(table, _, items) if items.0.is_empty() => {
+            format!("std::collections::{}::new()", table.name())
+        }
+        Value::Hash(map, _, items) => {
+            // Byte-vector keys use Vec<u8> in the emitted table.
+            let storage = if matches!(map.key(), Ty::Vector(crate::value::Element::U8)) {
+                VectorStorage::Owned
+            } else {
+                vector
+            };
+            let entries = items.0.chunks_exact(map.0.len())
+                .map(|entry| {
+                    let key = constant_literal(&entry[0], storage)?;
+                    if let Some(item) = entry.get(1) {
+                        Some(format!("({key}, {})", constant_literal(item, vector)?))
+                    } else {
+                        Some(key)
+                    }
                 })
                 .collect::<Option<Vec<_>>>()?;
-            format!("std::collections::HashMap::from([{}])", entries.join(", "))
+            format!("std::collections::{}::from([{}])", map.name(), entries.join(", "))
         }
         Value::Vector(_, items) | Value::Struct(_, items) | Value::Variant(_, _, items) => {
             let slots = items
@@ -1447,6 +1495,7 @@ fn constant_literal(value: &Value, vector: VectorStorage) -> Option<String> {
                     }
                 }
                 Value::Struct(s, _) if s.is_array() => format!("[{}]", slots.join(", ")),
+                Value::Struct(s, _) => aggregates::construct(s, slots),
                 Value::Variant(e, tag, _) => {
                     let name = aggregates::variant(&Ty::Enum(e.clone()), *tag)?;
                     if slots.is_empty() {
@@ -1651,6 +1700,13 @@ fn rust_result(ty: &RustType, name: &str, vector: VectorStorage) -> String {
     }
 }
 
+pub(super) fn cursor_field(ty: &Ty, index: usize) -> String {
+    match ty {
+        Ty::Struct(record) => aggregates::field(record, index),
+        _ => index.to_string(),
+    }
+}
+
 fn aggregate_field(
     site: usize,
     id: usize,
@@ -1663,7 +1719,7 @@ fn aggregate_field(
     } else if matches!(steps[id].ty, Ty::Vector(_))
         && (!scalar_vector(&steps[id].ty) || vector == VectorStorage::SharedView)
         && matches!(&steps[site].instruction, Instruction::Apply(Operator::Construct(record), _)
-            if record.0.name == "Iter" && record.0.fields.first().is_some_and(|f| f.name == "values"))
+            if record.is_slice_iter())
         && !values.3.contains_key(&id)
     {
         // A cursor and its source share storage even in the CFG backend.
@@ -1678,7 +1734,11 @@ fn result_message(diagnostic: ResultDiagnostic, ty: &Ty, vector: VectorStorage) 
     let (_, err) = result_items(ty)?;
     if diagnostic != ResultDiagnostic::Generic {
         let kind = diagnostic.kind();
-        Some(format!("airr_std::propagated_error({kind:?}, &e.0)"))
+        let message = match err {
+            Ty::Struct(s) => aggregates::field(s, 0),
+            _ => "0".into(),
+        };
+        Some(format!("airr_std::propagated_error({kind:?}, &e.{message})"))
     } else if *err == Ty::String {
         Some("e".to_owned())
     } else {
@@ -1764,7 +1824,7 @@ fn operation(
                 && step.ty == Ty::Bool
                 && matches!(
                     steps[*a].ty,
-                    Ty::Struct(_) | Ty::Enum(_) | Ty::ByteView | Ty::Regex | Ty::Type | Ty::Null
+                    Ty::Struct(_) | Ty::Enum(_) | Ty::Hash(_) | Ty::ByteView | Ty::Regex | Ty::Type | Ty::Null
                 ) =>
         {
             let sign = if *op == Operator::Eq { "==" } else { "!=" };
@@ -1849,7 +1909,8 @@ fn operation(
         (Operator::Construct(record), fields) if record.is_array() => {
             Some(format!("[{}]", fields.iter().copied().map(field).collect::<Vec<_>>().join(", ")))
         }
-        (Operator::Construct(_) | Operator::Closure(_), fields) => {
+        (Operator::Construct(s), fields) => Some(aggregates::construct(s, fields.iter().copied().map(field).collect())),
+        (Operator::Closure(_), fields) => {
             Some(tuple(fields.iter().copied().map(field).collect()))
         }
         (Operator::BorrowStr, [borrow]) if str_view => Some(format!("_value{borrow}")),
@@ -1868,12 +1929,23 @@ fn operation(
             if layout.is_borrow() || layout.is_entry() {
                 return (index == 0).then(|| value(steps, *record));
             }
+            if matches!(steps[*record].instruction,
+                Instruction::Apply(Operator::Hash(HashOp::SetInsert | HashOp::SetRemove), _))
+            {
+                return Some(if index == 0 {
+                    format!("_value{record}.0")
+                } else if values.1.step(site, *record) {
+                    format!("std::mem::take(&mut _value{record}.1)")
+                } else {
+                    format!("_value{record}.1.clone()")
+                });
+            }
             // rust_writebacks extracts each changed argument exactly once.
             if index > 0 && matches!(layout.0.fields[index].ty, Ty::String | Ty::Vector(_) | Ty::Hash(_))
                 && matches!(&steps[*record].instruction, Instruction::RustCall(f,_) if f.signature.as_ref().is_ok_and(|s|s.has_writebacks())) {
                 return Some(format!("std::mem::take(&mut _value{record}.{index})"));
             }
-            Some(format!("_value{record}.{index}.clone()"))
+            Some(format!("_value{record}.{}.clone()", aggregates::field(layout, index)))
         }
         (Operator::Await, [id]) => Some(format!("_value{id}.await?")),
         (Operator::Call(function), args) => {

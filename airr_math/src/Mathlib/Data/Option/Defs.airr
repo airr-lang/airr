@@ -1,0 +1,20 @@
+use std::proof::rfl
+
+# Option.elim' b f o selects the default b or the mapped value.
+pub proof fn elim_prime_none<α: Type(_), β: Type(_)>(b: β, f: fn(α) -> β)
+    ensures Option::getD(Option::map(f, Option::none), b) == b
+by { rfl() }
+
+pub proof fn elim_prime_some<α: Type(_), β: Type(_)>(implicit a: α, b: β, f: fn(α) -> β)
+    ensures Option::getD(Option::map(f, Option::some(a)), b) == f(a)
+by { rfl() }
+
+# Lean's Option.elim' b f a takes the option last. Option::elim takes it first.
+pub proof fn elim_prime_eq_elim<α: Type(_), β: Type(_)>(b: β, f: fn(α) -> β, a: Option<α>)
+    ensures Option::elim(a, b, f) == Option::elim(a, b, f)
+by {
+    cases(a) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}

@@ -1,0 +1,24 @@
+use crate::Init::Prelude::{BEq, Hashable}
+use crate::Init::Core::{LawfulBEq, eq_of_beq}
+
+pub trait LawfulHashable: BEq + Hashable {
+    proof fn hash_eq(x: Self, y: Self)
+        requires h: Self::beq(x, y) == true
+        ensures Self::hash(x) == Self::hash(y)
+}
+
+pub proof fn hash_eq_of_beq<A: LawfulBEq>(instance s: Hashable<A>, x: A, y: A)
+    requires h: A::beq(x, y) == Bool::true
+    ensures s::hash(x) == s::hash(y)
+by { rw(eq_of_beq(x, y, h)) }
+
+proof impl<T: LawfulBEq + Hashable> LawfulHashable for T {
+    beq = T::beq,
+    hash = T::hash,
+    hash_eq = hash_eq_of_beq,
+}
+
+pub proof fn hash_eq<T: LawfulHashable>(x: T, y: T)
+    requires h: T::beq(x, y) == Bool::true
+    ensures T::hash(x) == T::hash(y)
+by { exact(T::hash_eq(x, y, h)) }

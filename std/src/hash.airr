@@ -1,3 +1,77 @@
 # Rust std::hash
 # Rust source library/core/src/hash/mod.rs
 # https://doc.rust-lang.org/std/hash/
+
+use crate::borrow::Borrow
+
+pub trait Hasher {
+    fn finish(ref self) -> u64
+    fn write(mut self, ref bytes: Vec<u8>) -> Unit
+    fn write_u8(mut self, n: u8) -> Unit { self.write(hash_bytes(n)) }
+    fn write_u32(mut self, n: u32) -> Unit { self.write(hash_bytes(n)) }
+    fn write_u64(mut self, n: u64) -> Unit { self.write(hash_bytes(n)) }
+    fn write_usize(mut self, n: usize) -> Unit { self.write(hash_bytes(n)) }
+    fn write_i32(mut self, n: i32) -> Unit { self.write(hash_bytes(n)) }
+    fn write_i64(mut self, n: i64) -> Unit { self.write(hash_bytes(n)) }
+}
+
+pub trait Hash {
+    fn hash<H: Hasher>(ref self, mut state: H) -> Unit {
+        state.write(hash_bytes(self))
+    }
+}
+
+pub struct DefaultHasher { bytes: Vec<u8> }
+
+impl DefaultHasher {
+    pub fn new() -> Self { DefaultHasher(bytes = vec![]) }
+}
+
+impl Hasher for DefaultHasher {
+    fn finish(ref self) -> u64 { hash_finish(self.bytes) }
+    fn write(mut self, ref bytes: Vec<u8>) -> Unit {
+        for (byte in bytes) { self.bytes = append(self.bytes, byte) }
+    }
+}
+
+pub fn hash_input<K: Hash>(ref key: K) -> Vec<u8> {
+    state := DefaultHasher::new()
+    Hash::hash(key, mut state)
+    state.bytes
+}
+
+# Preserve the key already in the table when an equal value is inserted.
+pub fn resident_key<K: Eq + PartialEq + Hash>(ref keys: Vec<K>, ref key: K) -> K {
+    digest := hash_finish(hash_input(key))
+    for (stored in keys) {
+        if (digest == hash_finish(hash_input(stored)) && PartialEq::eq(key, stored)) { return stored }
+    }
+    key
+}
+
+pub fn borrowed_key<K: Borrow<Q> + Hash, Q: Eq + PartialEq + Hash>(ref keys: Vec<K>, ref key: Q) -> Option<K> {
+    digest := hash_finish(hash_input(key))
+    for (stored in keys) {
+        if (digest == hash_finish(hash_input(stored))) {
+            ref view: Q := stored.borrow()
+            if (PartialEq::eq(key, view)) { return Some(stored) }
+        }
+    }
+    None
+}
+
+pub fn same_entries<K: PartialEq, V>(ref left: Vec<(K,V)>, ref right: Vec<(K,V)>) -> bool {
+    if (length(left) != length(right)) { return false }
+    for (x in left) {
+        found := false
+        for (y in right) {
+            if (PartialEq::eq(x.0, y.0)) {
+                if ((x.1, NULL) != (y.1, NULL)) { return false }
+                found = true
+                break
+            }
+        }
+        if (!found) { return false }
+    }
+    true
+}

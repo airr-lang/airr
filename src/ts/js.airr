@@ -1,0 +1,209 @@
+pub struct JsValue {}
+pub struct JsObject {}
+pub struct JsArray {}
+pub struct JsSymbol {}
+pub struct JsMap {}
+pub struct JsSet {}
+pub struct JsRegExp {}
+pub struct JsArrayBuffer {}
+pub struct JsUint8Array {}
+pub struct JsDataView {}
+pub struct JsFunction {}
+pub struct JsCallback {}
+pub struct JsPromise {}
+pub enum JsError { Thrown(String) }
+
+pub fn new_object() -> JsValue
+pub fn null_value() -> JsValue
+pub fn undefined_value() -> JsValue
+pub fn from_bool(value: bool) -> JsValue
+pub fn from_string(value: String) -> JsValue
+pub fn from_f64(value: f64) -> JsValue
+pub fn from_i64(value: i64) -> JsValue
+pub fn from_u64(value: u64) -> JsValue
+pub fn from_i128(value: i128) -> JsValue
+pub fn from_u128(value: u128) -> JsValue
+
+pub fn same_value(left: JsValue, right: JsValue) -> bool
+pub fn is_null(value: JsValue) -> bool
+pub fn is_undefined(value: JsValue) -> bool
+pub fn kind(value: JsValue) raises JsError -> String
+pub fn bool_value(value: JsValue) raises JsError -> bool
+pub fn string_value(value: JsValue) raises JsError -> String
+pub fn number_value(value: JsValue) raises JsError -> f64
+pub fn i64_value(value: JsValue) raises JsError -> i64
+pub fn u64_value(value: JsValue) raises JsError -> u64
+pub fn i128_value(value: JsValue) raises JsError -> i128
+pub fn u128_value(value: JsValue) raises JsError -> u128
+
+pub fn get_own(value: JsValue, name: String) raises JsError -> Option<JsValue>
+pub fn define_own(value: JsValue, name: String, item: JsValue) raises JsError -> Null
+pub async fn wait(promise: JsPromise) raises JsError -> JsValue
+
+impl JsValue {
+    pub fn as_object(self) raises JsError -> JsObject
+    pub fn as_array(self) raises JsError -> JsArray
+    pub fn as_symbol(self) raises JsError -> JsSymbol
+    pub fn as_map(self) raises JsError -> JsMap
+    pub fn as_set(self) raises JsError -> JsSet
+    pub fn as_regexp(self) raises JsError -> JsRegExp
+    pub fn as_array_buffer(self) raises JsError -> JsArrayBuffer
+    pub fn as_uint8_array(self) raises JsError -> JsUint8Array
+    pub fn as_data_view(self) raises JsError -> JsDataView
+    pub fn as_function(self) raises JsError -> JsFunction
+    pub fn as_promise(self) raises JsError -> JsPromise
+}
+
+impl JsObject {
+    pub fn new() -> JsObject
+    pub fn as_value(self) -> JsValue
+    pub fn get_own(self, name: String) raises JsError -> Option<JsValue>
+    pub fn define_own(self, name: String, item: JsValue) raises JsError -> Null
+    pub fn get_symbol(self, key: JsSymbol) raises JsError -> Option<JsValue>
+    pub fn define_symbol(self, key: JsSymbol, item: JsValue) raises JsError -> Null
+    pub fn own_names(self) raises JsError -> Vec<String>
+    pub fn own_symbols(self) raises JsError -> Vec<JsSymbol>
+    pub fn call_method(self, name: String, args: Vec<JsValue>) raises JsError -> JsValue
+}
+
+impl JsSymbol {
+    pub fn new(description: String) -> JsSymbol
+    pub fn for_key(key: String) -> JsSymbol
+    pub fn as_value(self) -> JsValue
+}
+
+impl JsArray {
+    pub fn new() -> JsArray
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn len(self) raises JsError -> i64
+    pub fn get(self, index: i64) raises JsError -> Option<JsValue>
+    pub fn set(self, index: i64, item: JsValue) raises JsError -> Null
+    pub fn delete(self, index: i64) raises JsError -> bool
+    pub fn from_vec<T>(values: Vec<T>) raises JsError -> JsArray
+    pub fn to_vec<T>(self) raises JsError -> Vec<T>
+}
+
+impl JsMap {
+    pub fn new() -> JsMap
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn len(self) raises JsError -> i64
+    pub fn has(self, key: JsValue) raises JsError -> bool
+    pub fn get(self, key: JsValue) raises JsError -> Option<JsValue>
+    pub fn set(self, key: JsValue, item: JsValue) raises JsError -> Null
+    pub fn delete(self, key: JsValue) raises JsError -> bool
+    pub fn clear(self) raises JsError -> Null
+    pub fn keys(self) raises JsError -> Vec<JsValue>
+    pub fn values(self) raises JsError -> Vec<JsValue>
+}
+
+impl JsSet {
+    pub fn new() -> JsSet
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn len(self) raises JsError -> i64
+    pub fn has(self, item: JsValue) raises JsError -> bool
+    pub fn add(self, item: JsValue) raises JsError -> Null
+    pub fn delete(self, item: JsValue) raises JsError -> bool
+    pub fn clear(self) raises JsError -> Null
+    pub fn values(self) raises JsError -> Vec<JsValue>
+}
+
+pub mod regex {
+    pub use std::js::JsRegExp
+    use std::js::JsError
+
+    pub fn compile(pattern: String) raises JsError -> JsRegExp
+    pub fn compile_with_flags(pattern: String, flags: String) raises JsError -> JsRegExp
+}
+
+impl JsRegExp {
+    pub fn new(pattern: String, flags: String) raises JsError -> JsRegExp
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn source(self) raises JsError -> String
+    pub fn flags(self) raises JsError -> String
+    pub fn last_index(self) raises JsError -> i64
+    pub fn set_last_index(self, index: i64) raises JsError -> Null
+    pub fn test(self, text: String) raises JsError -> bool
+    pub fn exec(self, text: String) raises JsError -> Option<JsArray>
+    pub fn search(self, text: String) raises JsError -> i64
+    pub fn match_all(self, text: String) raises JsError -> Vec<JsArray>
+    pub fn replace(self, text: String, replacement: String) raises JsError -> String
+    pub fn replace_all(self, text: String, replacement: String) raises JsError -> String
+}
+
+impl JsArrayBuffer {
+    pub fn new(byte_length: i64) raises JsError -> JsArrayBuffer
+    pub fn from_bytes(bytes: Vec<u8>) raises JsError -> JsArrayBuffer
+    pub fn to_bytes(self) raises JsError -> Vec<u8>
+    pub fn byte_length(self) raises JsError -> i64
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+}
+
+impl JsUint8Array {
+    pub fn from_bytes(bytes: Vec<u8>) raises JsError -> JsUint8Array
+    pub fn view(buffer: JsArrayBuffer, byte_offset: i64, byte_length: i64) raises JsError -> JsUint8Array
+    pub fn buffer(self) raises JsError -> JsArrayBuffer
+    pub fn byte_offset(self) raises JsError -> i64
+    pub fn byte_length(self) raises JsError -> i64
+    pub fn get(self, index: i64) raises JsError -> u8
+    pub fn set(self, index: i64, value: u8) raises JsError -> Null
+    pub fn to_bytes(self) raises JsError -> Vec<u8>
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+}
+
+impl JsDataView {
+    pub fn view(buffer: JsArrayBuffer, byte_offset: i64, byte_length: i64) raises JsError -> JsDataView
+    pub fn buffer(self) raises JsError -> JsArrayBuffer
+    pub fn byte_offset(self) raises JsError -> i64
+    pub fn byte_length(self) raises JsError -> i64
+    pub fn to_bytes(self) raises JsError -> Vec<u8>
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn get_u8(self, offset: i64) raises JsError -> u8
+    pub fn set_u8(self, offset: i64, value: u8) raises JsError -> Null
+    pub fn get_i8(self, offset: i64) raises JsError -> i8
+    pub fn set_i8(self, offset: i64, value: i8) raises JsError -> Null
+    pub fn get_u16(self, offset: i64, little_endian: bool) raises JsError -> u16
+    pub fn set_u16(self, offset: i64, value: u16, little_endian: bool) raises JsError -> Null
+    pub fn get_i16(self, offset: i64, little_endian: bool) raises JsError -> i16
+    pub fn set_i16(self, offset: i64, value: i16, little_endian: bool) raises JsError -> Null
+    pub fn get_u32(self, offset: i64, little_endian: bool) raises JsError -> u32
+    pub fn set_u32(self, offset: i64, value: u32, little_endian: bool) raises JsError -> Null
+    pub fn get_i32(self, offset: i64, little_endian: bool) raises JsError -> i32
+    pub fn set_i32(self, offset: i64, value: i32, little_endian: bool) raises JsError -> Null
+    pub fn get_u64(self, offset: i64, little_endian: bool) raises JsError -> u64
+    pub fn set_u64(self, offset: i64, value: u64, little_endian: bool) raises JsError -> Null
+    pub fn get_i64(self, offset: i64, little_endian: bool) raises JsError -> i64
+    pub fn set_i64(self, offset: i64, value: i64, little_endian: bool) raises JsError -> Null
+    pub fn get_f32(self, offset: i64, little_endian: bool) raises JsError -> f32
+    pub fn set_f32(self, offset: i64, value: f32, little_endian: bool) raises JsError -> Null
+    pub fn get_f64(self, offset: i64, little_endian: bool) raises JsError -> f64
+    pub fn set_f64(self, offset: i64, value: f64, little_endian: bool) raises JsError -> Null
+}
+
+impl JsFunction {
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+    pub fn call(self, args: Vec<JsValue>) raises JsError -> JsValue
+    pub fn call_with(self, receiver: JsValue, args: Vec<JsValue>) raises JsError -> JsValue
+}
+
+impl JsCallback {
+    pub fn new<F: Fn(JsValue, Vec<JsValue>) -> JsValue>(cb: F) -> JsCallback
+    pub fn as_function(self) -> JsFunction
+    pub fn release(self) -> Null
+}
+
+impl JsPromise {
+    pub fn resolve(value: JsValue) raises JsError -> JsPromise
+    pub fn reject(reason: JsValue) raises JsError -> JsPromise
+    pub fn all(items: Vec<JsPromise>) raises JsError -> JsPromise
+    pub fn race(items: Vec<JsPromise>) raises JsError -> JsPromise
+    pub fn as_value(self) -> JsValue
+    pub fn as_object(self) -> JsObject
+}

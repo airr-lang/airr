@@ -20,6 +20,8 @@ mod measured;
 pub(crate) use measured::{binary_definition, measured};
 pub(super) use measured::{tail_statements, verify_measure};
 mod natural;
+mod source_function;
+pub(crate) use source_function::source_function;
 pub(crate) use natural::recursion;
 pub(crate) use iteration::count_loop;
 mod list;

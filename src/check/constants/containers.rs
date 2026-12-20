@@ -16,6 +16,10 @@ pub(super) fn supported(op: &Operator, args: &[usize], steps: &[Step]) -> bool {
         Hash(op) => matches!(
             op,
             HashOp::New(_)
+                | HashOp::Finish
+                | HashOp::Bytes
+                | HashOp::Keys
+                | HashOp::Entries
                 | HashOp::Rebind
                 | HashOp::Len
                 | HashOp::Contains
@@ -23,6 +27,8 @@ pub(super) fn supported(op: &Operator, args: &[usize], steps: &[Step]) -> bool {
                 | HashOp::Previous(_)
                 | HashOp::Put
                 | HashOp::Remove
+                | HashOp::SetInsert
+                | HashOp::SetRemove
         ),
         _ => false,
     }
@@ -42,7 +48,7 @@ fn payload(value: &Value) -> usize {
     }
 }
 
-fn size<'a>(items: impl Iterator<Item = &'a Value>) -> usize {
+pub(super) fn size<'a>(items: impl Iterator<Item = &'a Value>) -> usize {
     items.fold(0usize, |n, value| {
         n.saturating_add(size_of::<Value>())
             .saturating_add(payload(value))
@@ -181,7 +187,7 @@ pub(super) fn apply(
         CheckedLength => Value::I64(count(step, arg(0))? as i64),
         Length => match arg(0) {
             Value::Vector(_, xs) => Value::I64(xs.0.len() as i64),
-            Value::Hash(_, _, entries) => Value::I64((entries.0.len() / 2) as i64),
+            Value::Hash(table, _, entries) => Value::I64((entries.0.len() / table.0.len()) as i64),
             _ => return Err(error()),
         },
         Append | ReserveHint | Indices | Slice | Index | SetElement | StoreElement => {
@@ -348,6 +354,39 @@ pub(super) fn apply(
                 Values(mask.into_iter().map(Value::Bool).collect()),
             )
         }
+        Hash(HashOp::Finish) => {
+            let Value::Vector(_, items) = arg(0) else { return Err(error()) };
+            let bytes = items.0.iter().map(|b| match b {
+                Value::U8(b) => Ok(*b), _ => Err(error()),
+            }).collect::<Result<Vec<_>, _>>()?;
+            Value::U64(host_std::hash_finish(&bytes))
+        }
+        Hash(HashOp::Bytes) => {
+            let mut out = vec![];
+            arg(0).hash_input(&mut out).ok_or_else(error)?;
+            budget.check_bytes(step, out.len().saturating_mul(size_of::<Value>()))?;
+            Value::Vector(Element::U8, Values(out.into_iter().map(Value::U8).collect()))
+        }
+        Hash(HashOp::Keys) => {
+            let Value::Hash(table, _, items) = arg(0) else { return Err(error()) };
+            let keys = items.0.iter().step_by(table.0.len());
+            budget.check_bytes(step, size(keys.clone()))?;
+            Value::Vector(element()?, Values(keys.cloned().collect()))
+        }
+        Hash(HashOp::Entries) => {
+            let Value::Hash(table, _, items) = arg(0) else { return Err(error()) };
+            let element = element()?;
+            let Ty::Struct(pair) = element.ty() else { return Err(error()) };
+            let entries = items.0.chunks_exact(table.0.len());
+            // Each pair adds a tuple and, for sets, a null value.
+            let extra = entries.len().saturating_mul((3 - table.0.len()) * size_of::<Value>());
+            budget.check_bytes(step, size(items.0.iter()).saturating_add(extra))?;
+            let pairs = entries.map(|entry| {
+                let value = entry.get(1).cloned().unwrap_or(Value::Null);
+                Value::Struct(pair.clone(), Values(vec![entry[0].clone(), value]))
+            });
+            Value::Vector(element, Values(pairs.collect()))
+        }
         Hash(op) => table(step, op, args, values, budget, owner)?,
         CopyBorrowed => {
             let Value::Struct(s, fields) = arg(0) else {
@@ -365,6 +404,12 @@ pub(super) fn apply(
 
 fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) {
+        // A manual impl has already selected the stored representative.
+        // Match its exact payload even when an ignored field contains NaN.
+        (Value::Struct(s, _), Value::Struct(..)) if s.named_layout() => a == b,
+        (Value::Struct(s, items), Value::Vector(_, query)) if s.is_array() => {
+            items.0.len() == query.0.len() && items.0.iter().zip(&query.0).all(|(a, b)| equal(a, b))
+        }
         (Value::String(text), Value::Vector(Element::U8, bytes))
         | (Value::Vector(Element::U8, bytes), Value::String(text)) => {
             text.bytes().map(Value::U8).eq(bytes.0.iter().cloned())
@@ -373,26 +418,20 @@ fn same_key(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn find(entries: &Values, key: &Value) -> Option<usize> {
-    entries
-        .0
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .position(|pair| same_key(&pair[0], key))
-        .map(|i| 2 * i)
+fn find(entries: &Values, key: &Value, width: usize) -> Option<usize> {
+    entries.0.chunks_exact(width)
+        .position(|entry| same_key(&entry[0], key))
+        .map(|i| width * i)
 }
 
-pub(super) fn maps_equal(x: &Values, y: &Values) -> bool {
+pub(super) fn maps_equal(x: &Values, y: &Values, width: usize) -> bool {
     x.0.len() == y.0.len()
-        && x.0
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .all(|pair| find(y, &pair[0]).is_some_and(|i| equal(&pair[1], &y.0[i + 1])))
+        && x.0.chunks_exact(width).all(|entry| {
+            find(y, &entry[0], width).is_some_and(|i| width == 1 || equal(&entry[1], &y.0[i + 1]))
+        })
 }
 
-// Keep key/value pairs in insertion order. No runtime hash buckets, seeds or
+// Keep entries in insertion order. No runtime hash buckets, seeds or
 // addresses are part of a constant. The checker still enforces loan lifetimes.
 fn table(
     step: &Step,
@@ -409,16 +448,14 @@ fn table(
     let Value::Hash(ty, revision, entries) = owner.as_ref().unwrap_or(&values[args[0]]) else {
         return Err(unsupported(step));
     };
-    if ty.value().is_none() {
-        return Err(unsupported(step));
-    }
+    let width = ty.0.len();
     match op {
-        Len => return Ok(Value::I64((entries.0.len() / 2) as i64)),
+        Len => return Ok(Value::I64((entries.0.len() / width) as i64)),
         Rebind => return Ok(owner.unwrap_or_else(|| values[args[0]].clone())),
         _ => {}
     }
     let key = &values[args[1]];
-    let index = find(entries, key);
+    let index = find(entries, key, width);
     Ok(match op {
         Contains => Value::Bool(index.is_some()),
         Get(option, _) | Previous(option) => {
@@ -447,23 +484,33 @@ fn table(
             }
             Value::Variant(option.clone(), some, Values(vec![item]))
         }
-        Put | Remove => {
+        Put | Remove | SetInsert | SetRemove => {
             let Value::Hash(ty, revision, mut updated) =
                 owner.unwrap_or_else(|| values[args[0]].clone())
             else {
                 return Err(unsupported(step));
             };
+            let insert = matches!(op, Put | SetInsert);
             if let Some(i) = index {
-                if matches!(op, Remove) {
-                    updated.0.drain(i..i + 2);
-                } else {
+                if !insert {
+                    updated.0.drain(i..i + width);
+                } else if width == 2 {
                     updated.0[i + 1] = values[args[2]].clone();
                 }
-            } else if matches!(op, Put) {
-                updated.0.extend([key.clone(), values[args[2]].clone()]);
+            } else if insert {
+                updated.0.push(key.clone());
+                if width == 2 {
+                    updated.0.push(values[args[2]].clone());
+                }
             }
             budget.check_bytes(step, size(updated.0.iter()))?;
-            Value::Hash(ty, revision.wrapping_add(1), updated)
+            let next = Value::Hash(ty, revision.wrapping_add(1), updated);
+            if matches!(op, SetInsert | SetRemove) {
+                let Ty::Struct(pair) = &step.ty else { return Err(unsupported(step)) };
+                Value::Struct(pair.clone(), Values(vec![Value::Bool(insert != index.is_some()), next]))
+            } else {
+                next
+            }
         }
         _ => return Err(unsupported(step)),
     })

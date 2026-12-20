@@ -53,7 +53,12 @@ impl ReceiverViews {
                     let owner = args[0];
                     let path = &f.path;
                     if path.ends_with("::HashMap::get") {
-                        let get = format!("{path}(&_value{owner}, &_value{})", args[1]);
+                        let query = match program.steps[args[1]].ty {
+                            Ty::Vector(_) => format!("_value{}.as_slice()", args[1]),
+                            Ty::ByteView => format!("_value{}.as_bytes()", args[1]),
+                            _ => format!("&_value{}", args[1]),
+                        };
+                        let get = format!("{path}(&_value{owner}, {query})");
                         if let Some(Ty::String) = option_item(&step.ty) {
                             views.types.insert(id, "Option<&str>".into());
                             views

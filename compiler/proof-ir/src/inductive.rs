@@ -5,9 +5,13 @@ use anyhow::{Context, Result, ensure};
 
 mod application;
 mod builtin;
+mod comparison;
 mod claim;
 mod dependent;
+mod domains;
 mod fin;
+mod hash_table;
+mod hashing;
 pub use application::{Application, Symbol};
 mod equation;
 pub use equation::{UnaryEquation, UnarySymbol};
@@ -18,16 +22,23 @@ pub use fold::{DataSort, GenericEquation, GenericSymbol, ListBody, ListEnvironme
 mod nat_fold;
 mod nat_tail;
 mod operators;
+mod option;
 mod permutation;
+mod variant;
 pub use nat_fold::{NatFold, NatStep};
 pub use nat_tail::{NatDefinition, NatTail, NatTerm};
+pub use permutation::{ListBranch, ListField, ListIndex, ListIndexKind, ListPredicate};
 mod predicate;
 mod refine;
 mod sets;
+mod source_function;
+pub use source_function::{FunctionOp, FunctionParameter, FunctionType, SourceFunction};
 pub use predicate::{NatPredicate, PredicateConstructor};
-pub use refine::{LeanAssist, LeanGoal, ProofStepLocation, Refinement, StepEvent};
+pub use refine::{
+    ComparisonRequest, LeanAssist, LeanGoal, ProofStepLocation, Refinement, StepEvent,
+};
 mod vector;
-pub use vector::{emit_vector, emit_vector_head};
+pub use vector::{emit_vector, emit_vector_head, emit_vector_head_implicit};
 
 #[derive(Clone, Copy)]
 pub enum UnaryConstructor<'a> {
@@ -72,8 +83,10 @@ struct Builder {
     // Loaded library terms have their own budget. Limit new source terms
     // separately so a large fixed Mathlib import leaves room for the proof.
     library_terms: usize,
-    // Resolved paths of source claims that need implicit argument inference.
-    implicit_claims: std::collections::HashSet<String>,
+    // The full positional arity of a source lemma excludes quantifiers
+    // introduced by its conclusion. Imported builtins only use inference.
+    implicit_claims: std::collections::HashMap<String, Option<usize>>,
+    source_functions: std::collections::BTreeMap<String, source_function::Template>,
     // Indexed by type-parameter slot in the current claim only.
     operators: crate::frontend::ProofOperators,
     names: IndexSet<Name>,
@@ -88,6 +101,7 @@ impl From<Pending> for Builder {
         Self {
             library_terms: env.exprs.len(),
             implicit_claims: Default::default(),
+            source_functions: Default::default(),
             operators: Default::default(),
             names: env.names,
             levels: env.levels,
@@ -98,7 +112,7 @@ impl From<Pending> for Builder {
     }
 }
 
-struct Signature<const N: usize> {
+struct Signature<C, R> {
     family: NameId,
     rec: NameId,
     universes: Vec<NameId>,
@@ -107,11 +121,11 @@ struct Signature<const N: usize> {
     is_rec: bool,
     k: bool,
     ty: ExprId,
-    ctor_types: [ExprId; N],
+    ctor_types: C,
     // Elimination from a multi-constructor proposition stays in Prop.
     motive_universe: Option<NameId>,
     rec_ty: ExprId,
-    rules: [Rule; N],
+    rules: R,
 }
 
 impl Builder {
@@ -123,6 +137,7 @@ impl Builder {
         Self {
             library_terms: 0,
             implicit_claims: Default::default(),
+            source_functions: Default::default(),
             operators: Default::default(),
             names: IndexSet::from([Name::Anonymous]),
             exprs: vec![],
@@ -167,7 +182,7 @@ impl Builder {
         Ok(())
     }
 
-    fn group<const N: usize>(&mut self, sig: Signature<N>) -> Result<()> {
+    fn group(&mut self, sig: Signature<impl AsRef<[ExprId]>, impl Into<Vec<Rule>>>) -> Result<()> {
         let Signature {
             family,
             rec,
@@ -182,7 +197,13 @@ impl Builder {
             rec_ty,
             rules,
         } = sig;
-        let ctors = rules.each_ref().map(|r| r.ctor);
+        let ctor_types = ctor_types.as_ref();
+        let rules = rules.into();
+        ensure!(
+            ctor_types.len() == rules.len(),
+            "expected one rule per constructor"
+        );
+        let ctors = rules.iter().map(|r| r.ctor).collect::<Vec<_>>();
         let group = Group {
             types: vec![family],
             ctors: ctors.to_vec(),
@@ -225,11 +246,11 @@ impl Builder {
                 num_params,
                 num_indices,
                 num_motives: 1,
-                num_minors: N as u64,
+                num_minors: rules.len() as u64,
                 k,
                 is_unsafe: false,
                 all: vec![family],
-                rules: rules.into(),
+                rules,
             },
         )?;
         self.groups.push(group);
@@ -476,7 +497,7 @@ fn unary<'a>(
     let body = b.apply(v[2 - step], &[v[0], call]);
     let mut rhs = [v[1 - base]; 2];
     rhs[step] = b.binder(k, data, body, BinderInfo::Default, true);
-    let rules = std::array::from_fn(|i| {
+    let rules: [_; 2] = std::array::from_fn(|i| {
         let mut body = rhs[i];
         for j in [1, 0] {
             body = b.binder(minor_names[j], minors[j], body, BinderInfo::Default, true);

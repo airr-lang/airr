@@ -1,0 +1,44 @@
+use crate::Init::Core::uint64_beq_refl
+use crate::Init::Data::LawfulHashable::LawfulHashable
+
+pub proof fn pick_true<R: Type(_)>(hit: R, miss: R)
+    ensures HashTable::pick(Bool::true, hit, miss) == hit
+by { exact(Eq::refl(hit)) }
+
+pub proof fn pick_false<R: Type(_)>(hit: R, miss: R)
+    ensures HashTable::pick(Bool::false, hit, miss) == miss
+by { exact(Eq::refl(miss)) }
+
+proof fn matches_true(a: UInt64, b: UInt64)
+    ensures HashTable::matches(Bool::true, a, b) == UInt64::beq(a, b)
+by { exact(Eq::refl(UInt64::beq(a, b))) }
+
+pub proof fn matches_self(a: UInt64)
+    ensures HashTable::matches(Bool::true, a, a) == Bool::true
+by { rw(matches_true(a, a), uint64_beq_refl(a)) }
+
+pub proof fn matches_false(a: UInt64, b: UInt64)
+    ensures HashTable::matches(Bool::false, a, b) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+pub proof fn matches_beq<K: LawfulHashable>(k: K, q: K)
+    ensures HashTable::matches(K::beq(k, q), K::hash(k), K::hash(q)) == K::beq(k, q)
+by {
+    apply(Or::elim, Bool::dichotomy(K::beq(k, q)))
+    intro(miss)
+    rw(miss, matches_false(K::hash(k), K::hash(q)))
+    intro(hit)
+    rw(hit, K::hash_eq(k, q, hit), matches_self(K::hash(q)))
+}
+
+pub proof fn pick_overwrite<R: Type(_)>(test: Bool, x: R, y: R, miss: R)
+    ensures HashTable::pick(test, y, HashTable::pick(test, x, miss)) == HashTable::pick(test, y, miss)
+by {
+    apply(Or::elim, Bool::dichotomy(test))
+    intro(no)
+    rw(no)
+    exact(Eq::refl(miss))
+    intro(yes)
+    rw(yes)
+    exact(Eq::refl(y))
+}

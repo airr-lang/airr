@@ -209,6 +209,17 @@ pub(super) fn match_type(pattern: &Ty, actual: &Ty, bindings: &mut [Option<Ty>])
 }
 
 impl Project<'_> {
+    fn structural_marker(&self, id: TraitId) -> Option<&str> {
+        let name = self.trait_decl(id).name;
+        let module = match name {
+            "PartialEq" | "Eq" => "cmp",
+            "Hash" => "hash",
+            _ => return None,
+        };
+        (self.std_item(&[module, name], Position::START).ok() == Some(Item::Trait(id)))
+            .then_some(name)
+    }
+
     fn thread_marker(&self, id: TraitId) -> Option<bool> {
         let name = self.trait_decl(id).name;
         (matches!(name, "Send" | "Sync")
@@ -440,10 +451,8 @@ impl Project<'_> {
         for owner in 0..self.modules.len() {
             for (index, decl) in self.modules[owner].file.implementations.iter().enumerate() {
                 let pos = decl.pos;
-                if self
-                    .thread_marker(self.trait_id(owner, &decl.trait_name, pos)?)
-                    .is_some()
-                {
+                let id = self.trait_id(owner, &decl.trait_name, pos)?;
+                if self.thread_marker(id).is_some() {
                     return Err(Diagnostic::new(
                         "TypeError",
                         pos,
@@ -474,6 +483,13 @@ impl Project<'_> {
                 let item = self
                     .implementation(owner, index, types, HashMap::new())
                     .map_err(|e| e.in_file(&self.modules[owner].source))?;
+                if let Some(name) = self.structural_marker(id) {
+                    if matches!(item.methods.first(), Some(FunctionId::Default(..))) {
+                        return Err(Diagnostic::new("TypeError", pos,
+                            format!("{name} requires method {}", self.trait_decl(id).methods[0].function.name))
+                            .in_file(&self.modules[owner].source));
+                    }
+                }
                 let head: Vec<_> = std::iter::once(&item.receiver)
                     .chain(&item.arguments)
                     .cloned()
@@ -511,6 +527,11 @@ impl Project<'_> {
         // bounds. Instances derived from these assumptions are local to the proof.
         for (item, assumptions, owner, pos) in obligations {
             let result = self.with_assumptions(assumptions, || {
+                if self.structural_marker(item.trait_id) == Some("Eq")
+                    && !self.implements_key_trait(&item.receiver, "PartialEq", pos)?
+                {
+                    return Err(Diagnostic::new("TypeError", pos, "Eq requires PartialEq"));
+                }
                 if self.trait_decl(item.trait_id).name == "Copy"
                     && self.std_item(&["marker", "Copy"], pos).ok()
                         == Some(Item::Trait(item.trait_id))
@@ -534,7 +555,7 @@ impl Project<'_> {
                         Ty::Struct(s) if s.is_borrow() => vec![],
                         Ty::Struct(s) => s.0.fields.iter().map(|f| &f.ty).collect(),
                         Ty::Enum(e) => e.0.variants.iter().flat_map(|v| &v.fields).collect(),
-                        Ty::Bool | Ty::I64 | Ty::Usize | Ty::F64 | Ty::U8 | Ty::Char | Ty::Null => {
+                        Ty::Bool | Ty::I64 | Ty::Usize | Ty::F64 | Ty::U8 | Ty::Char | Ty::Null | Ty::RustNumber(_) => {
                             vec![]
                         }
                         other => {
@@ -843,12 +864,21 @@ impl Project<'_> {
         hints: &[Option<Ty>],
         pos: Position,
     ) -> Result<(), Diagnostic> {
-        if let Some(shared) = self.thread_marker(id) {
-            if !receiver.has_inference()
-                && self
-                    .thread_traits(receiver, &mut HashSet::new(), shared, pos)
-                    .is_ok()
-            {
+        let marker = self
+            .thread_marker(id)
+            .map(|shared| {
+                !receiver.has_inference()
+                    && self
+                        .thread_traits(receiver, &mut HashSet::new(), shared, pos)
+                        .is_ok()
+            })
+            .or_else(|| {
+                self.structural_marker(id)
+                    .filter(|_| self.nominal_item(receiver).is_none() || !matches!(receiver, Ty::Struct(_) | Ty::Enum(_)))
+                    .map(|name| !receiver.has_inference() && self.structural_trait(receiver, name))
+            });
+        if let Some(valid) = marker {
+            if valid {
                 self.implementations
                     .borrow_mut()
                     .push(Rc::new(Implementation {
@@ -856,7 +886,8 @@ impl Project<'_> {
                         source: None,
                         receiver: receiver.clone(),
                         arguments: vec![],
-                        methods: vec![],
+                        methods: (0..self.trait_decl(id).methods.len())
+                            .map(|slot| FunctionId::Default(id, slot)).collect(),
                         types: HashMap::from([("Self".into(), receiver.clone())]),
                         bounds: HashMap::new(),
                     }));

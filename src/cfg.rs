@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 #[cfg(feature = "compiler")]
-use std::ffi::OsString;
+use std::{borrow::Cow, ffi::OsString};
 
 #[cfg(feature = "compiler")]
 mod proof;
@@ -68,9 +68,82 @@ impl PartialEq for ProofCancellation {
 #[cfg(feature = "compiler")]
 impl Eq for ProofCancellation {}
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Runtime {
+    #[default]
+    Native,
+    #[cfg(feature = "ts")]
+    Portable,
+    #[cfg(all(feature = "compiler", feature = "ts"))]
+    Bun,
+    #[cfg(feature = "ts")]
+    Browser,
+}
+
+impl Runtime {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            #[cfg(feature = "ts")]
+            Self::Portable => "portable",
+            #[cfg(all(feature = "compiler", feature = "ts"))]
+            Self::Bun => "bun",
+            #[cfg(feature = "ts")]
+            Self::Browser => "browser",
+        }
+    }
+}
+
+#[cfg(feature = "compiler")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Profiles {
+    dev: Option<bool>,
+    release: Option<bool>,
+}
+
+#[cfg(feature = "compiler")]
+impl Profiles {
+    pub(crate) fn read(table: &toml::Table) -> Result<Self, String> {
+        let Some(profiles) = table.get("profile") else {
+            return Ok(Self::default());
+        };
+        let profiles = profiles.as_table().ok_or("profile must be a table")?;
+        let read = |name: &str| {
+            let Some(profile) = profiles.get(name) else {
+                return Ok(None);
+            };
+            let profile = profile
+                .as_table()
+                .ok_or_else(|| format!("profile.{name} must be a table"))?;
+            profile
+                .get("debug-assertions")
+                .map(|value| {
+                    value.as_bool().ok_or_else(|| {
+                        format!("profile.{name}.debug-assertions must be a boolean")
+                    })
+                })
+                .transpose()
+        };
+        Ok(Self {
+            dev: read("dev")?,
+            release: read("release")?,
+        })
+    }
+
+    pub(crate) fn apply(self, mut cfg: Cow<'_, Cfg>) -> Cow<'_, Cfg> {
+        let value = if cfg.release() { self.release } else { self.dev };
+        if let Some(value) = value && value != cfg.debug_assertions() {
+            cfg.to_mut().debug_assertions = Some(value);
+        }
+        cfg
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Cfg {
-    build_debug: Option<bool>,
+    pub(crate) runtime: Runtime,
+    build_release: Option<bool>,
+    debug_assertions: Option<bool>,
     #[cfg(feature = "compiler")]
     pub(crate) server: crate::server::Mode,
     pub(crate) single_file: bool,
@@ -128,19 +201,30 @@ impl Cfg {
     }
 
     pub(crate) fn release(&self) -> bool {
-        self.build_debug == Some(false)
+        self.build_release == Some(true)
     }
 
     pub(crate) fn is_build(&self) -> bool {
-        self.build_debug.is_some()
+        self.build_release.is_some()
+    }
+
+    pub(crate) fn is_ts(&self) -> bool {
+        self.runtime != Runtime::Native
+    }
+
+    pub(crate) fn debug_assertions(&self) -> bool {
+        self.debug_assertions.unwrap_or(cfg!(debug_assertions))
     }
 
     pub fn enabled(&self, key: &str, value: Option<&str>, testing: bool) -> bool {
         match (key, value) {
             ("test", None) => testing,
-            ("debug_assertions", None) => self.build_debug.unwrap_or(cfg!(debug_assertions)),
+            ("debug_assertions", None) => self.debug_assertions(),
+            ("target_backend", Some(v)) => v == if self.is_ts() { "ts" } else { "rust" },
+            ("target_runtime", Some(v)) => v == self.runtime.name(),
+            ("target_pointer_width", Some(v)) if self.is_ts() => v == "64",
             _ => {
-                target::enabled(key, value)
+                (!self.is_ts() && target::enabled(key, value))
                     || self
                         .custom
                         .iter()
@@ -355,9 +439,20 @@ impl Cfg {
 
     pub fn for_build(&self, release: bool) -> Self {
         Self {
-            build_debug: Some(!release),
+            build_release: Some(release),
+            debug_assertions: Some(!release),
             ..self.clone()
         }
+    }
+
+    // Include compiler-selected targets in cache and proof keys only. They
+    // cannot be supplied on the command line when replaying user flags.
+    pub(crate) fn cache_flags(&self) -> Vec<String> {
+        let mut flags = self.flags();
+        if self.is_ts() {
+            flags.push(format!("target_runtime=\"{}\"", self.runtime.name()));
+        }
+        flags
     }
 
     pub fn flags(&self) -> Vec<String> {

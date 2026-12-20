@@ -1,0 +1,100 @@
+use super::Basic::{Sublist, append_assoc, append_nil, cons_append, nil_append}
+use super::Lemmas::filter_append
+use super::Sublist::{length_le, nil_sublist}
+use super::TakeDrop::take_append_drop
+
+pub enum IsPrefix<A>(xs: List<A>, ys: List<A>) -> Prop {
+    nil(l: List<A>) -> IsPrefix(List::nil, l),
+    cons(x: A, implicit l: List<A>, implicit r: List<A>, h: IsPrefix(l, r))
+        -> IsPrefix(List::cons(x, l), List::cons(x, r)),
+}
+
+pub proof fn nil_prefix<A: Type(_)>(xs: List<A>)
+    ensures IsPrefix(List::nil, xs)
+by { exact(IsPrefix::nil(xs)) }
+
+pub proof fn prefix_append<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures IsPrefix(xs, List::append(xs, ys))
+by {
+    induction(xs) {
+        nil => { rw(nil_append(ys)) exact(IsPrefix::nil(ys)) },
+        cons(x, l, ih) => {
+            rw(cons_append(x, l, ys))
+            exact(IsPrefix::cons(x, ih))
+        },
+    }
+}
+
+pub proof fn prefix_iff_append<A: Type(_)>(xs: List<A>, ys: List<A>)
+    ensures IsPrefix(xs, ys) <-> exists |t: List<A>| List::append(xs, t) == ys
+by {
+    apply(Iff::intro)
+    intro(h)
+    induction(h) {
+        nil(l) => { exact(Exists::intro(l, nil_append(l))) },
+        cons(x, l, r, sub, ih) => {
+            apply(Exists::elim, ih)
+            intro(t, eq)
+            apply(Exists::intro, t)
+            rw(cons_append(x, l, t), eq)
+        },
+    }
+    intro(parts)
+    apply(Exists::elim, parts)
+    intro(t, same)
+    rw(same.symm())
+    exact(prefix_append(xs, t))
+}
+
+pub proof fn prefix_refl<A: Type(_)>(xs: List<A>)
+    ensures IsPrefix(xs, xs)
+by {
+    apply(Iff::mpr, prefix_iff_append(xs, xs))
+    exact(Exists::intro(List::nil(A), append_nil(xs)))
+}
+
+pub proof fn prefix_trans<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>, implicit zs: List<A>)
+    requires left: IsPrefix(xs, ys)
+    requires right: IsPrefix(ys, zs)
+    ensures IsPrefix(xs, zs)
+by {
+    apply(Exists::elim, Iff::mp(prefix_iff_append(xs, ys), left))
+    intro(s, first)
+    apply(Exists::elim, Iff::mp(prefix_iff_append(ys, zs), right))
+    intro(t, second)
+    apply(Iff::mpr, prefix_iff_append(xs, zs))
+    apply(Exists::intro, List::append(s, t))
+    rw(append_assoc(xs, s, t).symm(), first, second)
+}
+
+pub proof fn prefix_sublist<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires h: IsPrefix(xs, ys)
+    ensures Sublist(xs, ys)
+by {
+    induction(h) {
+        nil(l) => { exact(nil_sublist(l)) },
+        cons(x, l, r, sub, ih) => { exact(Sublist::cons_cons(x, ih)) },
+    }
+}
+
+pub proof fn prefix_length_le<A: Type(_)>(implicit xs: List<A>, implicit ys: List<A>)
+    requires h: IsPrefix(xs, ys)
+    ensures List::length(xs) <= List::length(ys)
+by { exact(length_le(prefix_sublist(h))) }
+
+pub proof fn prefix_filter<A: Type(_)>(p: fn(A) -> Bool, implicit xs: List<A>, implicit ys: List<A>)
+    requires h: IsPrefix(xs, ys)
+    ensures IsPrefix(List::filter(p, xs), List::filter(p, ys))
+by {
+    apply(Exists::elim, Iff::mp(prefix_iff_append(xs, ys), h))
+    intro(t, eq)
+    rw(eq.symm(), filter_append(p, xs, t))
+    exact(prefix_append(List::filter(p, xs), List::filter(p, t)))
+}
+
+pub proof fn take_prefix<A: Type(_)>(n: Nat, xs: List<A>)
+    ensures IsPrefix(List::take(n, xs), xs)
+by {
+    apply(Iff::mpr, prefix_iff_append(List::take(n, xs), xs))
+    exact(Exists::intro(List::drop(n, xs), take_append_drop(n, xs)))
+}

@@ -16,6 +16,8 @@ pub use crate::fmt::Write as FormatWrite
 pub use crate::str::CharIndicesExt
 pub use crate::char::CharExt
 pub use crate::clone::Clone
+pub use crate::cmp::PartialEq
+pub use crate::cmp::Eq
 pub use crate::math::sqrt
 pub use crate::math::abs
 pub use crate::nat::Nat

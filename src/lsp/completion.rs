@@ -33,9 +33,8 @@ type Candidates = BTreeMap<String, (KindOfItem, Option<usize>)>;
 
 fn builtin(name: &str) -> KindOfItem {
     match name {
-        "print" | "assert" | "assert_eq" | "assert_ne" | "length" | "c" | "Some" | "Ok" | "Err" => {
-            Function
-        }
+        "print" | "assert" | "debug_assert" | "assert_eq" | "assert_ne" | "length" | "c"
+        | "Some" | "Ok" | "Err" => Function,
         "true" | "false" | "Inf" | "NaN" | "NULL" | "None" => Constant,
         "std" => Module,
         "Vec" | "Option" | "Result" | "String" | "Null" | "bool" | "char" | "i64" | "usize"

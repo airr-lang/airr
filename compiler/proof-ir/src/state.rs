@@ -396,6 +396,32 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                         scope.pop();
                         return format!("{{{name}: {ty} | {body}}}");
                     }
+                    if s == "Vector" && args.len() == 2 {
+                        let element = render(args[1], view, depth + 1, scope, ROOT, fuel);
+                        let n = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("Vector<{element}>({n})");
+                    }
+                    if matches!(s.as_str(), "Sigma::fst" | "Sigma::snd") && args.len() == 3 {
+                        let pair = render(args[0], view, depth + 1, scope, ROOT, fuel);
+                        return format!("{pair}.{}", &s["Sigma::".len()..]);
+                    }
+                    let operation = match (s.as_str(), args.len()) {
+                        ("AirR::Array::size", 2) => Some(("Array::size", 1)),
+                        ("AirR::Array::toVector", 2) => Some(("Array::to_vector", 1)),
+                        ("Vector::toArray", 3) => Some(("Vector::to_array", 1)),
+                        ("AirR::Vector::size", 3) => Some(("Vector::size", 1)),
+                        ("AirR::Vector::pack", 2) => Some(("Vector::pack", 1)),
+                        ("AirR::Vector::filter", 4) => Some(("Vector::filter", 2)),
+                        _ => None,
+                    };
+                    if let Some((name, arity)) = operation {
+                        let shown = args[..arity]
+                            .iter()
+                            .rev()
+                            .map(|&x| render(x, view, depth + 1, scope, ROOT, fuel))
+                            .collect::<Vec<_>>();
+                        return format!("{name}({})", shown.join(", "));
+                    }
                     if s == "List" && args.len() == 1 {
                         let a = render(args[0], view, depth + 1, scope, ROOT, fuel);
                         return format!("List<{a}>");
@@ -509,6 +535,15 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                             fuel,
                         );
                         return ctx.group(level, format!("{lhs} {op} {rhs}"));
+                    }
+                    // Infix notation would hide which of two local order
+                    // instances is responsible for a failed application.
+                    if matches!(s.as_str(), "LT::lt" | "LE::le" | "GT::gt" | "GE::ge")
+                        && let [.., witness, _] = args.as_slice()
+                        && matches!(view(*witness, scope.len()), View::Atom(_) | View::Bound(_))
+                    {
+                        args.pop(); // implicit carrier
+                        break s;
                     }
                     let op = match (s.as_str(), args.len()) {
                         ("LT::lt", 4) => Some("<"),

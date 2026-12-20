@@ -33,7 +33,7 @@ pub(super) fn reuse_slices(program: &Checked, rewrites: &mut Rewrites) {
     }
 }
 
-fn contains_vector(ty: &Ty) -> bool {
+pub(super) fn contains_vector(ty: &Ty) -> bool {
     match ty {
         Ty::Vector(_) => true,
         Ty::Hash(map) => map.0.iter().any(contains_vector),
@@ -82,6 +82,22 @@ impl Columns {
         let mut masks = vec![];
         let mut lengths = HashMap::<usize, usize>::new();
         for (i, step) in p.steps.iter().enumerate().filter(|(_, s)| !s.analysis_only) {
+            // Named fields use the same shared representation in the type
+            // declaration, its methods, and every function passing the value.
+            if let Ty::Struct(s) = &step.ty
+                && s.named_layout() && contains_vector(&step.ty)
+            {
+                allowed = false;
+                value_ops = false;
+            }
+            // Keys must keep their contents after insertion. A FixedVector
+            // borrows mutable cells, even when nested in a record or enum.
+            if let Ty::Hash(map) = &step.ty
+                && !matches!(map.key(), Ty::Vector(Element::U8))
+                && contains_vector(map.key())
+            {
+                allowed = false;
+            }
             match instruction(i) {
                 // Empty vectors use Default and can still be compacted into
                 // another vector's storage. Nonempty literals need an owner.

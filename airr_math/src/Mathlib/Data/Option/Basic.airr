@@ -1,0 +1,99 @@
+use std::proof::rfl
+
+pub proof fn coe_def<α: Type(_)>()
+    ensures (|a| Option::some(a)) == Option::some(α = α)
+by { rfl() }
+
+pub proof fn map_comp_some<α: Type(_), β: Type(_)>(f: fn(α) -> β)
+    ensures comp(Option::map(f), Option::some(α = α)) == comp(Option::some(α = β), f)
+by { rfl() }
+
+# Lean's x >>= f selects the standard Option instance, whose bind is x.bind f.
+pub proof fn bind_eq_bind_prime<α: Type(u), β: Type(u)>(implicit f: fn(α) -> Option<β>, implicit x: Option<α>)
+    ensures Option::bind(x, f) == Option::bind(x, f)
+by { rfl() }
+
+# The Functor instance in f <$> some a requires a shared universe.
+pub proof fn map_coe<α: Type(u), β: Type(u)>(implicit a: α, implicit f: fn(α) -> β)
+    ensures Option::map(f, Option::some(a)) == Option::some(f(a))
+by { rfl() }
+
+# Option.map_coe'
+pub proof fn map_coe_prime<α: Type(_), β: Type(_)>(implicit a: α, implicit f: fn(α) -> β)
+    ensures Option::map(f, Option::some(a)) == Option::some(f(a))
+by { rfl() }
+
+# some f <*> some a first selects the function, then maps it over some a.
+pub proof fn seq_some<α: Type(u), β: Type(u)>(implicit a: α, implicit f: fn(α) -> β)
+    ensures Option::bind(Option::some(f), (|g| Option::map(g, Option::some(a)))) == Option::some(f(a))
+by { rfl() }
+
+# The standard Alternative instance selects none. Name its type on the left.
+pub proof fn failure_eq_none<α: Type(_)>()
+    ensures Option::none(α) == Option::none
+by { rfl() }
+
+# Option.casesOn' o x f selects the default x or the mapped value.
+pub proof fn casesOn_prime_none<α: Type(_), β: Type(_)>(x: β, f: fn(α) -> β)
+    ensures Option::getD(Option::map(f, Option::none), x) == x
+by { rfl() }
+
+pub proof fn casesOn_prime_some<α: Type(_), β: Type(_)>(x: β, f: fn(α) -> β, a: α)
+    ensures Option::getD(Option::map(f, Option::some(a)), x) == f(a)
+by { rfl() }
+
+# Coercion from α to Option<α> is Option::some.
+pub proof fn casesOn_prime_coe<α: Type(_), β: Type(_)>(x: β, f: fn(α) -> β, a: α)
+    ensures Option::getD(Option::map(f, Option::some(a)), x) == f(a)
+by { rfl() }
+
+pub proof fn casesOn_prime_none_coe<α: Type(_), β: Type(_)>(f: fn(Option<α>) -> β, o: Option<α>)
+    ensures Option::elim(o, f(Option::none), comp(f, (|a| Option::some(a)))) == f(o)
+by {
+    cases(o) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+# Both Option.casesOn' a b f and Option.elim a b f use the same recursor.
+pub proof fn casesOn_prime_eq_elim<α: Type(_), β: Type(_)>(b: β, f: fn(α) -> β, a: Option<α>)
+    ensures Option::elim(a, b, f) == Option::elim(a, b, f)
+by {
+    cases(a) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+pub proof fn elim_none_some<α: Type(_), β: Type(_)>(f: fn(Option<α>) -> β, i: Option<α>)
+    ensures Option::elim(i, f(Option::none), comp(f, Option::some(α = α))) == f(i)
+by {
+    cases(i) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+pub proof fn elim_comp<α: Type(_), β: Type(_), γ: Type(_)>(
+    h: fn(α) -> β, implicit f: fn(γ) -> α, implicit x: α, implicit i: Option<γ>,
+)
+    ensures Option::elim(i, h(x), (|j| h(f(j)))) == h(Option::elim(i, x, f))
+by {
+    cases(i) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}
+
+pub proof fn elim_comp₂<α: Type(_), β: Type(_), γ: Type(_)>(
+    h: fn(α, β) -> γ, implicit f: fn(γ) -> α, implicit x: α,
+    implicit g: fn(γ) -> β, implicit y: β, implicit i: Option<γ>,
+)
+    ensures Option::elim(i, h(x, y), (|j| h(f(j), g(j)))) == h(Option::elim(i, x, f), Option::elim(i, y, g))
+by {
+    cases(i) {
+        none => { rfl() },
+        some(value) => { rfl() },
+    }
+}

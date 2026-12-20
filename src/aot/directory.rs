@@ -4,6 +4,7 @@ mod types;
 #[cfg(feature = "compiler")]
 pub(super) use expansion::{module_path, write_expansion};
 use crate::parser::{self, Function, SourceFile, TypeName};
+use crate::value::{NativeType, Ty};
 use std::fmt::{self, Write};
 #[cfg(feature = "compiler")]
 use super::{cargo, emit_rust_blocks, host, structured};
@@ -14,7 +15,6 @@ use crate::{
     diagnostic::{Diagnostic, Position},
     modules::{Project, RustInputs},
     rust_crates::{CargoProject, Layout, MODULE_HEADER, Package, run, write_if_changed},
-    value::Ty,
 };
 #[cfg(feature = "compiler")]
 use std::{
@@ -56,10 +56,10 @@ impl Boundary {
             TypeName::Named(name) => match name.as_str() {
                 n if params.contains(&n) => Self::Native(n.to_owned()),
                 "usize" => Self::Scalar("usize"),
-                "u64" => Self::Scalar("u64"),
-                "u32" => Self::Scalar("u32"),
+                n if let Some(NativeType::Scalar(Ty::RustNumber(kind))) = NativeType::named(n) => {
+                    Self::Scalar(kind.name())
+                }
                 "i64" => Self::Scalar("i64"),
-                "i32" => Self::Scalar("i32"),
                 "u8" => Self::Scalar("u8"),
                 "f64" => Self::Scalar("f64"),
                 "bool" => Self::Scalar("bool"),

@@ -1,0 +1,88 @@
+use crate::Init::Prelude::BEq
+use crate::Init::Core::{ReflBEq, LawfulBEq}
+
+pub trait PartialEquivBEq: BEq {
+    proof fn symm(x: Self, y: Self)
+        requires h: Self::beq(x, y) == true
+        ensures Self::beq(y, x) == true
+
+    proof fn trans(x: Self, y: Self, z: Self)
+        requires h: Self::beq(x, y) == true
+        requires k: Self::beq(y, z) == true
+        ensures Self::beq(x, z) == true
+}
+
+pub trait EquivBEq: PartialEquivBEq + ReflBEq {}
+
+proof fn lawful_symm<A: LawfulBEq>(x: A, y: A)
+    requires h: A::beq(x, y) == Bool::true
+    ensures A::beq(y, x) == Bool::true
+by { rw(A::eq_of_beq(x, y, h)) exact(A::rfl(y)) }
+
+proof fn lawful_trans<A: LawfulBEq>(x: A, y: A, z: A)
+    requires h: A::beq(x, y) == Bool::true
+    requires k: A::beq(y, z) == Bool::true
+    ensures A::beq(x, z) == Bool::true
+by { rw(A::eq_of_beq(x, y, h)) exact(k) }
+
+proof impl<T: LawfulBEq> PartialEquivBEq for T {
+    beq = T::beq,
+    symm = lawful_symm,
+    trans = lawful_trans,
+}
+
+proof impl<T: PartialEquivBEq + ReflBEq> EquivBEq for T { beq = T::beq }
+
+pub proof fn beq_symm<A: PartialEquivBEq>(x: A, y: A)
+    requires h: A::beq(x, y) == Bool::true
+    ensures A::beq(y, x) == Bool::true
+by { exact(A::symm(x, y, h)) }
+
+pub proof fn beq_trans<A: PartialEquivBEq>(x: A, y: A, z: A)
+    requires h: A::beq(x, y) == Bool::true
+    requires k: A::beq(y, z) == Bool::true
+    ensures A::beq(x, z) == Bool::true
+by { exact(A::trans(x, y, z, h, k)) }
+
+proof fn bool_ext(x: Bool, y: Bool)
+    requires h: x == Bool::true <-> y == Bool::true
+    ensures x == y
+by {
+    apply(Or::elim, Bool::dichotomy(x))
+    intro(xf)
+    apply(Or::elim, Bool::dichotomy(y))
+    intro(yf)
+    exact(Eq::trans(xf, Eq::symm(yf)))
+    intro(yt)
+    exact(Eq::trans(Iff::mpr(h, yt), Eq::symm(yt)))
+    intro(xt)
+    exact(Eq::trans(xt, Eq::symm(Iff::mp(h, xt))))
+}
+
+pub proof fn beq_comm<A: PartialEquivBEq>(x: A, y: A)
+    ensures A::beq(x, y) == A::beq(y, x)
+by {
+    apply(bool_ext, A::beq(x, y), A::beq(y, x))
+    apply(Iff::intro)
+    intro(h)
+    exact(A::symm(x, y, h))
+    intro(k)
+    exact(A::symm(y, x, k))
+}
+
+pub proof fn beq_congr_left<A: PartialEquivBEq>(x: A, y: A, z: A)
+    requires h: A::beq(x, y) == Bool::true
+    ensures A::beq(x, z) == A::beq(y, z)
+by {
+    apply(bool_ext, A::beq(x, z), A::beq(y, z))
+    apply(Iff::intro)
+    intro(p)
+    exact(A::trans(y, x, z, A::symm(x, y, h), p))
+    intro(q)
+    exact(A::trans(x, y, z, h, q))
+}
+
+pub proof fn beq_congr_right<A: PartialEquivBEq>(x: A, y: A, z: A)
+    requires h: A::beq(y, z) == Bool::true
+    ensures A::beq(x, y) == A::beq(x, z)
+by { rw(beq_comm(x, y), beq_comm(x, z), beq_congr_left(y, z, x, h)) }

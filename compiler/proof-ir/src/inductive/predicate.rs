@@ -178,7 +178,7 @@ impl NatPredicate<'_> {
             ctor_types,
             motive_universe: None,
             rec_ty,
-            rules: std::array::from_fn(|i| Rule {
+            rules: std::array::from_fn::<_, 2, _>(|i| Rule {
                 ctor: ctors[i],
                 num_fields: if i == step { 2 } else { 0 },
                 rhs: rhs[i],

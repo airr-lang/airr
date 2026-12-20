@@ -1,0 +1,160 @@
+# The same collection types, ownership and borrow rules on each backend.
+# Use scalar keys for portable maps and sets. Iteration order is unspecified.
+use std::ops::Callable
+pub use std::collections::{HashMap as Map, HashSet as Set, MapOps, SetOps}
+
+# Take an owned snapshot. Neither function promises an iteration order.
+pub fn entries<K: Clone, V: Clone>(ref table: Map<K, V>) -> Vec<(K, V)> {
+    hash_entries(table)
+}
+
+pub fn members<K: Clone>(ref items: Set<K>) -> Vec<K> {
+    out := c::<K>()
+    for (item in hash_entries(items)) { out.push(item.0.clone()) }
+    out
+}
+
+# All set operations borrow the inputs and return an independent set.
+pub fn union<K: Clone>(ref left: Set<K>, ref right: Set<K>) -> Set<K> {
+    out := Set::<K>()
+    for (item in hash_entries(left)) { out.insert(item.0.clone()) }
+    for (item in hash_entries(right)) { out.insert(item.0.clone()) }
+    out
+}
+
+fn select_members<K: Clone>(ref source: Set<K>, ref other: Set<K>, keep_matches: bool) -> Set<K> {
+    out := Set::<K>()
+    for (item in hash_entries(source)) {
+        if (other.contains(item.0) == keep_matches) { out.insert(item.0.clone()) }
+    }
+    out
+}
+
+pub fn intersection<K: Clone>(ref left: Set<K>, ref right: Set<K>) -> Set<K> {
+    if length(left) <= length(right) {
+        select_members(left, right, true)
+    } else {
+        select_members(right, left, true)
+    }
+}
+
+pub fn difference<K: Clone>(ref left: Set<K>, ref right: Set<K>) -> Set<K> {
+    select_members(left, right, false)
+}
+
+# Counts are bounded by the input length, which fits in i64.
+pub fn frequencies<T: Clone>(ref values: Vec<T>) -> Map<T, i64> {
+    counts := Map::<T, i64>()
+    for (i in 0..length(values)) {
+        ref n := counts.entry(values[i].clone()).or_insert(0)
+        n = n.wrapping_add(1)
+    }
+    counts
+}
+
+# Preserve first occurrence order without relying on hash iteration order.
+pub fn distinct<T: Clone>(ref values: Vec<T>) -> Vec<T> {
+    distinct_by(values, |x| x)
+}
+
+pub fn distinct_by<T, K, F: Callable(T) -> K>(ref values: Vec<T>, key: F) raises F::Error -> Vec<T> {
+    seen := Set::<K>()
+    out := c::<T>()
+    for (value in values.iter()) {
+        if (seen.insert(key(value))) { out.push(value) }
+    }
+    out
+}
+
+pub fn group_indices_by<T, K, F: Callable(T) -> K>(ref values: Vec<T>, key: F) raises F::Error -> Map<K, Vec<i64>> {
+    # Each key remembers its first and last position. Link successive
+    # positions in input order without taking a vector out of the map.
+    ends := Map::<K, (i64, i64)>()
+    links := c::<i64>()
+    for (value in values.iter()) {
+        i := length(links)
+        ref span := ends.entry(key(value)).or_insert((i, i))
+        previous := span.1
+        if previous >= 0 && previous < length(links) { links[previous] = i }
+        span = (span.0, i)
+        links.push(-1)
+    }
+    # Build each result locally, then move it into the map once.
+    groups := Map::<K, Vec<i64>>()
+    for (pair in hash_entries(ends)) {
+        positions := c::<i64>()
+        current := pair.1.0
+        while current >= 0 && current < length(links) {
+            positions.push(current)
+            current = links[current]
+        }
+        groups.insert(pair.0, positions)
+    }
+    groups
+}
+
+pub fn group_indices<K: Clone>(ref values: Vec<K>) -> Map<K, Vec<i64>> {
+    group_indices_by(values, |x| x)
+}
+
+pub use self::queues::{Deque, PriorityQueue, deque, priority_queue}
+
+mod queues {
+    use std::python::collections::Key
+
+    # Only these private operations see the backend storage. A queue
+    # keeps the same element type for its whole lifetime.
+    fn new_deque<T: Key>(ref values: Vec<T>) -> QueueState {
+        # SAFETY: The queue owns the scalar values copied from the slice.
+        unsafe rust { airr_host_std::containers::Storage::queue(values, false) }
+    }
+
+    fn new_heap<T: Key>(ref values: Vec<T>) -> QueueState {
+        # SAFETY: The heap owns the scalar values copied from the slice.
+        unsafe rust { airr_host_std::containers::Storage::queue(values, true) }
+    }
+
+    fn queue_push<T: Key>(ref state: QueueState, item: T, front: bool) -> Null {
+        # SAFETY: Only a queue of T passes its private storage here.
+        unsafe rust { state.queue_push(item.to_owned(), front) }
+    }
+
+    fn queue_read<T: Key>(ref state: QueueState, front: bool, remove: bool) -> Option<T> {
+        # SAFETY: The result owns a removed or copied value of the queue's T.
+        unsafe rust { state.queue_read(front, remove) }
+    }
+
+    fn queue_len(ref state: QueueState) -> i64 {
+        # SAFETY: Only the current count leaves the locked queue.
+        unsafe rust { state.total() }
+    }
+
+    pub struct Deque<T> { state: QueueState }
+    pub struct PriorityQueue<T> { state: QueueState }
+
+    pub fn deque<T: Key>(ref values: Vec<T>) -> Deque<T> {
+        Deque::<T>(state = new_deque(values))
+    }
+    pub fn priority_queue<T: Key>(ref values: Vec<T>) -> PriorityQueue<T> {
+        PriorityQueue::<T>(state = new_heap(values))
+    }
+
+    impl<T: Key> Deque<T> {
+        pub fn len(ref self) -> i64 { queue_len(self$state) }
+        pub fn is_empty(ref self) -> bool { queue_len(self$state) == 0 }
+        pub fn push_front(mut self, item: T) -> Null { queue_push(self$state, item, true) }
+        pub fn push_back(mut self, item: T) -> Null { queue_push(self$state, item, false) }
+        pub fn pop_front(mut self) -> Option<T> { queue_read::<T>(self$state, true, true) }
+        pub fn pop_back(mut self) -> Option<T> { queue_read::<T>(self$state, false, true) }
+        pub fn front(ref self) -> Option<T> { queue_read::<T>(self$state, true, false) }
+        pub fn back(ref self) -> Option<T> { queue_read::<T>(self$state, false, false) }
+    }
+
+    impl<T: Key> PriorityQueue<T> {
+        pub fn len(ref self) -> i64 { queue_len(self$state) }
+        pub fn is_empty(ref self) -> bool { queue_len(self$state) == 0 }
+        pub fn push(mut self, item: T) -> Null { queue_push(self$state, item, false) }
+        pub fn pop(mut self) -> Option<T> { queue_read::<T>(self$state, false, true) }
+        pub fn peek(ref self) -> Option<T> { queue_read::<T>(self$state, false, false) }
+    }
+}

@@ -12,7 +12,6 @@ pub(crate) enum Container {
 
 impl Container {
     // AirR stores nullable primitive vectors with Rust's Option layout.
-    // Map and set keys still use their original, narrower representation.
     pub(super) fn supports_element(self, ty: &RustType, unresolved: bool) -> bool {
         let value = match ty {
             RustType::Option(inner) if self == Self::Vec => inner.as_ref(),
@@ -39,6 +38,13 @@ impl Container {
         }
     }
 
+    fn hash_key(self, ty: &RustType) -> bool {
+        matches!(self, Self::Map | Self::Set)
+            && (matches!(ty, RustType::Scalar(t) if HashType::structural(t, true, &|_| true))
+                || matches!(ty, RustType::Collection(Self::Vec, args)
+                    if matches!(args.as_slice(), [RustType::Scalar(Ty::U8)])))
+    }
+
     #[cfg(feature = "compiler")]
     pub fn from_path(path: &str) -> Option<Self> {
         match path {
@@ -62,7 +68,7 @@ impl Container {
     pub fn ty(self, args: &[Ty]) -> Option<Ty> {
         match (self, args) {
             (Self::Vec, [item]) => Ty::vector_of(item),
-            (Self::Map, [key, _]) | (Self::Set, [key]) if HashType::key_supported(key) => {
+            (Self::Map, [_, _]) | (Self::Set, [_]) => {
                 Some(Ty::Hash(HashType(args.to_vec())))
             }
             _ => None,
@@ -99,8 +105,8 @@ fn mark_default(value: &mut Json, name: &str) {
     }
 }
 
-/// Use the owned key as the lookup type when the method asks for K: Borrow<Q>
-/// and Q: Hash + Eq. Each supported key implements the reflexive Borrow impl.
+/// Start with the reflexive Borrow impl. At instantiation an actual slice
+/// query may instead select Borrow<[T]> for a vector or array.
 #[cfg(feature = "compiler")]
 fn bind_query(doc: &Json, function: &mut Json, key: &str) -> Option<()> {
     let generics = &function["generics"];
@@ -321,6 +327,7 @@ impl RustType {
         &mut self,
         slots: &[Option<Ty>],
         receiver: Option<&super::NativeImpl>,
+        hash_container: bool,
     ) -> Result<(), String> {
         match self {
             Self::IteratorItem => {
@@ -335,6 +342,11 @@ impl RustType {
                 // Only admit element types whose AirR and Rust representations agree.
                 *self = match t {
                     Ty::String => Self::String,
+                    // The generic std methods operate directly on the same
+                    // concrete key representation as the generated Rust map.
+                    Ty::Vector(crate::value::Element::U8) if hash_container && *i == 0 => Self::data_type(t),
+                    _ if hash_container && *i == 0 && HashType::structural(t, true, &|_| true) =>
+                        Self::Scalar(t.clone()),
                     Ty::I64
                     | Ty::Usize
                     | Ty::RustNumber(_)
@@ -352,7 +364,13 @@ impl RustType {
                 };
             }
             Self::Cloned(t) => {
-                t.resolve_slots(slots, receiver)?;
+                let key = hash_container && matches!(**t, Self::Slot(0));
+                t.resolve_slots(slots, receiver, hash_container)?;
+                // HashSet::get returns a reference to the stored key. Its
+                // structural representation contains no native loan.
+                if key && Container::Set.hash_key(t) {
+                    return Ok(());
+                }
                 if !matches!(
                     &**t,
                     Self::String
@@ -372,7 +390,7 @@ impl RustType {
                 }
             }
             Self::SliceSnapshot(t) => {
-                t.resolve_slots(slots, receiver)?;
+                t.resolve_slots(slots, receiver, hash_container)?;
                 if matches!(**t, Self::Scalar(Ty::U8)) {
                     *self = Self::ByteView;
                 } else if !matches!(&**t, Self::String)
@@ -385,22 +403,22 @@ impl RustType {
             | Self::Shared(t)
             | Self::Mutable(t)
             | Self::Slice(t)
-            | Self::Option(t) => t.resolve_slots(slots, receiver)?,
+            | Self::Option(t) => t.resolve_slots(slots, receiver, hash_container)?,
             Self::Result(t, e) => {
-                t.resolve_slots(slots, receiver)?;
-                e.resolve_slots(slots, receiver)?;
+                t.resolve_slots(slots, receiver, hash_container)?;
+                e.resolve_slots(slots, receiver, hash_container)?;
             }
             Self::Collection(kind, args) => {
-                for t in args {
-                    t.resolve_slots(slots, receiver)?;
-                    if !kind.supports_element(t, false) {
+                for (i, t) in args.iter_mut().enumerate() {
+                    t.resolve_slots(slots, receiver, hash_container)?;
+                    if !kind.supports_element(t, false) && !(hash_container && i == 0 && kind.hash_key(t)) {
                         return Err("unsupported native collection element representation".into());
                     }
                 }
             }
             Self::Tuple(args) => {
                 for t in args {
-                    t.resolve_slots(slots, receiver)?
+                    t.resolve_slots(slots, receiver, hash_container)?
                 }
             }
             _ => {}
@@ -409,6 +427,30 @@ impl RustType {
     }
 }
 impl Signature {
+    // Rustdoc normalizes the key of a map or set to type slot zero. Only
+    // methods taking K or &Q need a key check, not constructors or len().
+    pub(crate) fn hash_query(&self) -> Option<bool> {
+        let [
+            (_, RustType::Shared(owner) | RustType::Mutable(owner)),
+            (_, key),
+            ..,
+        ] = self.inputs.as_slice()
+        else {
+            return None;
+        };
+        if !matches!(
+            **owner,
+            RustType::Collection(Container::Map | Container::Set, _)
+        ) {
+            return None;
+        }
+        match key {
+            RustType::Slot(0) => Some(false),
+            RustType::Shared(t) if matches!(**t, RustType::Slot(0)) => Some(true),
+            _ => None,
+        }
+    }
+
     pub fn instantiate(
         &self,
         types: &[Ty],
@@ -425,7 +467,20 @@ impl Signature {
         for (s, t) in slots.iter_mut().zip(explicit) {
             *s = Some(t.clone());
         }
-        for ((_, t), actual) in self.inputs.iter().zip(types) {
+        let mut result = self.clone();
+        if self.hash_query() == Some(true)
+            && let [Ty::Hash(map), query, ..] = types
+            && let Some(element) = match query {
+                Ty::Vector(e) => Some(e.ty()),
+                Ty::ByteView => Some(Ty::U8),
+                _ => None,
+            }
+            && map.accepts_query(query)
+            && (matches!(map.key(), Ty::Vector(_)) || map.key().array_parts().is_some())
+        {
+            result.inputs[1].1 = RustType::Slice(Box::new(RustType::data_type(&element)));
+        }
+        for ((_, t), actual) in result.inputs.iter().zip(types) {
             t.infer(actual, &mut slots)?;
         }
         if let Some(t) = expected {
@@ -443,12 +498,18 @@ impl Signature {
                 })
             })
             .transpose()?;
-        let mut result = self.clone();
         result.receivers = receiver.map(|r| vec![r.clone()]);
+        let hash_container = matches!(types.first(), Some(Ty::Hash(_)))
+            || matches!(
+                self.output,
+                RustType::Collection(Container::Map | Container::Set, _)
+            );
         for (_, t) in &mut result.inputs {
-            t.resolve_slots(&slots, receiver)?;
+            t.resolve_slots(&slots, receiver, hash_container)?;
         }
-        result.output.resolve_slots(&slots, receiver)?;
+        result
+            .output
+            .resolve_slots(&slots, receiver, hash_container)?;
         result.slots = 0;
         Ok(result)
     }

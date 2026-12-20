@@ -9,12 +9,20 @@ pub use reserve_hint
 
 pub trait VecExt<T> {
     fn len(ref self) -> i64
+    fn is_empty(ref self) -> bool
+    fn clear(mut self) -> Null
     fn push(mut self, value: T) -> Null
     fn pop(mut self) -> Option<T>
 }
 
 impl<T> VecExt<T> for Vec<T> {
     fn len(ref self) -> i64 { length(self) }
+    fn is_empty(ref self) -> bool { std::vec::is_empty(self) }
+
+    fn clear(mut self) -> Null {
+        self = c::<T>()
+        NULL
+    }
 
     fn push(mut self, value: T) -> Null {
         self = append(self, value)

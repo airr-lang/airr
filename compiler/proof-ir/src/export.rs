@@ -205,6 +205,90 @@ impl Pending {
         Pending::read(self.write_deps(deps, false)?.out.as_bytes())
     }
 
+    /// Build a small, strict input for a source port. Never copy a target
+    /// theorem just because it happened to share the original export.
+    pub fn export_definitions(&self, roots: &[String]) -> Result<String> {
+        self.export_port_inputs(roots, &[])
+    }
+
+    /// Only separately identified inductive classes can accompany the
+    /// definitions. A proof or an axiom cannot be passed as either kind.
+    pub fn export_port_inputs(&self, definitions: &[String], classes: &[String]) -> Result<String> {
+        ensure!(
+            !definitions.is_empty() || !classes.is_empty(),
+            "expected proof inputs"
+        );
+        let deps = self.definition_closure(
+            definitions
+                .iter()
+                .map(|s| (s.as_str(), s.as_str(), false))
+                .chain(classes.iter().map(|s| (s.as_str(), s.as_str(), true))),
+            &AxiomPolicy::AirrStrict.into(),
+        )?;
+        Ok(self.write_deps(&deps, false)?.out)
+    }
+
+    pub(super) fn definition_closure<'a>(
+        &self,
+        roots: impl Iterator<Item = (&'a str, &'a str, bool)>,
+        options: &ProofOptions,
+    ) -> Result<HashSet<NameId>> {
+        let mut checker = options.checker(self);
+        let mut checked = HashSet::new();
+        let mut deps = HashSet::new();
+        for (path, name, class) in roots {
+            if checked.insert((name, class)) {
+                let root = self
+                    .find(name)
+                    .ok_or_else(|| anyhow::anyhow!("unknown proof input {name}"))?;
+                let def = if class {
+                    ensure!(
+                        matches!(root.kind, Kind::Inductive { .. }),
+                        "{name} is not an inductive instance class"
+                    );
+                    checker.check_named(name, false)
+                } else {
+                    checker.check_definition(name)
+                }
+                .map_err(|e| AxiomReport::via(path, e))?;
+                deps.insert(root.name);
+                deps.extend(def.dependencies().map(|d| d.name));
+            }
+        }
+        self.complete_groups(&mut deps);
+        Ok(deps)
+    }
+
+    pub(super) fn extend_selected(
+        &self,
+        base: Pending,
+        mut deps: HashSet<NameId>,
+    ) -> Result<Pending> {
+        // Only share exact declarations, including their transitive groups.
+        // Never allow an imported dependency to redefine a local primitive.
+        let mut common = deps
+            .iter()
+            .filter_map(|&id| {
+                let other = base.resolve(self, id).ok()?;
+                base.declaration(other).map(|_| (id, other))
+            })
+            .collect::<Vec<_>>();
+        if !common.is_empty() {
+            common.sort_unstable_by_key(|(id, _)| id.0);
+            let source = self.selected_graph(common.iter().map(|&(id, _)| id));
+            let target = base.selected_graph(common.iter().map(|&(_, id)| id));
+            for (id, other) in common {
+                ensure!(
+                    source.nodes[&id].same_content(&target.nodes[&other]),
+                    "conflicting imported declaration {}",
+                    self.display_name(id)
+                );
+                deps.remove(&id);
+            }
+        }
+        Pending::read_into(self.write_deps(&deps, false)?.out.as_bytes(), Some(base))
+    }
+
     fn write_deps(&self, deps: &HashSet<NameId>, preserve_order: bool) -> Result<Writer<'_>> {
         let mut writer = self.writer()?;
         if preserve_order {

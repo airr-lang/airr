@@ -1,6 +1,6 @@
 # AirR by Example
 
-[Set up AirR](#setup) · [Edit in VS Code](vscode.md) · [Glossary](glossary.md) · [Rust quick reference](rust.md)
+[Set up AirR](#setup) · [Edit in VS Code](vscode.md) · [Glossary](glossary.md) · [Rust quick reference](rust.md) · [TypeScript and Bun](typescript.md)
 
 **Can you break a sort without changing a single output price?** Four orders arrive as `A20 B10 C20 D10`. Lower prices go first. If prices tie, arrival order decides who gets served first.
 
@@ -67,6 +67,7 @@ For an unfamiliar term, jump to [proofs](glossary.md#reading-a-proof), [mathemat
 | Task | Start after | What you need |
 | --- | --- | --- |
 | [Preview Rust beside AirR](vscode.md#preview-rust-side-by-side) | Setup | VS Code extension and [LSP](glossary.md#lsp) support |
+| [Debug AirR and Rust with LLDB](lldb.md) | Setup | LLDB and optionally the LLDB DAP extension for VS Code |
 | [Read orders from JSON](topics/json.md) | 02 | Core |
 | [Find UTF-8 byte ranges and square a large integer](topics/text.md) | 02 | Core |
 | [Select rows and group revenue](topics/data.md) | 04 | Core, then the optional Polars adapter |

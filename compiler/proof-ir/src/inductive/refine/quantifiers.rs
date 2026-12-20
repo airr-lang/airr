@@ -55,15 +55,34 @@ impl Attempt<'_> {
                 self.same_leaf(id, self.nat)
                     || self.b.is_int(id)
                     || self.b.is_real(id)
+                    || self.named_leaf(ty, "Std.Legacy.Range")?
                     || self.named_leaf(ty, "Bool")?
+                    || self.named_leaf(ty, "UInt64")?
             }
             Part::App(f, _) => {
                 let f = self.root(f)?;
-                self.named_leaf(f, "Fin")?
+                // In fn(i: I, x: A(i)) -> B(i), the second input is
+                // data even when the result does not mention x. An
+                // inferred family starts as the lambda in match_family.
+                matches!(self.parts[f], Part::Local(i)
+                    if self.b.family_type(self.telescope[i].1).is_some_and(|(_, u)| u != LevelId(0)))
+                    || matches!(self.parts[f], Part::Lambda(_, body) if matches!(self.parts[body], Part::Hole(_)))
+                    || self.named_leaf(f, "Fin")?
                     || self.named_leaf(f, "List")?
+                    || self.named_leaf(f, "Array")?
+                    || self.named_leaf(f, "Option")?
+                    || self.named_leaf(f, "AirR.HashSet")?
+                    || self.std_container(f)?
                     || matches!(self.parts[f], Part::Leaf(id) if self.b.is_set_const(id))
                     || (if let Some((prod, _)) = self.application(f)? {
-                        self.named_leaf(prod, "Prod")? || self.named_leaf(prod, "Subtype")?
+                        self.named_leaf(prod, "Prod")?
+                            || self.named_leaf(prod, "Vector")?
+                            || self.named_leaf(prod, "List.Cursor")?
+                            || self.named_leaf(prod, "Sum")?
+                            || self.named_leaf(prod, "Except")?
+                            || self.named_leaf(prod, "AirR.HashMap")?
+                            || self.named_leaf(prod, "Sigma")?
+                            || self.named_leaf(prod, "Subtype")?
                     } else {
                         false
                     })
@@ -83,11 +102,23 @@ impl Attempt<'_> {
         under: usize,
         depth: usize,
     ) -> Result<Id> {
-        self.substitute(id, Substitution::Open(value), under, depth)
+        self.substitute(id, Substitution::Open(value), under, depth, &mut Vec::new())
+    }
+
+    // Opening a composition can expose fst (a, b) while its universe
+    // arguments are still being inferred from the caller.
+    pub(super) fn open_template(
+        &mut self,
+        body: Id,
+        value: Id,
+        depth: usize,
+        constants: &mut Vec<(Id, ExprId)>,
+    ) -> Result<Id> {
+        self.substitute(body, Substitution::Open(value), 0, depth, constants)
     }
 
     pub(super) fn under_binder(&mut self, value: Id, depth: usize) -> Result<Id> {
-        self.substitute(value, Substitution::Lift(1), 0, depth)
+        self.substitute(value, Substitution::Lift(1), 0, depth, &mut Vec::new())
     }
 
     fn substitute(
@@ -96,6 +127,7 @@ impl Attempt<'_> {
         action: Substitution,
         under: usize,
         depth: usize,
+        constants: &mut Vec<(Id, ExprId)>,
     ) -> Result<Id> {
         ensure!(depth < 64, "quantifier instantiation depth limit exceeded");
         self.tick()?;
@@ -106,35 +138,41 @@ impl Attempt<'_> {
                     if under == 0 {
                         return Ok(value);
                     }
-                    return self.substitute(value, Substitution::Lift(under), 0, depth + 1);
+                    return self.substitute(
+                        value,
+                        Substitution::Lift(under),
+                        0,
+                        depth + 1,
+                        constants,
+                    );
                 }
                 Substitution::Open(_) => Part::Bound(i - 1),
                 Substitution::Lift(by) => Part::Bound(i + by),
             },
             Part::App(f, x) => {
-                let f = self.substitute(f, action, under, depth + 1)?;
-                let x = self.substitute(x, action, under, depth + 1)?;
+                let f = self.substitute(f, action, under, depth + 1, constants)?;
+                let x = self.substitute(x, action, under, depth + 1, constants)?;
                 if matches!(action, Substitution::Lift(_)) {
                     return self.push(Part::App(f, x));
                 }
                 if let Some(bottom) = self.empty_membership(f)? {
                     return Ok(bottom);
                 }
-                return self.data_app(f, x, depth);
+                return self.template_app(f, x, depth, constants);
             }
             Part::Lambda(domain, body) => Part::Lambda(
-                self.substitute(domain, action, under, depth + 1)?,
-                self.substitute(body, action, under + 1, depth + 1)?,
+                self.substitute(domain, action, under, depth + 1, constants)?,
+                self.substitute(body, action, under + 1, depth + 1, constants)?,
             ),
             Part::Arrow(p, q) => Part::Arrow(
-                self.substitute(p, action, under, depth + 1)?,
-                self.substitute(q, action, under + 1, depth + 1)?,
+                self.substitute(p, action, under, depth + 1, constants)?,
+                self.substitute(q, action, under + 1, depth + 1, constants)?,
             ),
             Part::Quantified(kind, name, domain, body) => Part::Quantified(
                 kind,
                 name,
-                self.substitute(domain, action, under, depth + 1)?,
-                self.substitute(body, action, under + 1, depth + 1)?,
+                self.substitute(domain, action, under, depth + 1, constants)?,
+                self.substitute(body, action, under + 1, depth + 1, constants)?,
             ),
             _ => return Ok(id),
         };

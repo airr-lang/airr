@@ -21,6 +21,7 @@ impl Attempt<'_> {
             opening: None,
             nat: self.nat,
             parts: self.parts.clone(),
+            diagnostic_constants: Vec::new(),
             goals: vec![],
             active: None,
             fuel: &mut fuel,

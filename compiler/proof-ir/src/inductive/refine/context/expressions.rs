@@ -403,10 +403,7 @@ impl Attempt<'_> {
                         bail!(Mismatch("expected a proposition under Exists".into()));
                     }
                     LevelId(0)
-                } else if v == LevelId(0)
-                    || u == LevelId(0)
-                    || self.b.levels[u.0] == self.b.levels[v.0]
-                {
+                } else if v == LevelId(0) || u == LevelId(0) || self.same_level(u, v) {
                     v
                 } else {
                     self.b.level(Level::IMax(u, v))

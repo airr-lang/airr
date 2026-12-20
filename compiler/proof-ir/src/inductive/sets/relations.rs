@@ -95,7 +95,12 @@ impl Sets<'_> {
             Expr::Const(n, _) if matches!(self.b.exprs[self.nat.0], Expr::Const(m, _) if n == m) => {
                 Base::Data(self.nat)
             }
-            _ if self.b.is_int(domain) => Base::Data(domain),
+            Expr::Const(n, _)
+                if matches!(&self.b.names[n.0], Name::Str(NameId(0), s)
+                    if matches!(s.as_ref(), "Int" | "Bool" | "UInt64")) =>
+            {
+                Base::Data(domain)
+            }
             _ => anyhow::bail!("expected a data type"),
         };
         Ok(Ty { base, sets: 0 })

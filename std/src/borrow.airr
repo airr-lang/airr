@@ -4,6 +4,14 @@
 
 pub use Ref
 
+pub trait Borrow<Q> {
+    fn borrow(ref self) -> ref Q
+}
+
+impl<T> Borrow<T> for T {
+    fn borrow(ref self) -> ref T { self }
+}
+
 # Copy a shared borrow. Both copies refer to the same source.
 impl<T> Clone for Ref<T> {
     fn clone(self) -> Self { self }

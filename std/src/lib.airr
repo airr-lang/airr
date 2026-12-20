@@ -14,6 +14,7 @@ pub mod char
 pub mod clone
 pub mod cmp
 pub mod collections
+pub mod compat
 pub mod convert
 pub mod default
 pub mod env

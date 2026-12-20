@@ -89,6 +89,8 @@ impl Compiler<'_, '_> {
         let op = match call.name {
             "focus" => Focus,
             "focus_and_done" => FocusAndDone,
+            "intros_and_done" => IntrosAndDone,
+            "search_tree" => SearchTree,
             "all_goals" => AllGoals,
             "or_else" => OrElse,
             "lift_meta_tactic" => LiftMetaTactic,
@@ -117,10 +119,13 @@ impl Compiler<'_, '_> {
         let (callbacks, extra) = args
             .split_at_checked(if op == OrElse { 2 } else { 1 })
             .ok_or_else(invalid)?;
-        let ready = self.push_proof_op(module, receiver, op, Ty::Bool, &[], pos)?;
+        let (limits, extra) = extra
+            .split_at_checked(if op == SearchTree { 4 } else { 0 })
+            .ok_or_else(invalid)?;
+        let ready = self.push_proof_op(module, receiver, op, Ty::Bool, limits, pos)?;
         let body = self.new_block();
         let exit = self.new_block();
-        let entry = if op == AllGoals {
+        let entry = if matches!(op, AllGoals | SearchTree) {
             // Partial const evaluation stops at the jump to an unfinished
             // loop. A branch straight into the body would run its first trip.
             self.const_progress.open_loop.get_or_insert(body);
@@ -172,7 +177,7 @@ impl Compiler<'_, '_> {
                 )?;
                 vec![meta, goal]
             } else {
-                if !self.project.is_context_strategy(m, f)? {
+                if !self.project.is_context_helper(m, f)? {
                     return Err(invalid());
                 }
                 vec![receiver]
@@ -198,7 +203,7 @@ impl Compiler<'_, '_> {
             )?;
             let more =
                 self.push_proof_op(module, receiver, CallbackResult, Ty::Bool, &[result], pos)?;
-            if op == AllGoals {
+            if matches!(op, AllGoals | SearchTree) {
                 self.callback_branch(module, more, body, exit, pos)?;
             } else if op == OrElse && i == 0 {
                 let second = self.new_block();

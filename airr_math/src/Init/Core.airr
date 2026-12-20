@@ -1,3 +1,171 @@
+use crate::Init::Prelude::BEq
+
+#[cfg(feature = "mathlib")]
+pub fn flip<α, β, φ, F: Fn(α, β) -> φ>(f: F, b: β, a: α) -> φ { f(a, b) }
+
+#[cfg(feature = "mathlib")]
+pub mod Prod {
+    pub fn map<α₁, α₂, β₁, β₂, F: Fn(α₁) -> α₂, G: Fn(β₁) -> β₂>(
+        f: F, g: G, p: (α₁, β₁),
+    ) -> (α₂, β₂) { (f(p.0), g(p.1)) }
+}
+
+pub trait ReflBEq: BEq {
+    proof fn rfl(x: Self) ensures Self::beq(x, x) == true
+}
+
+pub trait LawfulBEq: ReflBEq {
+    proof fn eq_of_beq(x: Self, y: Self)
+        requires h: Self::beq(x, y) == true
+        ensures x == y
+}
+
+proof impl ReflBEq for Nat { beq = Nat::beq, rfl = crate::Init::Data::Nat::Basic::beq_refl }
+proof impl ReflBEq for Bool { beq = Bool::beq, rfl = bool_beq_refl }
+proof impl ReflBEq for UInt64 { beq = UInt64::beq, rfl = uint64_beq_refl }
+proof impl<A: ReflBEq> ReflBEq for List<A> {
+    beq = List::beq(A::beq),
+    rfl = crate::Init::Data::List::Basic::beq_refl,
+}
+proof impl<A: ReflBEq> ReflBEq for Option<A> {
+    beq = Option::beq(A::beq),
+    rfl = crate::Init::Data::Option::Lemmas::beq_refl,
+}
+proof impl<A: ReflBEq, B: ReflBEq> ReflBEq for (A, B) {
+    beq = Prod::beq(A::beq, B::beq),
+    rfl = crate::Init::Data::Prod::beq_refl,
+}
+
+proof impl LawfulBEq for Bool { beq = Bool::beq, eq_of_beq = bool_eq_of_beq }
+proof impl LawfulBEq for UInt64 { beq = UInt64::beq, eq_of_beq = uint64_eq_of_beq }
+proof impl LawfulBEq for Nat { beq = Nat::beq, eq_of_beq = crate::Init::Data::Nat::Basic::eq_of_beq }
+proof impl<A: LawfulBEq> LawfulBEq for Option<A> {
+    beq = Option::beq(A::beq),
+    eq_of_beq = crate::Init::Data::Option::Lemmas::eq_of_beq,
+}
+proof impl<A: LawfulBEq> LawfulBEq for List<A> {
+    beq = List::beq(A::beq),
+    eq_of_beq = crate::Init::Data::List::Basic::eq_of_beq,
+}
+proof impl<A: LawfulBEq, B: LawfulBEq> LawfulBEq for (A, B) {
+    beq = Prod::beq(A::beq, B::beq),
+    eq_of_beq = crate::Init::Data::Prod::eq_of_beq,
+}
+
+pub proof fn uint64_beq_def(x: UInt64, y: UInt64)
+    ensures UInt64::beq(x, y) == Nat::beq(UInt64::toNat(x), UInt64::toNat(y))
+by { exact(Eq::refl(Nat::beq(UInt64::toNat(x), UInt64::toNat(y)))) }
+
+pub proof fn uint64_beq_refl(x: UInt64)
+    ensures UInt64::beq(x, x) == Bool::true
+by {
+    rw(uint64_beq_def(x, x))
+    exact(crate::Init::Data::Nat::Basic::beq_refl(UInt64::toNat(x)))
+}
+
+pub proof fn uint64_eq_of_beq(x: UInt64, y: UInt64)
+    requires h: UInt64::beq(x, y) == Bool::true
+    ensures x == y
+by {
+    eq: Nat::beq(UInt64::toNat(x), UInt64::toNat(y)) == Bool::true :=
+        Eq::trans(Eq::symm(uint64_beq_def(x, y)), h)
+    exact(UInt64::eq_of_toNat_eq(x, y, Nat::eq_of_beq_eq_true(UInt64::toNat(y), eq)))
+}
+
+pub proof fn bool_beq_refl(x: Bool) ensures Bool::beq(x, x) == Bool::true
+by {
+    apply(Or::elim, Bool::dichotomy(x))
+    intro(left)
+    rw(left)
+    exact(Eq::refl(Bool::true))
+    intro(right)
+    rw(right)
+    exact(Eq::refl(Bool::true))
+}
+
+pub proof fn beq_of_eq<A: ReflBEq>(x: A, y: A)
+    requires h: x == y
+    ensures A::beq(x, y) == Bool::true
+by { rw(h) exact(A::rfl(y)) }
+
+pub proof fn eq_of_beq<A: LawfulBEq>(x: A, y: A)
+    requires h: A::beq(x, y) == Bool::true
+    ensures x == y
+by { exact(A::eq_of_beq(x, y, h)) }
+
+pub proof fn beq_iff_eq<A: LawfulBEq>(x: A, y: A)
+    ensures A::beq(x, y) == Bool::true <-> x == y
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(eq_of_beq(x, y, h))
+    intro(e)
+    exact(beq_of_eq(x, y, e))
+}
+
+proof fn bool_beq_ft()
+    ensures Bool::beq(Bool::false, Bool::true) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn bool_beq_tf()
+    ensures Bool::beq(Bool::true, Bool::false) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn bool_eq_of_beq_imp(x: Bool, y: Bool)
+    ensures Bool::beq(x, y) == Bool::true -> x == y
+by {
+    apply(Or::elim, Bool::dichotomy(x))
+    intro(xf)
+    rw(xf)
+    apply(Or::elim, Bool::dichotomy(y))
+    intro(yf)
+    rw(yf)
+    intro(hff)
+    exact(Eq::refl(Bool::false))
+    intro(yt)
+    rw(yt, bool_beq_ft)
+    intro(hft)
+    exact(hft)
+    intro(xt)
+    rw(xt)
+    apply(Or::elim, Bool::dichotomy(y))
+    intro(yf2)
+    rw(yf2, bool_beq_tf)
+    intro(htf)
+    exact(Eq::symm(htf))
+    intro(yt2)
+    rw(yt2)
+    intro(htt)
+    exact(Eq::refl(Bool::true))
+}
+
+pub proof fn bool_eq_of_beq(x: Bool, y: Bool)
+    requires h: Bool::beq(x, y) == Bool::true
+    ensures x == y
+by { exact(bool_eq_of_beq_imp(x, y, h)) }
+
+pub proof fn false_and(y: Bool)
+    ensures Bool::and(Bool::false, y) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+pub proof fn true_and(y: Bool)
+    ensures Bool::and(Bool::true, y) == y
+by { exact(Eq::refl(y)) }
+
+pub proof fn and_eq_true_imp(x: Bool, y: Bool)
+    ensures Bool::and(x, y) == Bool::true -> (x == Bool::true && y == Bool::true)
+by {
+    apply(Or::elim, Bool::dichotomy(x))
+    intro(xf)
+    rw(xf, false_and(y))
+    intro(hf)
+    exact(False::elim(Bool::false_ne_true(hf)))
+    intro(xt)
+    rw(xt, true_and(y))
+    intro(ht)
+    exact(And::intro(Eq::refl(Bool::true), ht))
+}
+
 pub proof fn add_zero(n: Nat) ensures n + 0 == n
 by { simp_only() }
 

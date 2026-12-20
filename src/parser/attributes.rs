@@ -5,6 +5,7 @@ pub(super) struct Attributes<'a> {
     pub disabled_by: Option<&'a str>,
     pub derive_clone: bool,
     pub derive_copy: bool,
+    pub structural: super::StructuralDerives,
     pub test: bool,
     pub ignore: bool,
     pub expected_error: Option<&'a str>,
@@ -48,6 +49,7 @@ impl<'a> Grammar<'_, 'a> {
             if attrs.unknown.is_some()
                 || attrs.derive_clone
                 || attrs.derive_copy
+                || attrs.structural.any()
                 || attrs.test
                 || attrs.tile
                 || attrs.no_alloc
@@ -108,6 +110,7 @@ impl<'a> Grammar<'_, 'a> {
         if attrs.disabled_by.is_none()
             && (attrs.derive_clone
                 || attrs.derive_copy
+                || attrs.structural.any()
                 || attrs.test
                 || attrs.ignore
                 || attrs.expected_error.is_some()
@@ -165,6 +168,9 @@ impl<'a> Grammar<'_, 'a> {
                         let flag = match path.as_slice() {
                             ["Clone"] | ["std", "clone", "Clone"] => &mut attrs.derive_clone,
                             ["Copy"] | ["std", "marker", "Copy"] => &mut attrs.derive_copy,
+                            ["PartialEq"] | ["std", "cmp", "PartialEq"] => &mut attrs.structural.partial_eq,
+                            ["Eq"] | ["std", "cmp", "Eq"] => &mut attrs.structural.eq,
+                            ["Hash"] | ["std", "hash", "Hash"] => &mut attrs.structural.hash,
                             _ => {
                                 return Err(
                                     self.error(&format!("unsupported derive {}", path.join("::")))

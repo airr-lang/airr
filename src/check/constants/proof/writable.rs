@@ -59,6 +59,26 @@ impl Project<'_> {
         owner: usize,
         f: &Function<'_>,
     ) -> Result<bool, Diagnostic> {
+        if !self.is_context_helper(owner, f)? {
+            return Ok(false);
+        }
+        // A by-block supplies proof terms only. Ordinary const callers and
+        // named callbacks can also pass typed configuration values.
+        if !f.takes_proof_list()
+            && f.parameters[1..]
+                .iter()
+                .any(|a| !matches!(&a.ty, Some(TypeName::Named(n)) if n == "Expr"))
+        {
+            return Err(context_signature_error(f.pos));
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn is_context_helper(
+        &self,
+        owner: usize,
+        f: &Function<'_>,
+    ) -> Result<bool, Diagnostic> {
         if !f.const_only
             || f.generics.contains(&"ProofContext")
             || !matches!(f.parameters.first().and_then(|p| p.ty.as_ref()), Some(TypeName::Named(n)) if n == "ProofContext")
@@ -87,22 +107,22 @@ impl Project<'_> {
             || f.raises.is_some()
             || f.infer_raises
             || f.return_origins.is_reference()
-            || f.parameters[1..].iter().any(|a| {
-                a.mutable
-                    || a.reference
-                    || a.default.is_some()
-                    || (!f.takes_proof_list()
-                        && !matches!(&a.ty, Some(TypeName::Named(n)) if n=="Expr"))
-            })
+            || f.parameters[1..]
+                .iter()
+                .any(|a| a.mutable || a.reference || a.default.is_some() || a.ty.is_none())
         {
-            return Err(Diagnostic::new(
-                "TypeError",
-                f.pos,
-                "expected const fn name(mut ctx: ProofContext, ...) -> Result<Null, ProofError> with Expr arguments or one Vec<Expr>",
-            ));
+            return Err(context_signature_error(f.pos));
         }
         Ok(true)
     }
+}
+
+fn context_signature_error(pos: Position) -> Diagnostic {
+    Diagnostic::new(
+        "TypeError",
+        pos,
+        "expected const fn name(mut ctx: ProofContext, ...) -> Result<Null, ProofError> with Expr arguments or one Vec<Expr>",
+    )
 }
 
 impl Compiler<'_, '_> {
@@ -201,8 +221,19 @@ impl Compiler<'_, '_> {
             "apply" => (Apply, Ty::Null),
             "apply_inferred" => (ApplyInferred, Ty::Null),
             "rewrite" => (Rewrite, Ty::Bool),
+            "simp_rule" => (SimpRule, Ty::Bool),
+            "is_simp_rule" => (IsSimpRule, Ty::Bool),
+            "index_rules" => (IndexRules, Ty::Null),
+            "search_node" => (
+                SearchNode,
+                Ty::Struct(RecordType::tuple(vec![Ty::I64, Ty::Vector(Element::I64)])),
+            ),
+            "resume_node" => (ResumeNode, Ty::Null),
             "simplify" => (Simplify, Ty::Bool),
             "same_target" => (SameTarget, Ty::Bool),
+            "same_goals" => (SameGoals, Ty::Bool),
+            "same_rule" => (SameRule, Ty::Bool),
+            "has_mvars" => (HasMVars, Ty::Bool),
             "close_main_goal" => (Close, Ty::Null),
             "done" => (Done, Ty::Null),
             "fail" if is_meta => (Fail, Ty::Vector(Element::Struct(mvar()))),
@@ -211,6 +242,8 @@ impl Compiler<'_, '_> {
             "restore" => (Restore, Ty::Null),
             "focus"
             | "focus_and_done"
+            | "intros_and_done"
+            | "search_tree"
             | "all_goals"
             | "or_else"
             | "lift_meta_tactic"
@@ -377,6 +410,8 @@ pub(in crate::check::constants) fn operation(
     let args: Vec<_> = args.iter().map(|&i| &values[i]).collect();
     let mut ctx = ctx.borrow_mut();
     budget.charge(ctx.work(op), step.pos)?;
+    ctx.check_search(op, values)
+        .map_err(|e| error(e.to_string()))?;
     let hint = match op {
         ProofOp::FailWithWorker => {
             hints::suggestion(&args, &budget.search).map_err(|e| error(e.to_string()))?

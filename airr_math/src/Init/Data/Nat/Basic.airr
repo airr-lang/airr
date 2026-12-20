@@ -18,6 +18,23 @@ by { trivial() }
 pub proof fn succ_eq_add_one(n: Nat) ensures Nat::succ(n) == n + 1
 by { rw(add_one(n)) }
 
+pub proof fn beq_succ_succ(x: Nat, y: Nat)
+    ensures Nat::beq(Nat::succ(x), Nat::succ(y)) == Nat::beq(x, y)
+by { exact(Eq::refl(Nat::beq(x, y))) }
+
+pub proof fn beq_refl(x: Nat) ensures Nat::beq(x, x) == Bool::true
+by {
+    induction(x) {
+        zero => { exact(Eq::refl(Bool::true)) },
+        succ(n, ih) => { rw(beq_succ_succ(n, n), ih) },
+    }
+}
+
+pub proof fn eq_of_beq(x: Nat, y: Nat)
+    requires h: Nat::beq(x, y) == Bool::true
+    ensures x == y
+by { exact(Nat::eq_of_beq_eq_true(y, h)) }
+
 # A successor compared with zero computes to false for any predecessor.
 const fn beq_false(mut ctx: ProofContext, ne: Expr, beq: Expr, n: Expr, h: Expr)
     -> Result<Null, ProofError> {

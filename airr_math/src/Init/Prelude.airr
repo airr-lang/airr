@@ -5,6 +5,18 @@ use crate::Init::Data::Nat::Basic::{
 }
 use crate::Init::Data::Nat::Div::Basic::zero_mod
 
+#[cfg(feature = "mathlib")]
+pub mod Function {
+    pub fn const_fn<α, β>(a: α, b: β) -> α { a }
+}
+
+#[cfg(feature = "mathlib")]
+pub mod Prod {
+    pub fn mk<α, β>(a: α, b: β) -> (α, β) { (a, b) }
+    pub fn fst<α, β>(p: (α, β)) -> α { p.0 }
+    pub fn snd<α, β>(p: (α, β)) -> β { p.1 }
+}
+
 pub trait Zero {
     fn zero() -> Self
 }
@@ -20,6 +32,28 @@ pub trait Add {
 pub trait Mul {
     fn mul(x: Self, y: Self) -> Self
 }
+
+pub trait BEq {
+    fn beq(a: Self, b: Self) -> bool
+}
+
+proof impl BEq for Nat { beq = Nat::beq }
+proof impl BEq for Bool { beq = Bool::beq }
+proof impl BEq for UInt64 { beq = UInt64::beq }
+proof impl<A: BEq> BEq for List<A> { beq = List::beq(A::beq) }
+proof impl<A: BEq> BEq for Option<A> { beq = Option::beq(A::beq) }
+proof impl<A: BEq, B: BEq> BEq for (A, B) { beq = Prod::beq(A::beq, B::beq) }
+
+pub trait Hashable {
+    fn hash(x: Self) -> UInt64
+}
+
+proof impl Hashable for Nat { hash = UInt64::ofNat }
+proof impl Hashable for Bool { hash = Bool::hash }
+proof impl Hashable for UInt64 { hash = UInt64::hash }
+proof impl<A: Hashable> Hashable for List<A> { hash = List::hash(A::hash) }
+proof impl<A: Hashable> Hashable for Option<A> { hash = Option::hash(A::hash) }
+proof impl<A: Hashable, B: Hashable> Hashable for (A, B) { hash = Prod::hash(A::hash, B::hash) }
 
 pub mod Eq {
     pub proof fn subst<A: Sort(_)>(implicit a: A, implicit b: A, p: fn(A) -> Prop)

@@ -1,8 +1,7 @@
 use super::{Step, Ty, VectorStorage, rust_type};
 use crate::value::{TensorBackend, TensorKind, TensorOp, TileBins};
 
-// Named AirR records use tuples in the generated host. Keep names on disk
-// and reconstruct a fresh tuple only after validating the whole checkpoint.
+// Rebuild the original record only after validating the whole checkpoint.
 fn checkpoint(ty: &Ty, state: &str, path: usize, load: bool) -> String {
     fn walk(
         ty: &Ty,
@@ -31,10 +30,11 @@ fn checkpoint(ty: &Ty, state: &str, path: usize, load: bool) -> String {
                     } else {
                         format!("{key}.{}", f.name)
                     };
-                    walk(&f.ty, &format!("{expr}.{i}"), &name, schema, fields)
+                    let field = super::aggregates::field(record, i);
+                    walk(&f.ty, &format!("{expr}.{field}"), &name, schema, fields)
                 })
                 .collect();
-            return super::tuple(items);
+            return super::aggregates::construct(record, items);
         }
         fields.push(format!("({key:?}, &{expr})"));
         format!("_snapshot.field({key:?}, &{expr})?")

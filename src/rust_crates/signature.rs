@@ -89,6 +89,8 @@ pub(crate) struct RustFunction {
     pub(crate) constructor: bool,
     pub(crate) retain_str_inputs: bool,
     pub(crate) body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) body_span: Option<(crate::diagnostic::Position, std::ops::Range<usize>)>,
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) display: String,
@@ -1401,6 +1403,7 @@ pub(super) fn exports(
             constructor,
             retain_str_inputs: false,
             body: None,
+            body_span: None,
             name: full.clone(),
             path: rust_path(&full),
             display: format!("{target}::{full}"),

@@ -115,7 +115,7 @@ impl Project<'_> {
         actual: Option<&Ty>,
         bindings: &mut HashMap<String, Ty>,
     ) -> Result<(), Diagnostic> {
-        let writable = self.is_context_strategy(owner, f)?;
+        let writable = self.is_context_helper(owner, f)?;
         let meta = self.is_meta_tactic(owner, f)?;
         if writable || meta || self.is_goal_strategy(owner, f)? {
             let input = Ty::Struct(if meta {

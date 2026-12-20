@@ -68,12 +68,17 @@ pub(super) fn int_power(m: &mut Terms) -> Result<()> {
     m.signature("Int.instNatPow", 10, &[])
 }
 
-fn positive_factor(m: &mut Terms) -> Result<()> {
-    // The exported statement uses k > 0 for the final premise.
+pub(super) fn greater_than(m: &mut Terms) -> Result<()> {
     let [v0, v1, v2, v3] = m.vars();
     decl!(m, def "GT.gt" [u] [(sort (succ u)) ("LT" [u] v0) v1 v2] (sort 0) =>
         ("LT.lt" [u] v3 v2 v0 v1));
     m.signature("GT.gt", 1, &["?α", "@self", ARROW, ARROW])?;
+    m.definition_body("GT.gt", &["?α", &scoped("@inst", 96_198_867, 3), "a", "b"])
+}
+
+fn positive_factor(m: &mut Terms) -> Result<()> {
+    // The exported statement uses k > 0 for the final premise.
+    let [_, v1] = m.vars();
     let nat = term!(m, "Nat");
     let zero = m.numeral(nat, "0");
     let gt = term!(m,("GT.gt" [0] nat "instLTNat" v1 zero));

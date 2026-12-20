@@ -5,7 +5,10 @@ edition = "2024"
 ---
 use std::{env, io, path::Path, process::Command};
 
-fn wasm() -> io::Result<()> {
+fn wasm(ts: bool) -> io::Result<()> {
+    // The Pages editor imports preview_ts. Standalone bindings opt in with --ts.
+    let website = Path::new("playground/package.json").try_exists()?;
+    let features = if website || ts { "wasm,ts" } else { "wasm" };
     let status = Command::new("cargo")
         .args([
             "+nightly-2026-12-13",
@@ -15,7 +18,8 @@ fn wasm() -> io::Result<()> {
             "--lib",
             "--crate-type=cdylib",
             "--no-default-features",
-            "--features=wasm",
+            "--features",
+            features,
             "--target=wasm32-unknown-unknown",
             "--target-dir=target",
             // Wasm has no stacker. Reserve 8 MiB for recursive checks and
@@ -29,7 +33,6 @@ fn wasm() -> io::Result<()> {
     if !status.success() {
         return Err(io::Error::other(format!("Cargo returned {status}")));
     }
-    let website = Path::new("playground/package.json").try_exists()?;
     // Keep compiler inputs separate from Vite's output, which it replaces.
     let package = if website {
         "target/web-compiler"
@@ -76,25 +79,30 @@ fn main() -> io::Result<()> {
     let mut profile = None;
     let mut lsp = true;
     let mut query = true;
+    let mut ts = false;
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "--no-lsp" if lsp => lsp = false,
             "--no-query" if query => query = false,
+            "--ts" if !ts => ts = true,
             "core" | "cuda" | "pjrt" | "full" | "mlir" | "wasm" if profile.is_none() => {
                 profile = Some(arg)
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full|wasm] [--no-lsp] [--no-query]",
+                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full|wasm] [--ts] [--no-lsp] [--no-query]",
                 ));
             }
         }
     }
     let profile = profile.as_deref().unwrap_or("core");
     if profile == "wasm" {
-        return wasm();
+        return wasm(ts);
     }
     let mut features = profile.to_owned();
+    if ts {
+        features.push_str(",ts");
+    }
     if lsp {
         features.push_str(",lsp");
     }

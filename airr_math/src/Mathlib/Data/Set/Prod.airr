@@ -1,0 +1,38 @@
+use std::proof::rfl
+use crate::Init::Prelude::Prod::{fst, snd}
+use crate::Init::Core::Prod::map
+use crate::Mathlib::Logic::Function::Defs::diag
+
+pub proof fn prod_preimage_eq<α: Type(_), β: Type(_), γ: Type(_), δ: Type(_)>(
+    implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(γ) -> α, implicit g: fn(δ) -> β,
+)
+    ensures Set::prod(inverse_image(f, s), inverse_image(g, t)) == Set::ofPred(α = (γ, δ), (|p| member((f(fst(p)), g(snd(p))), Set::prod(s, t))))
+by { rfl() }
+
+pub proof fn prod_preimage_left<α: Type(_), β: Type(_), γ: Type(_)>(
+    implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(γ) -> α,
+)
+    ensures Set::prod(inverse_image(f, s), t) == Set::ofPred(α = (γ, β), (|p| member((f(fst(p)), snd(p)), Set::prod(s, t))))
+by { rfl() }
+
+pub proof fn prod_preimage_right<α: Type(_), β: Type(_), δ: Type(_)>(
+    implicit s: Set<α>, implicit t: Set<β>, implicit g: fn(δ) -> β,
+)
+    ensures Set::prod(s, inverse_image(g, t)) == Set::ofPred(α = (α, δ), (|p| member((fst(p), g(snd(p))), Set::prod(s, t))))
+by { rfl() }
+
+pub proof fn preimage_prod_map_prod<α: Type(_), β: Type(_), γ: Type(_), δ: Type(_)>(
+    f: fn(α) -> β, g: fn(γ) -> δ, s: Set<β>, t: Set<δ>,
+)
+    ensures Set::ofPred(α = (α, γ), (|p| member(map(f, g, p), Set::prod(s, t)))) == Set::prod(inverse_image(f, s), inverse_image(g, t))
+by { rfl() }
+
+pub proof fn mk_preimage_prod<α: Type(_), β: Type(_), γ: Type(_)>(
+    implicit s: Set<α>, implicit t: Set<β>, f: fn(γ) -> α, g: fn(γ) -> β,
+)
+    ensures Set::ofPred(α = γ, (|p| member((f(p), g(p)), Set::prod(s, t)))) == inter(inverse_image(f, s), inverse_image(g, t))
+by { rfl() }
+
+pub proof fn diag_preimage_prod<α: Type(_)>(s: Set<α>, t: Set<α>)
+    ensures Set::ofPred(α = α, (|p| member(diag(p), Set::prod(s, t)))) == inter(s, t)
+by { rfl() }

@@ -42,6 +42,8 @@ mod rewrites;
 mod rust_crates;
 #[cfg(feature = "frontend")]
 mod storage;
+#[cfg(feature = "ts")]
+pub mod ts;
 
 // Only the native compiler can grow the stack across recursive parser/checker calls.
 #[cfg(feature = "frontend")]

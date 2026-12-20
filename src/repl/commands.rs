@@ -49,7 +49,7 @@ pub(super) fn query(index: Option<&Completions>, source: &str) -> Result<Option<
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Eval,
     Load,
     Time,
@@ -96,6 +96,12 @@ pub(super) fn input(source: &str) -> Result<(Mode, Cow<'_, str>)> {
 }
 
 impl Mode {
+    pub(crate) const REPEATS: u32 = 10;
+
+    pub(crate) fn timed(self) -> bool {
+        matches!(self, Self::Time | Self::TimeIt)
+    }
+
     /// The generated code runs inside the existing cell, after compilation and
     /// binding restoration. Borrow results so timing a variable cannot move it.
     pub(super) fn prepare(self, cell: &mut PreparedCell) -> Result<()> {
@@ -124,18 +130,19 @@ let __repl_elapsed = __repl_start.elapsed();
                     ));
                     cell.expression = Some("*__repl_value".into());
                 } else {
+                    let runs = Self::REPEATS;
                     cell.statements.push_str(&format!(
                         r#"
 let mut __repl_total = ::std::time::Duration::ZERO;
 let mut __repl_min = ::std::time::Duration::MAX;
-for _ in 0..10 {{
+for _ in 0..{runs} {{
     let __repl_start = ::std::time::Instant::now();
     ::std::hint::black_box(&({expr}));
     let __repl_elapsed = __repl_start.elapsed();
     __repl_total += __repl_elapsed;
     __repl_min = __repl_min.min(__repl_elapsed);
 }}
-::std::eprintln!("10 runs, min: {{:?}}, mean: {{:?}}", __repl_min, __repl_total / 10);
+::std::eprintln!("{runs} runs, min: {{:?}}, mean: {{:?}}", __repl_min, __repl_total / {runs});
 "#
                     ));
                 }

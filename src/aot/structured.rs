@@ -14,6 +14,7 @@ pub(super) use airr::identifier::ident;
 mod parallel;
 mod places;
 mod projections;
+mod compat_queues;
 mod refinements;
 mod python;
 mod repl;
@@ -125,7 +126,7 @@ enum Binding {
     },
     Place {
         owner: String,
-        code: String,
+        place: Place,
         ty: Ty,
     },
     SlicePlace {
@@ -136,6 +137,37 @@ enum Binding {
         read: Position,
         saved: String,
     },
+}
+
+// Keep a saved subscript separate so a call can borrow disjoint elements
+// together without reconstructing their indices from Rust source.
+#[derive(Clone)]
+enum Place {
+    Fixed(String),
+    Text(String),
+    Element {
+        base: String,
+        index: String,
+        fields: String,
+    },
+}
+
+impl Place {
+    fn code(&self) -> String {
+        match self {
+            Self::Fixed(code) | Self::Text(code) => code.clone(),
+            Self::Element { base, index, fields } => format!("{base}[{index}]{fields}"),
+        }
+    }
+
+    fn read(&self, ty: Ty) -> Value {
+        Value {
+            code: self.code(),
+            ty,
+            local: true,
+            fallible: false,
+        }
+    }
 }
 
 // A per-call reborrow must refer to the defining local even if a match arm
@@ -194,22 +226,11 @@ impl Binding {
                 local: true,
                 fallible: false,
             })),
-            Self::Place { code, ty, .. } if rust_copy(ty) => {
-                Some(Operand::Value(Value {
-                    code: code.clone(),
-                    ty: ty.clone(),
-                    local: true,
-                    fallible: false,
-                }))
-            }
-            Self::Place {
-                code,
-                ty: Ty::String,
-                ..
-            } => Some(Operand::Value(Value::new(
-                format!("({code}).clone()"),
-                Ty::String,
-            ))),
+            Self::Place { place: Place::Text(code), .. } => Some(Operand::BorrowedStr {
+                value: Value::new(code, Ty::String),
+                stable: true,
+            }),
+            Self::Place { place, ty, .. } => Some(Operand::Alias(place.clone(), ty.clone())),
             Self::SlicePlace { ty, .. } => {
                 Some(Operand::BorrowedSlice(Value::new(name, ty.clone())))
             }
@@ -274,6 +295,13 @@ struct Value {
 }
 
 impl Value {
+    fn with_setup(mut self, setup: &str) -> Self {
+        if !setup.is_empty() {
+            self.code = format!("{{\n{}}}", indent(&format!("{setup}{}", self.code)));
+        }
+        self
+    }
+
     fn new(code: impl Into<String>, ty: Ty) -> Self {
         Self {
             code: code.into(),
@@ -304,6 +332,7 @@ enum Operand<'p, 'a> {
         writable: bool,
     },
     Value(Value),
+    Alias(Place, Ty),
     Text(&'p str),
     Cursor(Cursor),
     // A named cursor with later reads can be advanced in place by mutating methods.
@@ -358,6 +387,13 @@ enum Operand<'p, 'a> {
 }
 
 impl Operand<'_, '_> {
+    fn place_or_value(self) -> Option<Value> {
+        match self {
+            Self::Alias(place, ty) => Some(place.read(ty)),
+            other => other.value(),
+        }
+    }
+
     // The checker proved a static source. Converting an owned local with
     // String::as_str would instead produce a borrow of the current stack frame.
     fn static_str(self) -> Option<Value> {
@@ -375,7 +411,7 @@ impl Operand<'_, '_> {
         if let Self::BorrowedStr { value, stable } = self {
             return Some((value, stable));
         }
-        let value = self.value()?;
+        let value = self.place_or_value()?;
         if matches!(&value.ty, Ty::Struct(s) if s.is_borrow() && s.0.arguments[0] == Ty::String) {
             return Some((value, true));
         }
@@ -410,7 +446,7 @@ impl Operand<'_, '_> {
                 local: false,
                 fallible: true,
             }),
-            other => other.value(),
+            other => other.place_or_value(),
         }
     }
 
@@ -418,6 +454,10 @@ impl Operand<'_, '_> {
         match self {
             Self::ObjectSelf(ty, _) => Some(Value { code: "(*self)".into(), ty, local: true, fallible: false }),
             Self::Value(v) => Some(v),
+            Self::Alias(place, ty) if rust_copy(&ty) => Some(place.read(ty)),
+            Self::Alias(place, Ty::String) => {
+                Some(Value::new(format!("({}).clone()", place.code()), Ty::String))
+            }
             Self::Text(text) => Some(Value::new(format!("{text:?}.to_owned()"), Ty::String)),
             Self::BorrowedStr { value, .. } => Some(Value {
                 code: format!("{}.to_owned()", value.receiver()),
@@ -584,6 +624,16 @@ fn place_root<'s>(node: &'s Expr<'_>) -> Option<&'s str> {
     }
 }
 
+fn writes_receiver(method: &str) -> bool {
+    matches!(
+        method,
+        "entry" | "insert" | "remove" | "as_mut" | "get_mut" | "first_mut" | "last_mut" | "windows_mut"
+            | "push" | "pop" | "clear" | "sort" | "swap" | "random" | "uniform" | "randrange" | "randint"
+            | "push_front" | "push_back" | "pop_front" | "pop_back"
+            | "choice" | "sample" | "shuffle" | "extend_from_slice"
+    )
+}
+
 impl Usage<'_> {
     fn block(&mut self, stmts: &[Statement<'_>]) {
         let mut declarations = Vec::new();
@@ -631,10 +681,16 @@ impl Usage<'_> {
             match node {
                 Expr::Call { arguments, .. } | Expr::Method { arguments, .. } | Expr::Invoke(arguments) => {
                     let mut end = i;
-                    for arg in arguments.iter().rev() {
+                    // A $method receiver is stored as the first ArgumentValue,
+                    // outside the explicit argument list.
+                    let receiver = match node {
+                        Expr::Method { name, .. } if writes_receiver(name) => Some(true),
+                        _ => None,
+                    };
+                    for write in arguments.iter().rev().map(|arg| arg.access == Access::Mut).chain(receiver) {
                         let Some((Expr::ArgumentValue(len), _)) = end.checked_sub(1).and_then(|n| nodes.get(n)) else { break };
                         let Some(start) = end.checked_sub(1 + len) else { break };
-                        if arg.access == Access::Mut && let Some(name) = place_root(&nodes[start].0) {
+                        if write && let Some(name) = place_root(&nodes[start].0) {
                             *self.writes.entry(name.into()).or_default() += 1;
                         }
                         end = start;
@@ -650,27 +706,7 @@ impl Usage<'_> {
                 Expr::Callee { name, dotted: true } => {
                     if let Some((receiver, method)) = name.split_once("::") {
                         *self.reads.entry(receiver.to_owned()).or_default() += 1;
-                        if matches!(
-                            method.rsplit("::").next().unwrap(),
-                            "entry"
-                                | "insert"
-                                | "remove"
-                                | "as_mut"
-                                | "get_mut"
-                                | "first_mut"
-                                | "windows_mut"
-                                | "push"
-                                | "sort"
-                                | "swap"
-                                | "random"
-                                | "uniform"
-                                | "randrange"
-                                | "randint"
-                                | "choice"
-                                | "sample"
-                                | "shuffle"
-                                | "extend_from_slice"
-                        ) {
+                        if writes_receiver(method.rsplit("::").next().unwrap()) {
                             *self.writes.entry(receiver.to_owned()).or_default() += 1;
                         }
                     }
@@ -788,6 +824,9 @@ pub(super) fn source(
     entry: Option<&str>,
     inputs: &[Ty],
 ) -> Option<Source> {
+    if checked.needs_key_impls(project) {
+        return None;
+    }
     // Entry checks live in the checked program, outside the user's main body.
     if checked.steps.iter().any(|step| {
         matches!(
@@ -1094,7 +1133,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     } else if self.module_copy(ty) {
                         "#[derive(Clone, Copy)]\npub(super) "
                     } else { "" };
-                    let code = format!("{location}\n{attrs}struct {name} {body}\n");
+                    let structural = decl.structural.rust();
+                    let code = format!("{location}\n{structural}{attrs}struct {name} {body}\n");
                     self.definitions.items.borrow_mut().insert(key, Some((code, false)));
                 }
                 Some(name.into())
@@ -1106,7 +1146,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 if !decl.positional || !s.0.fields.iter().all(|f|rust_copy(&f.ty)){return None;}
                 if self.definitions.layouts.borrow_mut().insert(name.into(),ty.clone()).is_some_and(|other| other!=*ty){return None;}
                 let fields=s.0.fields.iter().map(|f|self.rust_type(&f.ty)).collect::<Option<Vec<_>>>()?;
-                self.definitions.items.borrow_mut().insert(format!("#record {name}"),Some((format!("{}\n#[derive(Clone, Copy)]\nstruct {name}({});\n",self.project.source_comment(self.module,decl.pos),fields.join(", ")),false)));
+                self.definitions.items.borrow_mut().insert(format!("#record {name}"),Some((format!("{}\n{}#[derive(Clone, Copy)]\nstruct {name}({});\n",self.project.source_comment(self.module,decl.pos),decl.structural.rust(),fields.join(", ")),false)));
                 Some(name.into())
             }
             Ty::Enum(e) if e.0.module == self.project.modules[self.module].identity => {
@@ -1151,6 +1191,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
             Ty::Struct(s) if s.is_borrow() && s.0.arguments[0] == Ty::String => Some("&str".into()),
             Ty::Struct(s) if s.is_borrow() => Some(format!("&{}", self.rust_type(&s.0.arguments[0])?)),
             Ty::Vector(e) if native_vector(ty) => Some(format!("Vec<{}>", self.rust_type(&e.ty())?)),
+            Ty::Struct(s) if self.project.record_dependency_sites && compat_queues::matches(s) => self.compat_queues_type(s),
             Ty::Struct(s) if self.project.record_dependency_sites => self.imported_record(s),
             _ => None,
         }
@@ -1228,13 +1269,19 @@ impl<'p, 'a> Emitter<'p, 'a> {
         Some(&module.file.structs[index])
     }
 
-    fn enum_declaration(&self, name: &str, e: &crate::value::EnumType, view: bool) -> Option<String> {
+    fn enum_declaration(
+        &self,
+        name: &str,
+        e: &crate::value::EnumType,
+        view: bool,
+    ) -> Option<String> {
         let (Item::Enum(m, i), _) = self.project.direct(self.module, name)? else { return None };
         let location = self.project.source_comment(m, self.project.modules[m].file.enums[i].pos);
+        let structural = self.project.modules[m].file.enums[i].structural.rust();
         let mut decl = if view {
-            format!("{location}\n#[derive(Clone, Copy)]\npub(super) enum {name}<'src> {{\n")
+            format!("{location}\n{structural}#[derive(Clone, Copy)]\npub(super) enum {name}<'src> {{\n")
         } else {
-            format!("{location}\npub(super) enum {name} {{\n")
+            format!("{location}\n{structural}pub(super) enum {name} {{\n")
         };
         for variant in &e.0.variants {
             let tag = ident(&variant.name)?;
@@ -1390,7 +1437,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 let slice = parameter_name(&plan.slice)?;
                 scope.insert(param.name.into(), Binding::Place {
                     owner: slice.into(),
-                    code: format!("({slice}.len() as i64)"),
+                    place: Place::Fixed(format!("({slice}.len() as i64)")),
                     ty: Ty::I64,
                 });
                 continue;
@@ -1487,7 +1534,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 n.into(),
                 Binding::Place {
                     owner: source.into(),
-                    code: format!("({}.len() as i64)", parameter_name(source)?),
+                    place: Place::Fixed(format!("({}.len() as i64)", parameter_name(source)?)),
                     ty: Ty::I64,
                 },
             );
@@ -2259,10 +2306,15 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 let dest = self.expression(&s.destination, scope, true, repeated)?;
                 let value = operand.value()?;
                 match dest {
+                    Operand::Alias(place, ty) if ty == value.ty && self.can_consume(&value, repeated) => {
+                        fallible |= value.fallible;
+                        writeln!(text, "{} = {};", place.code(), value.code).ok()?;
+                        continue;
+                    }
                     Operand::Value(field) if field.ty == value.ty
                         && match &s.destination[..] {
                             [(Expr::Name(base), _), (Expr::Field(_), _)] => {
-                                matches!(scope.get(base.as_str()), Some(Binding::Indirect { mutable: true, .. }))
+                                field.local && matches!(scope.get(base.as_str()), Some(Binding::Indirect { mutable: true, .. } | Binding::Value(_)))
                             }
                             [(Expr::Name(base), _), (Expr::IndexBase(_), _), .., (Expr::Index { range: false }, pos)] => {
                                 matches!(scope.get(base.as_str()), Some(Binding::Indirect { mutable: true, .. }))
@@ -2492,7 +2544,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         writeln!(text, "let mut {name} = {xs}.as_mut_slice();").ok()?;
                         scope.insert(name.into(), Binding::Place {
                             owner: xs.into(),
-                            code: format!("({name}.len() as i64)"),
+                            place: Place::Fixed(format!("({name}.len() as i64)")),
                             ty: Ty::I64,
                         });
                     } else if pos == plan.update {
@@ -2528,7 +2580,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 }
                 let declared = match scope.get(name) {
                     Some(Binding::Value(old)) if *old == value.ty => String::new(),
-                    Some(Binding::Place { code, ty, .. }) if *ty == value.ty => code.clone(),
+                    Some(Binding::Place { place, ty, .. }) if *ty == value.ty => place.code(),
                     Some(_) => return None,
                     None => {
                         if repeated {

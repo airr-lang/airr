@@ -1,5 +1,11 @@
 # Pointwise proofs avoid function extensionality.
 
+#[cfg(feature = "mathlib")]
+pub fn curry<α, β, φ, F: Fn((α, β)) -> φ>(f: F, a: α, b: β) -> φ { f((a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub fn uncurry<α, β, φ, F: Fn(α, β) -> φ>(f: F, p: (α, β)) -> φ { f(p.0, p.1) }
+
 pub mod LeftInverse {
     pub proof fn injective<A: Type, B: Type>(f: fn(A) -> B, g: fn(B) -> A)
         requires undo: forall |x: A| g(f(x)) == x

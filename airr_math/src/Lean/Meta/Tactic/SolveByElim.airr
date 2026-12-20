@@ -1,4 +1,4 @@
-# Close only the current goal by a local hypothesis or reflexivity.
+# Close the current goal by a local hypothesis, True.intro or reflexivity.
 pub const fn trivial(mut ctx: ProofContext) -> Result<Null, ProofError> {
     target := ctx.get_main_target()?
     match ctx.find_local_decl_with_type(target)? {
@@ -7,7 +7,13 @@ pub const fn trivial(mut ctx: ProofContext) -> Result<Null, ProofError> {
     }
     let (a, b) = match target.as_eq() {
         Ok(sides) => sides,
-        Err(_) => return ctx.fail("no matching local hypothesis"),
+        Err(_) => {
+            proof := ctx.mk_const("True::intro")?
+            if ctx.is_def_eq(target, ctx.infer_type(proof)?)? {
+                return ctx.close_main_goal(proof)
+            }
+            return ctx.fail("no matching local hypothesis")
+        },
     }
     if !ctx.is_def_eq(a, b)? {
         return ctx.fail("no local proof and the sides are not definitionally equal")

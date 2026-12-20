@@ -1,7 +1,8 @@
 //! Source identity and name resolution for proof-only declarations.
 use super::*;
 use airr_proof_ir::{
-    Claim, ClaimEvidence, EquationEvidence, Pending, ProofCall, ProofPath, ProofSource, StepKind,
+    Claim, ClaimEvidence, EquationEvidence, ListIndexKind, Pending, ProofCall, ProofPath, ProofSource,
+    StepKind,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
@@ -11,6 +12,8 @@ pub(crate) struct ResolvedClaim<'a> {
     order: Vec<(String, Claim<'a>)>,
     owners: HashMap<String, (usize, usize)>,
     folds: BTreeMap<String, airr_proof_ir::NatDefinition>,
+    #[cfg(feature = "compiler")]
+    definitions: BTreeMap<String, usize>,
     #[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "only workspace caching reads this flag"))]
     reusable: bool,
 }
@@ -183,6 +186,8 @@ impl ContextUses {
                     match method {
                         "focus"
                         | "focus_and_done"
+                        | "intros_and_done"
+                        | "search_tree"
                         | "all_goals"
                         | "or_else"
                         | "lift_meta_tactic"
@@ -218,6 +223,15 @@ impl ContextUses {
                             self.polynomial = true;
                         }
                         "nat_linear_rows"
+                        | "same_goals"
+                        | "index_rules"
+                        | "search_node"
+                        | "resume_node"
+                        | "simp_rule"
+                        | "is_simp_rule"
+                        | "same_rule"
+                        | "has_mvars"
+                        | "apply_inferred"
                         | "get_local_decls"
                         | "get_local_instances"
                         | "infer_type"
@@ -302,6 +316,41 @@ impl<'a> Project<'a> {
     }
 
     pub(crate) fn resolve_claim(&self, owner: usize, index: usize) -> Result<ResolvedClaim<'a>> {
+        // A tactic can change both operands and even the comparison type.
+        // Discover the type at the actual application site before closing
+        // dependencies and computing the cache key for the checked proof.
+        let mut domains = HashMap::new();
+        loop {
+            let claim = self.resolve_with_domains(owner, index, &domains)?;
+            if !claim.order.iter().any(|(_, c)| {
+                c.terms().any(ProofPath::is_instance_request)
+            }) {
+                return Ok(claim);
+            }
+            let Err(error) = self.build_claim_inner(&claim, true) else {
+                return Ok(claim);
+            };
+            let Some(request) = error.downcast_ref::<airr_proof_ir::ComparisonRequest>() else {
+                // Replay genuine failures with the normal diagnostics and editor events.
+                return Ok(claim);
+            };
+            let step = error.downcast_ref::<airr_proof_ir::ProofStepLocation>()
+                .context("missing comparison application location")?;
+            let &(m, id) = claim.owners.get(&step.declaration).context("unknown comparison scope")?;
+            let key = (m, id, request.token);
+            ensure!(
+                domains.insert(key, request.domain.clone()).is_none(),
+                "comparison inference made no progress"
+            );
+        }
+    }
+
+    fn resolve_with_domains(
+        &self,
+        owner: usize,
+        index: usize,
+        domains: &HashMap<(usize, usize, usize), Vec<ProofPath>>,
+    ) -> Result<ResolvedClaim<'a>> {
         let root = self.claim_name(owner, index)?;
         let mut reusable = true;
         let mut order = Vec::new();
@@ -310,6 +359,8 @@ impl<'a> Project<'a> {
         let mut path = Vec::<String>::new();
         let mut owners = HashMap::new();
         let mut folds = BTreeMap::new();
+        #[cfg(feature = "compiler")]
+        let mut definitions = BTreeMap::new();
         let mut fold_names = HashMap::new();
         let mut stack = vec![(owner, index, None)];
         while let Some((m, id, finished)) = stack.pop() {
@@ -368,8 +419,48 @@ impl<'a> Project<'a> {
             let source = &self.modules[m].source;
             let diagnostic = |e: Diagnostic| anyhow::anyhow!("{}", e.at(source));
             let mut deps = vec![];
+            let mut families = claim
+                .terms()
+                .filter_map(ProofPath::standard_range_family)
+                .collect::<std::collections::BTreeSet<_>>();
+            for (marker, family) in [
+                (ProofPath::ARRAY, "Array"),
+                (ProofPath::VECTOR, "Vector"),
+                (ProofPath::QUEUE, "Queue"),
+                (ProofPath::CURSOR, "Cursor"),
+                (ProofPath::SUM, "Sum"),
+                (ProofPath::EXCEPT, "Except"),
+                (ProofPath::HASH_MAP, "HashMap"),
+                (ProofPath::HASH_SET, "HashSet"),
+            ] {
+                if claim.terms().any(|p| {
+                    p.text == marker
+                        || (p.text.split_once("::").is_some_and(|(n, _)| n == family)
+                            && p.is_logic_rule())
+                }) {
+                    families.insert(family);
+                }
+            }
+            for family in families {
+                ensure!(
+                    !claim.generics.contains(&family)
+                        && matches!(
+                            self.resolve_item(m, family, pos, None)
+                                .map_err(diagnostic)?,
+                            None | Some(Item::Module(_))
+                        ),
+                    "claim requires the standard {family} family"
+                );
+            }
+            if claim.terms().any(|p| p.text == "UInt64" || p.text.starts_with("UInt64::")) {
+                ensure!(
+                    !claim.generics.contains(&"UInt64")
+                        && self.resolve_item(m, "UInt64", pos, None).map_err(diagnostic)?.is_none(),
+                    "claim requires the standard UInt64 family"
+                );
+            }
             let uses_nat = claim.terms().any(|token| match token.text.as_str() {
-                "Nat" | "<" | "<=" | "Nat::Zero" | "Nat::Succ" | "Nat::zero" | "Nat::succ" => true,
+                "Nat" | "<" | "<=" | "Nat::beq" | "Nat::Zero" | "Nat::Succ" | "Nat::zero" | "Nat::succ" => true,
                 op @ ("+" | "-" | "*" | "0" | "1") => !claim.operators.contains_key(op),
                 name => name.as_bytes().first().is_some_and(u8::is_ascii_digit),
             });
@@ -400,9 +491,12 @@ impl<'a> Project<'a> {
                 .iter()
                 .map(|(name, _)| *name)
                 .collect::<HashSet<_>>();
+            let mut relations = Vec::new();
+            let mut functions = BTreeMap::new();
             let mut resolve = |terms: &mut Vec<ProofPath>,
                                extra: &HashSet<String>,
-                               action: Option<&str>|
+                               action: Option<&str>,
+                               goal: Option<&[ProofPath]>|
              -> Result<()> {
                 let formula = action.is_none();
                 instances.expand_operations(terms)?;
@@ -439,6 +533,15 @@ impl<'a> Project<'a> {
                         closures.push((end, name.to_owned()));
                         continue;
                     }
+                    if let Some((count, args)) =
+                        instances.table_arguments(self, m, pos, part, body, |name| {
+                            extra.contains(name) || closures.iter().any(|(_, n)| n == name)
+                        })?
+                    {
+                        part.arity += count;
+                        insertions.push((body.len(), args));
+                        continue;
+                    }
                     if matches!(
                         part.text.as_str(),
                         "Eq::refl" | "+" | "*" | "-" | "/" | "%" | "#neg" | ".symm"
@@ -458,12 +561,79 @@ impl<'a> Project<'a> {
                     {
                         continue;
                     }
-                    if formula && (part.arity == 0 || part.is_set_operation()) {
+                    let namespace = part
+                        .text
+                        .rsplit_once("::")
+                        .filter(|_| part.arity > 0 || part.order_projection().is_some())
+                        .map(|(prefix, _)| {
+                            self.resolve_item(m, prefix, decl.positions[part.token], None)
+                        });
+                    // A local trait or an imported module has priority over
+                    // the built-in projections of LT and LE.
+                    if matches!(namespace, Some(Ok(None))) && part.order_projection().is_some() {
+                        continue;
+                    }
+                    if let Some(Ok(Some(Item::Trait(class)))) = namespace
+                        && part.arity > 0
+                        && let Some(field) = instances.instance_call(
+                            self, m, class, part, body,
+                            |name| extra.contains(name) || closures.iter().any(|(_, n)| n == name),
+                        )?
+                    {
+                        let (op, inputs) = field.term.split_first().context("missing comparison field")?;
+                        deps.extend(field.evidence.into_iter().map(|(m, id)| (m, id, None)));
+                        part.text.clone_from(&op.text);
+                        part.arity += op.arity;
+                        if !inputs.is_empty() {
+                            insertions.push((body.len(), inputs.to_vec()));
+                        }
+                        continue;
+                    }
+                    // Closed proofs can bound a dependent read. Keep other
+                    // bare formula names for the proposition elaborator,
+                    // except for definitions resolved from proof packages.
+                    let item = self.resolve_item(
+                        m,
+                        part.imported_class().unwrap_or(&part.text),
+                        decl.positions[part.token],
+                        None,
+                    );
+                    if matches!(item, Ok(None)) && part.bind_order_class() {
+                        continue;
+                    }
+                    if let Some(class) = part.imported_class() {
+                        ensure!(
+                            matches!(item, Ok(Some(Item::ProofImport(_)))),
+                            "expected an imported instance class, got {class}"
+                        );
+                    }
+                    // A package import such as Function.comp takes precedence
+                    // over the unqualified set operation with the same name.
+                    if formula && part.is_set_operation() && !matches!(item, Ok(Some(Item::ProofImport(_)))) {
+                        continue;
+                    }
+                    if let Ok(Some(Item::Function(owner, slot))) = &item {
+                        use std::collections::btree_map::Entry;
+                        let f = &self.modules[*owner].file.functions[*slot];
+                        let source = match functions.entry(self.proof_name(*owner, f.name)) {
+                            Entry::Occupied(entry) => Some(entry),
+                            Entry::Vacant(entry) => crate::check::inductive::source_function(f)
+                                .map(|body| entry.insert_entry(body)),
+                        };
+                        if let Some(source) = source {
+                            part.bind_source_function(source.key());
+                            continue;
+                        }
+                    }
+                    if formula && part.arity == 0 && !matches!(item, Ok(Some(Item::ProofImport(_)))) {
+                        if let Ok(Some(Item::Proof(target, i))) = item {
+                            part.text = self.claim_name(target, i)?;
+                            deps.push((target, i, None));
+                        }
                         continue;
                     }
                     let mut equation = false;
-                    let item = self
-                        .resolve_item(m, &part.text, decl.positions[part.token], None)
+                    let item = item
                         .or_else(|error| {
                             if !formula
                                 && let Some(base) = part.text.strip_suffix("::eq_succ")
@@ -486,6 +656,47 @@ impl<'a> Project<'a> {
                                 diagnostic(error)
                             }
                         })?;
+                    #[cfg(feature = "compiler")]
+                    if let Some(Item::ProofImport(id)) = item {
+                        let (_, file, name) = self.proof_symbol(id)?;
+                        ensure!(
+                            definitions.insert(name.to_owned(), file).is_none_or(|old| old == file),
+                            "ambiguous imported definition {name}"
+                        );
+                        if part.imported_class().is_some() {
+                            part.bind_imported_class(name);
+                        } else {
+                            part.bind_imported_definition(name);
+                        }
+                        continue;
+                    }
+                    if let Some(Item::Predicate(owner, i) | Item::ProofConstructor(owner, i, _)) = item
+                        && let predicate = &self.modules[owner].file.predicates[i]
+                        && let parser::PredicateFamily::Lists(shape) = &predicate.family
+                    {
+                        let path = self.proof_name(owner, predicate.name);
+                        if let Some(Item::ProofConstructor(_, _, tag)) = item {
+                            part.text =
+                                format!("#constructor:{path}.{}", shape.constructors[tag].name);
+                        } else {
+                            let arguments = if shape.relation.is_some() {
+                                "arguments"
+                            } else if shape.indices.iter().all(|(_, k)| *k == ListIndexKind::List) {
+                                "list indices"
+                            } else {
+                                "indices"
+                            };
+                            ensure!(
+                                part.arity == shape.arity(),
+                                "expected {} {arguments} for {}",
+                                shape.arity(),
+                                part.text
+                            );
+                            part.text = format!("#relation:{path}");
+                        }
+                        self.collect_list_predicate(owner, i, &mut relations, &mut vec![])?;
+                        continue;
+                    }
                     if let Some(Item::Function(owner, slot)) = item {
                         use crate::check::inductive::{binary_definition, recursion};
                         use airr_proof_ir::NatDefinition;
@@ -536,18 +747,17 @@ impl<'a> Project<'a> {
                             continue;
                         }
                     }
-                    if formula {
-                        continue;
-                    }
+                    // A dependent argument in a statement may itself be a
+                    // theorem application, e.g. a bound for get_elem.
                     let Some(Item::Proof(target, i)) = item else {
-                        if part.is_set_operation() && part.arity > 0 {
+                        if formula || (part.is_set_operation() && part.arity > 0) {
                             continue;
                         }
                         bail!("expected a proof declaration, got {}", part.text)
                     };
                     // apply(f, x) supplies x to f just like apply(f(x)).
                     let mut callee = i;
-                    let mut evidence = None;
+                    let mut evidence = Vec::new();
                     let arity = part.arity + if body.len() + 1 == len { extra_args } else { 0 };
                     let argument = |index| {
                         if index >= arity {
@@ -556,25 +766,21 @@ impl<'a> Project<'a> {
                         let mut args = &body[..];
                         // A leading type starts an explicit application, so a later
                         // operation must not be mistaken for the base.
-                        if index > 0
-                            && args.first().is_some_and(|p| {
-                                p.instance_carrier().is_some()
-                                    || claim.generics.contains(&p.text.as_str())
-                            })
-                        {
+                        if index > 0 && instances.explicit_type(args) {
                             return None;
                         }
                         for _ in 0..index {
                             args = &args[ProofPath::term_len(args).ok()?..];
                         }
-                        args.first().filter(|p| {
-                            !extra.contains(&p.text)
-                                && !closures.iter().any(|(_, name)| *name == p.text)
-                        })
+                        let arg = &args[..ProofPath::term_len(args).ok()?];
+                        (!arg.iter().any(|p| extra.contains(&p.text)
+                                || closures.iter().any(|(_, name)| *name == p.text))).then_some(arg)
                     };
-                    if let Some(selected) =
-                        instances.infer(self, m, target, i, part, argument, arity)?
-                    {
+                    let expected = goal.filter(|_| body.len() + 1 == len);
+                    let domain = domains.get(&(m, id, part.token)).map(Vec::as_slice);
+                    if let Some(selected) = instances.infer(
+                        self, m, (target, i), part, argument, arity, expected, domain,
+                    )? {
                         callee = selected.target;
                         evidence = selected.evidence;
                         part.arity += selected.arity;
@@ -583,7 +789,7 @@ impl<'a> Project<'a> {
                     }
                     part.text = self.claim_name(target, callee)?;
                     deps.push((target, callee, None));
-                    if let Some((m, id)) = evidence {
+                    for (m, id) in evidence {
                         deps.push((m, id, None));
                     }
                 }
@@ -596,9 +802,9 @@ impl<'a> Project<'a> {
             };
             let empty = HashSet::new();
             for (_, ty) in &mut claim.binders {
-                resolve(ty, &empty, None)?;
+                resolve(ty, &empty, None, None)?;
             }
-            resolve(&mut claim.conclusion, &empty, None)?;
+            resolve(&mut claim.conclusion, &empty, None, None)?;
             let existential = claim.is_existential();
             let mut strategy_deps = Vec::new();
             // Resolve literal ctx.lemma references in the defining module.
@@ -624,14 +830,16 @@ impl<'a> Project<'a> {
                         };
                         let callback = &self.modules[m].file.functions[i];
                         if seen.insert((m, i))
-                            && (self.is_context_strategy(m, callback).map_err(diagnostic)?
+                            && (self.is_context_helper(m, callback).map_err(diagnostic)?
                                 || self.is_meta_tactic(m, callback).map_err(diagnostic)?)
                         {
                             pending.push((m, callback.name, ContextUses::of(callback)));
                         }
                     }
                     for (key, pos, constant) in uses.lemmas {
-                        if constant && ProofPath::is_builtin_constant(&key) {
+                        if (constant && ProofPath::is_builtin_constant(&key))
+                            || ProofPath::is_logic_lemma(&key)
+                        {
                             lemmas.push((self.modules[owner].identity.clone(), key.clone(), key));
                             continue;
                         }
@@ -658,7 +866,7 @@ impl<'a> Project<'a> {
                 })
             };
             match &mut claim.evidence {
-                ClaimEvidence::Term(body) => resolve(body, &empty, Some("exact"))?,
+                ClaimEvidence::Term(body) => resolve(body, &empty, Some("exact"), Some(&claim.conclusion))?,
                 ClaimEvidence::Strategy(name) => {
                     // The parser collapses a lone f() to a whole-term strategy.
                     // A dependency must produce its proof during refinement.
@@ -671,17 +879,19 @@ impl<'a> Project<'a> {
                         && let Some(Item::Function(owner, slot)) = item
                         && self.is_standard(owner)
                         && self.modules[owner].file.functions[slot].name == "rfl"
-                        && let ProofSource::Equation(eq) = &decl.proof
+                        && let [op, args @ ..] = claim.conclusion.as_slice()
+                        && op.text == "=="
                     {
-                        // Replay std::proof::rfl's candidate when this equation
-                        // is embedded in another proof. The kernel checks both sides.
+                        // The conclusion already has resolved package paths
+                        // and instance arguments. Reuse that exact left side
+                        // for std::proof::rfl, including dependent equations.
+                        let lhs = &args[..ProofPath::term_len(args)?];
                         let mut term = vec![ProofPath {
                             text: "Eq::refl".into(),
-                            token: eq.lhs[0].token,
+                            token: lhs[0].token,
                             arity: 1,
                         }];
-                        term.extend_from_slice(&eq.lhs);
-                        resolve(&mut term, &empty, Some("exact"))?;
+                        term.extend_from_slice(lhs);
                         claim.evidence = ClaimEvidence::Term(term);
                     } else if let Some(Item::Function(owner, slot)) = item
                         && let function = &self.modules[owner].file.functions[slot]
@@ -716,7 +926,19 @@ impl<'a> Project<'a> {
                 }
                 ClaimEvidence::Steps(branches) => {
                     for branch in branches {
+                        // Only the initial goal is known before running tactics.
+                        let mut initial = Some(claim.conclusion.as_slice());
                         resolve_steps(branch, &mut HashSet::new(), &mut |call, extra| {
+                            // Validate Nat branches before resolving their bodies. A
+                            // source predicate may also have a constructor called zero.
+                            if let StepKind::Split(split) = &call.kind
+                                && claim.binders.iter().any(|(n, ty)| {
+                                    *n == split.subject
+                                        && matches!(&ty[..], [t] if t.text == "Nat" && t.arity == 0)
+                                })
+                            {
+                                split.nat_branches()?;
+                            }
                             let action = &call.action;
                             if !matches!(call.kind, StepKind::Let(..)) {
                                 let item = self
@@ -784,29 +1006,45 @@ impl<'a> Project<'a> {
                                     reusable = false;
                                 }
                             }
-                            if let StepKind::Let(_, ty) = &mut call.kind {
-                                resolve(ty, extra, None)?;
-                            }
-                            resolve(&mut call.arguments, extra, Some(&call.action.text))
+                            let expected = if let StepKind::Let(_, ty) = &mut call.kind {
+                                resolve(ty, extra, None, None)?;
+                                Some(ty.as_slice())
+                            } else {
+                                initial.take().filter(|_| matches!(call.action.text.as_str(), "exact" | "apply"))
+                            };
+                            resolve(&mut call.arguments, extra, Some(&call.action.text), expected)
                         })?;
                     }
                 }
                 _ => (),
             }
+            claim.relations = relations;
+            claim.functions = functions;
             stack.push((m, id, Some(claim)));
             stack.extend(strategy_deps);
             stack.extend(deps);
+        }
+        #[cfg(feature = "compiler")]
+        if !definitions.is_empty() {
+            // The workspace claim key does not include external proof bodies.
+            reusable = false;
         }
         Ok(ResolvedClaim {
             root,
             order,
             folds,
+            #[cfg(feature = "compiler")]
+            definitions,
             owners,
             reusable,
         })
     }
 
     pub(crate) fn build_claim(&self, claim: &ResolvedClaim<'_>) -> Result<Pending> {
+        self.build_claim_inner(claim, false)
+    }
+
+    fn build_claim_inner(&self, claim: &ResolvedClaim<'_>, probe: bool) -> Result<Pending> {
         let owners = &claim.owners;
         #[cfg(feature = "compiler")]
         let selected = self.cfg.proof_request.as_ref().and_then(|request| {
@@ -836,18 +1074,34 @@ impl<'a> Project<'a> {
             });
         #[cfg(not(feature = "compiler"))]
         let assist = None;
+        let assist = if probe { None } else { assist };
         let real = claim.order.iter().any(|(_, c)| c.terms().any(|p| p.uses_real_library()));
         #[cfg(feature = "compiler")]
         let reals = real.then(|| self.real_library()).transpose()?;
-        #[cfg(not(feature = "compiler"))]
-        let reals = {
-            ensure!(!real, "Real requires an external Mathlib library");
+        #[cfg(feature = "compiler")]
+        let selected;
+        #[cfg(feature = "compiler")]
+        let imports = if let Some((name, &file)) = claim.definitions.first_key_value() {
+            let roots = claim.definitions.keys().cloned().collect::<Vec<_>>();
+            if roots.len() == 1 || self.proof_module_loaded_together(file, claim.definitions.values().copied()) {
+                Some(self.proof_environment(file, name)?)
+            } else {
+                selected = self.proof_selection(claim.definitions.values().copied().collect(), &roots)?;
+                Some(&selected)
+            }
+        } else {
             None
         };
-        Pending::with_nat_definitions(
+        #[cfg(not(feature = "compiler"))]
+        let (reals, imports) = {
+            ensure!(!real, "Real requires an external Mathlib library");
+            (None, None)
+        };
+        Pending::with_imported_definitions(
             &claim.order,
             &claim.folds,
             reals,
+            imports,
             self.proof_options(),
             assist,
             |path, action, snapshot| {
@@ -863,7 +1117,7 @@ impl<'a> Project<'a> {
             },
             |_path, _action, _state| {
                 #[cfg(feature = "query")]
-                if _path == claim.root
+                if !probe && _path == claim.root
                     && let Some(&(owner, index)) = owners.get(_path)
                     && let Some(query) = self.goal_query(owner)
                 {

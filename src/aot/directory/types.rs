@@ -106,6 +106,7 @@ impl Types {
             types.names.insert(record.name.into(), false);
             if index >= published {
                 *items += &derives(record.derive_clone, record.derive_copy);
+                *items += &record.structural.rust();
                 *items += &format!(
                     "#[derive(Debug)]\npub struct {} {{ {} }}\n",
                     record.name,
@@ -290,6 +291,7 @@ impl Types {
             } else {
                 String::new()
             };
+            decl += &s.structural.rust();
             if s.public {
                 decl += "pub ";
             }
@@ -354,6 +356,7 @@ impl Types {
         {
             let name = types.name(e.name).unwrap().replace("'_", "'src");
             let mut decl = derives(e.derive_clone, e.derive_copy);
+            decl += &e.structural.rust();
             decl += &format!("pub enum {name} {{\n");
             for (variant, fields) in &e.variants {
                 decl += &format!("    r#{variant}");

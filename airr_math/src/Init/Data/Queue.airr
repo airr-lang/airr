@@ -1,0 +1,73 @@
+use super::List::Basic::append_assoc
+use super::List::Lemmas::reverse_append
+
+pub proof fn to_list_eq<A: Type(_)>(q: Queue<A>)
+    ensures Queue::to_list(q) == List::append(Queue::d_list(q), List::reverse(Queue::e_list(q)))
+by { exact(Eq::refl(Queue::to_list(q))) }
+
+pub proof fn to_array_eq<A: Type(_)>(q: Queue<A>)
+    ensures Queue::to_array(q) == List::to_array(Queue::to_list(q))
+by { exact(Eq::refl(Queue::to_array(q))) }
+
+pub proof fn to_list_empty<A: Type(_)>()
+    ensures Queue::to_list(Queue::empty(A)) == List::nil(A)
+by { exact(Eq::refl(List::nil(A))) }
+
+pub proof fn is_empty_empty<A: Type(_)>()
+    ensures Queue::is_empty(Queue::empty(A)) == Bool::true
+by { exact(Eq::refl(Bool::true)) }
+
+pub proof fn is_empty_enqueue<A: Type(_)>(x: A, q: Queue<A>)
+    ensures Queue::is_empty(Queue::enqueue(x, q)) == Bool::false
+by {
+    cases(q) {
+        mk(es, ds) => {
+            cases(ds) {
+                nil => { exact(Eq::refl(Bool::false)) },
+                cons(y, ys) => { exact(Eq::refl(Bool::false)) },
+            }
+        },
+    }
+}
+
+pub proof fn to_list_enqueue<A: Type(_)>(x: A, q: Queue<A>)
+    ensures Queue::to_list(Queue::enqueue(x, q)) == List::append(Queue::to_list(q), List::cons(x, List::nil(A)))
+by {
+    rw(to_list_eq(q), append_assoc(Queue::d_list(q), List::reverse(Queue::e_list(q)), List::cons(x, List::nil(A))))
+    exact(Eq::refl(Queue::to_list(Queue::enqueue(x, q))))
+}
+
+# Lean prepends the entire batch to eList. Its last element comes out first.
+pub proof fn to_list_enqueue_all<A: Type(_)>(xs: List<A>, q: Queue<A>)
+    ensures Queue::to_list(Queue::enqueue_all(xs, q)) == List::append(Queue::to_list(q), List::reverse(xs))
+by {
+    rw(to_list_eq(q), append_assoc(Queue::d_list(q), List::reverse(Queue::e_list(q)), List::reverse(xs)),
+        reverse_append(xs, Queue::e_list(q)).symm())
+    exact(Eq::refl(Queue::to_list(Queue::enqueue_all(xs, q))))
+}
+
+pub proof fn dequeue_empty<A: Type(_)>()
+    ensures Queue::dequeue_opt(Queue::empty(A)) == Option::none()
+by { exact(Eq::refl(Queue::dequeue_opt(Queue::empty(A)))) }
+
+pub proof fn dequeue_cons<A: Type(_)>(es: List<A>, x: A, ds: List<A>)
+    ensures Queue::dequeue_opt(Queue::mk(es, List::cons(x, ds))) == Option::some((x, Queue::mk(es, ds)))
+by { exact(Eq::refl(Option::some((x, Queue::mk(es, ds))))) }
+
+pub proof fn dequeue_refill<A: Type(_)>(es: List<A>)
+    ensures Queue::dequeue_opt(Queue::mk(es, List::nil(A))) ==
+        Queue::dequeue_opt(Queue::mk(List::nil(A), List::reverse(es)))
+by { exact(Eq::refl(Queue::dequeue_opt(Queue::mk(es, List::nil(A))))) }
+
+pub proof fn dequeue_of_reverse_cons<A: Type(_)>(implicit es: List<A>, implicit x: A, implicit ds: List<A>)
+    requires h: List::reverse(es) == List::cons(x, ds)
+    ensures Queue::dequeue_opt(Queue::mk(es, List::nil(A))) == Option::some((x, Queue::mk(List::nil(A), ds)))
+by {
+    rw(dequeue_refill(es), h)
+    exact(dequeue_cons(List::nil(A), x, ds))
+}
+
+pub proof fn dequeue_enqueue_cons<A: Type(_)>(y: A, es: List<A>, x: A, ds: List<A>)
+    ensures Queue::dequeue_opt(Queue::enqueue(y, Queue::mk(es, List::cons(x, ds)))) ==
+        Option::some((x, Queue::enqueue(y, Queue::mk(es, ds))))
+by { exact(Eq::refl(Option::some((x, Queue::enqueue(y, Queue::mk(es, ds)))))) }

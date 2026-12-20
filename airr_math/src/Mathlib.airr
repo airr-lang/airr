@@ -60,9 +60,36 @@ pub mod Data {
         pub mod Log
         pub mod ModEq
     }
-    pub mod Set {
+    #[cfg(feature = "mathlib")]
+    pub mod Option {
         pub mod Basic
+        pub mod Defs
+        pub mod NAry
+    }
+    #[cfg(feature = "mathlib")]
+    pub mod Prod {
+        pub mod Basic
+    }
+    pub mod Set {
+        #[cfg(feature = "mathlib")]
+        pub mod Defs
+        #[cfg(feature = "mathlib")]
+        pub mod Operations
+        pub mod Basic
+        #[cfg(feature = "mathlib")]
+        pub mod Insert
         pub mod Image
+        #[cfg(feature = "mathlib")]
+        pub mod Prod
+        #[cfg(feature = "mathlib")]
+        pub mod SymmDiff
+    }
+}
+#[cfg(feature = "mathlib")]
+pub mod Logic {
+    pub mod Function {
+        pub mod Basic
+        pub mod Defs
     }
 }
 pub mod Order {

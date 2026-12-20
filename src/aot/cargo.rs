@@ -123,9 +123,18 @@ pub(super) fn build(
     host: &HostSource,
     release: bool,
     output_name: Option<&std::ffi::OsStr>,
+    debug_source: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let (mut cargo, target_name) = prepare(project, host, release)?;
     let kind = host.kind;
+    if let Some(path) = debug_source {
+        // Only the generated executable needs full DWARF. Cargo normally
+        // deletes its source directory as soon as the build completes.
+        cargo.args(["--", "-Cdebuginfo=2", "-Cstrip=none"]);
+        for from in [project.main_path.clone(), project.dir().join(&project.main_path)] {
+            cargo.arg(format!("--remap-path-prefix={}={}", from.display(), path.display()));
+        }
+    }
     if cfg!(target_os = "macos") && kind == Kind::Shared {
         // A linked client must not depend on the temporary Cargo artifact.
         let mut id = std::ffi::OsString::from("-Clink-arg=@rpath/");

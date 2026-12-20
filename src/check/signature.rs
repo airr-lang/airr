@@ -32,8 +32,13 @@ impl<'a> Function<'a> {
             None => self
                 .parameters
                 .iter()
-                .filter(|p| args.len() >= self.parameters.len()
-                    || !matches!(p.default.as_deref(), Some(DefaultArgument::VectorLength(_))))
+                .filter(|p| {
+                    args.len() >= self.parameters.len()
+                        || !matches!(
+                            p.default.as_deref(),
+                            Some(DefaultArgument::VectorLength { .. })
+                        )
+                })
                 .filter(|p| !args.iter().any(|a| a.label == Some(p.name)))
                 .nth(args[..slot].iter().filter(|a| a.label.is_none()).count()),
         }

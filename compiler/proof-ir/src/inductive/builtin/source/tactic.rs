@@ -60,6 +60,11 @@ pub(super) fn run(
                     return Ok((ctx, Ok(())));
                 }
             }
+            if ctx.const_name(goal)?.as_deref() == Some("True") {
+                let intro = checked(ctx.mk_const("True::intro", &[]))?;
+                let result = ctx.close_expr(intro)?;
+                return Ok((ctx, result));
+            }
             Err("no matching hypothesis or reflexive equality".into())
         }
         ("beq_false", &[ne, beq, n, h]) => {

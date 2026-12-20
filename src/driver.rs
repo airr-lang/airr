@@ -11,6 +11,8 @@ mod lean;
 #[cfg(feature = "lsp")]
 mod lsp;
 mod plugins;
+#[cfg(feature = "lsp")]
+mod protocol;
 #[cfg(feature = "query")]
 mod query;
 mod repl;
@@ -45,12 +47,12 @@ fn usage() -> String {
     format!("Usage: airr [--cfg FLAG] [--skip-panic-check] <COMMAND>
   -c CODE [ARGS...]
   FILE.airr|- [ARGS...]
-  run [--offline] [--sync-after-launch] FILE|- [-- ARGS...]
+  run [--backend=bun] [--offline] [--sync-after-launch] FILE|- [-- ARGS...]
   check [--offline] [--locked] [--diagnostics=jsonl] FILE|-
   fmt [--check] [FILE|DIRECTORY ...]  Format AirR sources, or use - for stdin
   server start|status|stop   Manage the optional local compiler service
 {query}{lsp}  update --axiom PACKAGE::NAME [FILE]
-  repl [OPTIONS] [-e CODE]...  (default on a terminal)
+  repl [OPTIONS] [--backend=bun] [-e CODE]...  (default on a terminal)
   -i FILE.airr               Run top-level statements and enter the REPL
   -m http.server [PORT] [--directory DIR]
   build FILE [OPTIONS]
@@ -65,7 +67,8 @@ fn usage() -> String {
   -V, --version    Show the compiler version")
 }
 
-const RUN_USAGE: &str = "Usage: airr run [--offline] [--vc=z3_without_native|native|z3_only] [--sync-after-launch] [--trust-plugins] [--locked] FILE|- [-- ARGS...]
+const RUN_USAGE: &str = "Usage: airr run [--offline] [--backend=bun] [--vc=z3_without_native|native|z3_only] [--sync-after-launch] [--trust-plugins] [--locked] FILE|- [-- ARGS...]
+--backend=bun checks and runs generated TypeScript with Bun (requires the ts feature).
 --vc=z3_without_native (default) tries native proofs first and trusts Z3 for unresolved goals.
 --vc=z3_only uses trusted Z3 answers for VC solving.
 --sync-after-launch waits for each submitted CUDA stream, reducing concurrency for debugging.
@@ -73,6 +76,7 @@ Read the script from FILE or use - for stdin. Arguments after -- go to the scrip
 
 const CHECK_USAGE: &str = "Usage: airr check [--offline] [--locked] [--vc=z3_without_native|native|smt|z3_only] [--vc-report] [--vc-trace] [--proof-report] [--proof-depth N] [--proof-memory SIZE] [--proof-axioms=airr-strict|lean-compatible] [--reuse-vc PATH] [--emit-vc PATH|--replay-vc PATH] FILE|-
 Check an AirR file or stdin without executing it.
+--backend=bun also checks the generated TypeScript with Bun.
 --diagnostics=jsonl writes versioned JSON diagnostics to stdout, with UTF-8 byte ranges.
 --reuse-vc rechecks matching units and proves misses. Optional --emit-vc saves the new archive.
 --reuse-goals PATH rechecks matching goals. --vc-profile reports verification timings.
@@ -96,6 +100,9 @@ enum CommandError {
     Usage(String),
     Failure(String),
 }
+
+#[cfg(not(feature = "ts"))]
+const TS_DISABLED: &str = "TypeScript backend unavailable. Rebuild with tools/build-airr.rs core --ts";
 
 impl From<String> for CommandError {
     fn from(message: String) -> Self {
@@ -171,6 +178,17 @@ fn script_source(
         Ok(program) => program,
         Err(error) => return fail(error),
     };
+    #[cfg(feature = "ts")]
+    if cfg.is_ts() {
+        let ts = match ts::script_module(program.as_ref(), Some("process.argv.slice(2)")) {
+            Ok(ts) => ts,
+            Err(error) => return fail(error),
+        };
+        if let Err(message) = project.contracts.borrow().finish(&project) {
+            return fail(diagnostic::Diagnostic::new("VerificationError", diagnostic::Position::START, message));
+        }
+        return ts::cli::run(ts, script_name, args);
+    }
     let Some(args) = args else {
         if let Err(message) = project.contracts.borrow().finish(&project) {
             if cfg.jsonl {
@@ -184,7 +202,7 @@ fn script_source(
         return aot::run_host(&project, cargo, program.as_ref(), script_name, args);
     }
     #[cfg(feature = "mlir")]
-    if !program.as_ref().is_some_and(check::Checked::needs_rust) {
+    if !program.as_ref().is_some_and(|p| p.needs_rust(&project)) {
         let mut process = runtime::Process::script(
             std::iter::once(script_name.to_owned())
                 .chain(args.iter().cloned())
@@ -309,6 +327,15 @@ fn dispatch(cancel: Option<cfg::ProofCancellation>) -> Result<ExitCode, CommandE
                 let before = args;
                 args = rest;
                 match flag.to_str() {
+                    #[cfg(not(feature = "ts"))]
+                    Some("--backend=bun") => return Err(TS_DISABLED.to_owned().into()),
+                    #[cfg(feature = "ts")]
+                    Some("--backend=bun") => {
+                        if cfg.is_ts() {
+                            return Err(Usage("select one backend".into()));
+                        }
+                        cfg.runtime = cfg::Runtime::Bun;
+                    }
                     Some("--offline") => cfg.offline = true,
                     Some("--diagnostics=jsonl") if !run => cfg.jsonl = true,
                     Some("--sync-after-launch") if run => cfg.sync_after_launch = true,
@@ -386,6 +413,9 @@ fn dispatch(cancel: Option<cfg::ProofCancellation>) -> Result<ExitCode, CommandE
                 }
             }
             cfg.validate_read().map_err(Usage)?;
+            if cfg.is_ts() && cfg.sync_after_launch {
+                return Err(Usage("--sync-after-launch requires the native backend".into()));
+            }
             if cfg.contract_file.is_some() && plugins.trust {
                 return Err(Usage("protected checks do not allow native plugins".into()));
             }
@@ -407,7 +437,7 @@ fn dispatch(cancel: Option<cfg::ProofCancellation>) -> Result<ExitCode, CommandE
                     }
                     return Err(format!("PluginError  {why:#}").into());
                 }
-                if !run && server::compile(Path::new(path), &cfg, None).is_some() {
+                if !run && !cfg.is_ts() && server::compile(Path::new(path), &cfg, None).is_some() {
                     return Ok(ExitCode::SUCCESS);
                 }
                 Ok(script(path, inputs, &cfg)?)

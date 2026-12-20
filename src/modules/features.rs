@@ -78,12 +78,15 @@ impl Manifest {
 
     // Directory builds read export signatures before opening the full project.
     pub(crate) fn source_cfg<'a>(dir: &Path, cfg: &'a Cfg) -> Result<Cow<'a, Cfg>, Diagnostic> {
-        let (Some(mut manifest), _) = Self::for_source(dir)? else {
-            return Ok(Cow::Borrowed(cfg));
+        let (manifest, options) = Self::for_source(dir)?;
+        let cfg = if let Some(mut manifest) = manifest {
+            manifest.select(Request::default());
+            manifest.expand_features()?;
+            cfg.with_features(&manifest.features.enabled)
+        } else {
+            Cow::Borrowed(cfg)
         };
-        manifest.select(Request::default());
-        manifest.expand_features()?;
-        Ok(cfg.with_features(&manifest.features.enabled))
+        Ok(options.profiles.apply(cfg))
     }
 
     fn expand_features(&mut self) -> Result<(), Diagnostic> {

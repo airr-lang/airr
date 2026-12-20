@@ -10,6 +10,37 @@ pub(super) enum SignatureKind {
     Trait,
 }
 
+// Invert just the single-symbol sums supported by the vector checker.
+// Borrowed slices use their exact length as a contract parameter.
+fn length_offset(ty: &TypeName, parameter: &str) -> Option<i64> {
+    let (family, _, index) = ty.indexed_parts()?;
+    if matches!(index, TypeName::Named(n) if n == parameter) {
+        return Some(0);
+    }
+    let TypeName::Applied {
+        constructor,
+        arguments,
+    } = index
+    else {
+        return None;
+    };
+    if family == "Slice" || constructor != "#sum" {
+        return None;
+    }
+    let mut found = false;
+    let mut offset = 0i64;
+    for term in arguments {
+        match term {
+            TypeName::Named(n) if n == parameter && !found => found = true,
+            TypeName::Const(super::ConstLiteral::Integer(k)) if *k >= 0 => {
+                offset = offset.checked_add(i64::try_from(*k).ok()?)?;
+            }
+            _ => return None,
+        }
+    }
+    found.then_some(offset)
+}
+
 impl<'a> Grammar<'_, 'a> {
     pub(super) fn eat_fn(&mut self) -> Result<bool, ParseError> {
         if self.current().text == "function"
@@ -86,7 +117,7 @@ impl<'a> Grammar<'_, 'a> {
                 _ => "use 'pub' instead of 'export'",
             }));
         }
-        if (attrs.derive_clone || attrs.derive_copy)
+        if (attrs.derive_clone || attrs.derive_copy || attrs.structural.any())
             && !matches!(
                 self.rest.iter().find(|t| t.text != "pub").map(|t| t.text),
                 Some("struct" | "enum")
@@ -118,6 +149,15 @@ impl<'a> Grammar<'_, 'a> {
             return Err(self.error("expected #[test] with this test attribute"));
         }
         let public = self.eat("pub");
+        if self.current().text == "proof" && self.rest[1].text == "impl" {
+            if public || attrs.tile || attrs.panic.is_some() {
+                return Err(self.error("expected a plain proof impl"));
+            }
+            self.advance();
+            self.advance();
+            file.proof_impls.push(self.proof_impl()?);
+            return Ok(());
+        }
         if matches!(self.current().text, "proof" | "axiom") && self.rest[1].text == "fn" {
             if attrs.tile || attrs.panic.is_some() {
                 return Err(self.error("proof fn cannot have tile or panic attributes"));
@@ -274,6 +314,7 @@ impl<'a> Grammar<'_, 'a> {
                     refinement: Some(constraint),
                     derive_clone: false,
                     derive_copy: false,
+                    structural: Default::default(),
                 });
                 return Ok(());
             }
@@ -365,17 +406,26 @@ impl<'a> Grammar<'_, 'a> {
             self.impl_block(file)?;
         } else if self.eat("enum") {
             let name = self.identifier()?;
-            if self.current().text == "(" {
-                if attrs.derive_clone || attrs.derive_copy {
+            let list_predicate = self.current().text == "<"
+                && self.rest.windows(2)
+                    .take_while(|ts| ts[0].text != "{")
+                    .any(|ts| ts[0].text == "->" && ts[1].text == "Prop");
+            if self.current().text == "(" || list_predicate {
+                if attrs.derive_clone || attrs.derive_copy || attrs.structural.any() {
                     return Err(self.error("cannot derive runtime traits for a proposition"));
                 }
-                file.predicates.push(self.predicate_item(name, public)?);
+                file.predicates.push(if list_predicate {
+                    self.list_predicate_item(name, public)?
+                } else {
+                    self.predicate_item(name, public)?
+                });
             } else {
                 file.enums.push(self.enum_item(
                     name,
                     public,
                     attrs.derive_clone,
                     attrs.derive_copy,
+                    attrs.structural,
                 )?);
             }
         } else if self.eat("struct") {
@@ -491,6 +541,7 @@ impl<'a> Grammar<'_, 'a> {
                 private_fields,
                 derive_clone: attrs.derive_clone,
                 derive_copy: attrs.derive_copy,
+                structural: attrs.structural,
                 name,
                 parameters,
                 public,
@@ -822,11 +873,18 @@ impl<'a> Grammar<'_, 'a> {
             {
                 return Err(self.error("expected a leading implicit Nat length without defaults"));
             }
-            let vector = parameters.iter().position(|p| matches!(
-                p.ty.as_ref().and_then(TypeName::indexed_parts),
-                Some((_, _, TypeName::Named(len))) if len == n.name
-            )).ok_or_else(|| self.error("implicit Nat length needs a matching vector parameter"))?;
-            parameters[0].default = Some(Box::new(super::DefaultArgument::VectorLength(vector)));
+            let (vector, offset) = parameters
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| Some((i, length_offset(p.ty.as_ref()?, n.name)?)))
+                .min_by_key(|&(_, offset)| offset)
+                .ok_or_else(|| {
+                    self.error("implicit Nat length needs a matching vector parameter")
+                })?;
+            parameters[0].default = Some(Box::new(super::DefaultArgument::VectorLength {
+                vector,
+                offset,
+            }));
         }
         if parameters
             .iter()

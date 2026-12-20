@@ -1,0 +1,24 @@
+pub proof fn some_inj<A: Type(_)>(implicit a: A, implicit b: A)
+    ensures Option::some(a) == Option::some(b) <-> a == b
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(congrArg(|v| Option::getD(v, a), h))
+    intro(eq)
+    rw(eq)
+}
+
+proof fn tag_none<A: Type(_)>() ensures
+    Option::getD(Option::map(|y| Bool::true, Option::none(A)), Bool::false) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn tag_some<A: Type(_)>(x: A) ensures
+    Option::getD(Option::map(|y| Bool::true, Option::some(x)), Bool::false) == Bool::true
+by { exact(Eq::refl(Bool::true)) }
+
+pub proof fn some_ne_none<A: Type(_)>(x: A) ensures !(Option::some(x) == Option::none(A))
+by {
+    intro(h)
+    apply(Bool::false_ne_true)
+    rw(tag_some(x).symm(), h, tag_none(A = A))
+}

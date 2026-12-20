@@ -464,6 +464,30 @@ impl<'a> Compiler<'_, 'a> {
         Ok(())
     }
 
+    pub(super) fn debug_assertion(
+        &mut self,
+        module: usize,
+        nodes: &[(Expr<'a>, Position)],
+        names: &mut Names,
+    ) -> Result<(usize, usize), Diagnostic> {
+        let pos = nodes[0].1;
+        let invalid = || {
+            Diagnostic::new("TypeError", pos, "debug_assert expects one boolean condition")
+        };
+        let call = crate::parser::DirectCall::prefix(nodes).ok_or_else(invalid)?;
+        let mut body = call.single().ok_or_else(invalid)?.to_vec();
+        body.push((Expr::Unary(Operator::Assert), pos));
+        let id = if self.project.cfg.debug_assertions() {
+            self.expression(module, &body, names)?
+        } else {
+            // Both arms are checked, including the operand's type and effects.
+            let off = self.push(module, Instruction::Literal(Value::Bool(false)), pos)?;
+            let yes = [Statement::from_expression(body)];
+            self.conditional(module, off, &yes, None, names, pos, false, None)?
+        };
+        Ok((id, call.len))
+    }
+
     pub(super) fn conditional(
         &mut self,
         module: usize,

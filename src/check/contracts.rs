@@ -298,9 +298,52 @@ pub(super) struct Verification {
     input_guards: HashMap<Position, Vec<[i64; 2]>>,
     read: Option<read::EntryRead>,
     pub(super) needs_length: bool,
-    // Both the length and the entry snapshot of a sequence identify its parameter.
-    guard_inputs: Vec<(V, usize)>,
-    guards: Vec<V>,
+    guards: EntryGuards,
+}
+
+// Each formula variable denotes a particular part of a checked argument.
+// Backends must not infer the meaning of a payload from insertion order.
+#[derive(Clone, Copy)]
+pub(crate) enum GuardField {
+    Scalar,
+    Length,
+    Data,
+    Tag,
+    Payload,
+    Error,
+}
+
+#[derive(Default)]
+pub(crate) struct EntryGuards {
+    inputs: Vec<(V, usize, GuardField)>,
+    pub(crate) conditions: Vec<V>,
+}
+
+impl EntryGuards {
+    pub(crate) fn parameter(&self, x: &V) -> Option<(usize, GuardField)> {
+        let (_, i, field) = self.inputs.iter().find(|(v, _, _)| v == x)?;
+        Some((*i, *field))
+    }
+
+    // Verifier::clause encodes a half-open range as a guarded forall.
+    // Both comparisons must bind this exact index. Evaluate the bounds
+    // in the enclosing scope before binding the index in the body.
+    pub(crate) fn range(id: usize, formula: &V) -> Option<(&V, &V, &V)> {
+        use airr_proof_ir::vc::Node;
+        let Node::Implies(domain, body) = formula.node() else {
+            return None;
+        };
+        let Node::And(lower, upper) = domain.node() else {
+            return None;
+        };
+        let (Node::Le(lo, i), Node::Lt(j, hi)) = (lower.node(), upper.node()) else {
+            return None;
+        };
+        if i != j || !matches!(i.node(), Node::Var(k, Sort::Int) if *k == id) {
+            return None;
+        }
+        Some((lo, hi, body))
+    }
 }
 
 struct Verifier<'p, 'a> {
@@ -334,7 +377,7 @@ impl<'p, 'a> Verifier<'p, 'a> {
             output: None,
             loop_depth: 0,
             early_exit: false,
-            solver: Solver::new(project.cfg),
+            solver: Solver::new(&project.cfg),
         }
     }
     fn input(&mut self, s: &mut State, ty: &TypeName, pos: Position) -> Result<Term, Diagnostic> {
@@ -463,20 +506,24 @@ impl<'p, 'a> Verifier<'p, 'a> {
         }
         if caller.is_none() && !c.requires.is_empty() {
             for (i, p) in f.parameters.iter().enumerate() {
-                let inputs = &mut self.checked.guard_inputs;
+                let mut bind =
+                    |x: &V, field| self.checked.guards.inputs.push((x.clone(), i, field));
                 match &self.old[p.name] {
-                    Term::Int(x) | Term::Word(_, x) | Term::Bool(x) => inputs.push((x.clone(), i)),
+                    Term::Int(x) | Term::Word(_, x) | Term::Bool(x) => bind(x, GuardField::Scalar),
                     Term::CheckedInt { some, value, .. } => {
-                        inputs.extend([(some.clone(), i), (value.clone(), i)]);
+                        bind(some, GuardField::Tag);
+                        bind(value, GuardField::Payload);
                     }
                     Term::Outcome {
                         ok, value, error, ..
                     } => {
-                        inputs.extend([(ok.clone(), i), (value.clone(), i), (error.clone(), i)]);
+                        bind(ok, GuardField::Tag);
+                        bind(value, GuardField::Payload);
+                        bind(error, GuardField::Error);
                     }
                     Term::Seq(xs) => {
-                        inputs.push((xs.len.clone(), i));
-                        inputs.push((xs.data.clone(), i));
+                        bind(&xs.len, GuardField::Length);
+                        bind(&xs.data, GuardField::Data);
                     }
                     _ => (),
                 }
@@ -485,7 +532,7 @@ impl<'p, 'a> Verifier<'p, 'a> {
         for (slot, clause) in c.requires.iter().enumerate() {
             let goal = self.clause(s, clause)?;
             if caller.is_none() {
-                self.checked.guards.push(goal.clone());
+                self.checked.guards.conditions.push(goal.clone());
             }
             self.solver.require(s, caller, goal, "requires", slot);
         }

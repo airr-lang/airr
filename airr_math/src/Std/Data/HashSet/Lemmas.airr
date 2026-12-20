@@ -1,0 +1,128 @@
+pub use crate::Init::Prelude::{BEq, Hashable}
+use crate::Init::Core::ReflBEq
+use crate::Init::Data::LawfulHashable::LawfulHashable
+use crate::Std::Data::Internal::HashTable::{
+    matches_self, matches_false, matches_beq, pick_overwrite, pick_true, pick_false
+}
+
+pub proof fn contains_empty<K: BEq>(instance h: Hashable<K>, k: K)
+    ensures HashSet::contains(HashSet::empty(K), k) == Bool::false
+by { exact(Eq::refl(Bool::false)) }
+
+proof fn contains_insert_def<K: BEq>(instance h: Hashable<K>, s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::insert(s, k), q) ==
+        HashTable::pick(HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+            Bool::true, HashSet::contains(s, q))
+by {
+    exact(Eq::refl(HashTable::pick(
+        HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+        Bool::true, HashSet::contains(s, q)
+    )))
+}
+
+pub proof fn contains_insert<K: LawfulHashable>(s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::insert(s, k), q) ==
+        HashTable::pick(K::beq(k, q), Bool::true, HashSet::contains(s, q))
+by { rw(contains_insert_def(s, k, q), matches_beq(k, q)) }
+
+pub proof fn contains_insert_self<K: ReflBEq>(instance h: Hashable<K>, s: HashSet<K>, k: K)
+    ensures HashSet::contains(HashSet::insert(s, k), k) == Bool::true
+by {
+    rw(contains_insert_def(s, k, k), K::rfl(k), matches_self(h::hash(k)))
+    exact(Eq::refl(Bool::true))
+}
+
+pub proof fn contains_insert_of_not_beq<K: BEq>(instance h: Hashable<K>, s: HashSet<K>, k: K, q: K)
+    requires ne: K::beq(k, q) == Bool::false
+    ensures HashSet::contains(HashSet::insert(s, k), q) == HashSet::contains(s, q)
+by {
+    rw(contains_insert_def(s, k, q), ne, matches_false(h::hash(k), h::hash(q)))
+    exact(Eq::refl(HashSet::contains(s, q)))
+}
+
+proof fn contains_erase_def<K: BEq>(instance h: Hashable<K>, s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::erase(s, k), q) ==
+        HashTable::pick(HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+            Bool::false, HashSet::contains(s, q))
+by {
+    exact(Eq::refl(HashTable::pick(
+        HashTable::matches(K::beq(k, q), h::hash(k), h::hash(q)),
+        Bool::false, HashSet::contains(s, q)
+    )))
+}
+
+pub proof fn contains_erase<K: LawfulHashable>(s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::erase(s, k), q) ==
+        HashTable::pick(K::beq(k, q), Bool::false, HashSet::contains(s, q))
+by { rw(contains_erase_def(s, k, q), matches_beq(k, q)) }
+
+pub proof fn contains_erase_self<K: ReflBEq>(instance h: Hashable<K>, s: HashSet<K>, k: K)
+    ensures HashSet::contains(HashSet::erase(s, k), k) == Bool::false
+by {
+    rw(contains_erase_def(s, k, k), K::rfl(k), matches_self(h::hash(k)))
+    exact(Eq::refl(Bool::false))
+}
+
+pub proof fn contains_erase_of_not_beq<K: BEq>(instance h: Hashable<K>, s: HashSet<K>, k: K, q: K)
+    requires ne: K::beq(k, q) == Bool::false
+    ensures HashSet::contains(HashSet::erase(s, k), q) == HashSet::contains(s, q)
+by {
+    rw(contains_erase_def(s, k, q), ne, matches_false(h::hash(k), h::hash(q)))
+    exact(Eq::refl(HashSet::contains(s, q)))
+}
+
+pub proof fn contains_insert_twice<K: LawfulHashable>(s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::insert(HashSet::insert(s, k), k), q) ==
+        HashSet::contains(HashSet::insert(s, k), q)
+by {
+    rw(contains_insert(HashSet::insert(s, k), k, q), contains_insert(s, k, q))
+    exact(pick_overwrite(K::beq(k, q), Bool::true, Bool::true, HashSet::contains(s, q)))
+}
+
+pub proof fn mem_insert<K: LawfulHashable>(s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::insert(s, k), q) == Bool::true <->
+        (K::beq(k, q) == Bool::true || HashSet::contains(s, q) == Bool::true)
+by {
+    rw(contains_insert(s, k, q))
+    apply(Or::elim, Bool::dichotomy(K::beq(k, q)))
+    intro(no)
+    rw(no, pick_false(Bool::true, HashSet::contains(s, q)))
+    apply(Iff::intro)
+    intro(member)
+    exact(Or::inr(member))
+    intro(either)
+    apply(Or::elim, either)
+    intro(bad)
+    exact(False::elim(Bool::false_ne_true(bad)))
+    intro(old)
+    exact(old)
+    intro(yes)
+    rw(yes, pick_true(Bool::true, HashSet::contains(s, q)))
+    apply(Iff::intro)
+    intro(new)
+    exact(Or::inl(new))
+    intro(any)
+    exact(Eq::refl(Bool::true))
+}
+
+pub proof fn mem_erase<K: LawfulHashable>(s: HashSet<K>, k: K, q: K)
+    ensures HashSet::contains(HashSet::erase(s, k), q) == Bool::true <->
+        (K::beq(k, q) == Bool::false && HashSet::contains(s, q) == Bool::true)
+by {
+    rw(contains_erase(s, k, q))
+    apply(Or::elim, Bool::dichotomy(K::beq(k, q)))
+    intro(no)
+    rw(no, pick_false(Bool::false, HashSet::contains(s, q)))
+    apply(Iff::intro)
+    intro(old)
+    exact(And::intro(Eq::refl(Bool::false), old))
+    intro(both)
+    exact(And::right(both))
+    intro(yes)
+    rw(yes, pick_true(Bool::false, HashSet::contains(s, q)))
+    apply(Iff::intro)
+    intro(bad)
+    exact(False::elim(Bool::false_ne_true(bad)))
+    intro(impossible)
+    exact(Eq::symm(And::left(impossible)))
+}

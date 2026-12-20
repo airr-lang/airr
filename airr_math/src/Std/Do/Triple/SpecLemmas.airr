@@ -1,6 +1,89 @@
 pub mod List {
     pub mod Cursor {
         use crate::Init::Data::Nat::Basic::{add_comm, le_add_right}
+        use crate::Init::Data::List::Basic::{length_append, length_singleton}
+        use crate::Init::Data::List::Nat::TakeDrop::{length_drop, length_take}
+        use crate::Init::Data::Nat::Lemmas::sub_pos_iff
+        use crate::Init::Data::Nat::MinMax::min
+
+        pub proof fn append_eq<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures List::append(Cursor::prefix(c), Cursor::suffix(c)) == xs
+        by { exact(Cursor::property(c)) }
+
+        pub proof fn mk_eta<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures Cursor::mk(Cursor::prefix(c), Cursor::suffix(c), Cursor::property(c)) == c
+        by {
+            cases(c) {
+                mk(p, s, h) => { exact(Eq::refl(Cursor::mk(p, s, h))) },
+            }
+        }
+
+        pub proof fn prefix_at<A: Type(_)>(xs: List<A>, n: Nat)
+            ensures Cursor::prefix(Cursor::at(xs, n)) == List::take(n, xs)
+        by { exact(Eq::refl(List::take(n, xs))) }
+
+        pub proof fn suffix_at<A: Type(_)>(xs: List<A>, n: Nat)
+            ensures Cursor::suffix(Cursor::at(xs, n)) == List::drop(n, xs)
+        by { exact(Eq::refl(List::drop(n, xs))) }
+
+        pub proof fn append_at<A: Type(_)>(xs: List<A>, n: Nat)
+            ensures List::append(Cursor::prefix(Cursor::at(xs, n)), Cursor::suffix(Cursor::at(xs, n))) == xs
+        by { exact(append_eq(Cursor::at(xs, n))) }
+
+        pub proof fn pos_eq<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures Cursor::pos(c) == List::length(Cursor::prefix(c))
+        by { exact(Eq::refl(Cursor::pos(c))) }
+
+        pub proof fn pos_at<A: Type(_)>(xs: List<A>, n: Nat)
+            ensures Cursor::pos(Cursor::at(xs, n)) == min(n, List::length(xs))
+        by {
+            rw(pos_eq(Cursor::at(xs, n)), prefix_at(xs, n))
+            exact(length_take(n, xs))
+        }
+
+        pub proof fn can_read_at<A: Type(_)>(xs: List<A>, n: Nat)
+            ensures (0 < List::length(Cursor::suffix(Cursor::at(xs, n)))) <-> (n < List::length(xs))
+        by {
+            rw(suffix_at(xs, n), length_drop(n, xs))
+            exact(sub_pos_iff)
+        }
+
+        pub proof fn current_eq<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            requires h: 0 < List::length(Cursor::suffix(c))
+            ensures Cursor::current(c, h) == List::get_elem(Cursor::suffix(c), 0, h)
+        by { exact(Eq::refl(Cursor::current(c, h))) }
+
+        pub proof fn prefix_tail<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            requires h: 0 < List::length(Cursor::suffix(c))
+            ensures Cursor::prefix(Cursor::tail(c, h)) ==
+                List::append(Cursor::prefix(c), List::cons(Cursor::current(c, h), List::nil(A)))
+        by { exact(Eq::refl(Cursor::prefix(Cursor::tail(c, h)))) }
+
+        pub proof fn suffix_tail<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            requires h: 0 < List::length(Cursor::suffix(c))
+            ensures Cursor::suffix(Cursor::tail(c, h)) == List::tail(Cursor::suffix(c))
+        by { exact(Eq::refl(List::tail(Cursor::suffix(c)))) }
+
+        pub proof fn append_tail<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            requires h: 0 < List::length(Cursor::suffix(c))
+            ensures List::append(Cursor::prefix(Cursor::tail(c, h)), Cursor::suffix(Cursor::tail(c, h))) == xs
+        by { exact(append_eq(Cursor::tail(c, h))) }
+
+        pub proof fn pos_tail<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            requires h: 0 < List::length(Cursor::suffix(c))
+            ensures Cursor::pos(Cursor::tail(c, h)) == Cursor::pos(c) + 1
+        by {
+            rw(pos_eq(Cursor::tail(c, h)), prefix_tail(c, h),
+                length_append(Cursor::prefix(c), List::cons(Cursor::current(c, h), List::nil(A))),
+                length_singleton(Cursor::current(c, h)), pos_eq(c))
+        }
+
+        pub proof fn length_eq<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures List::length(xs) == Cursor::pos(c) + List::length(Cursor::suffix(c))
+        by {
+            rw(pos_eq(c), length_append(Cursor::prefix(c), Cursor::suffix(c)).symm(), append_eq(c))
+        }
+
         # Taking lengths in prefix ++ suffix = l gives n = start + rest.
         pub proof fn length_prefix_le_length(start: Nat, rest: Nat, n: Nat)
             requires split: n == start + rest
@@ -17,5 +100,13 @@ pub mod List {
             rw(split, add_comm(start, rest))
             exact(le_add_right(rest, start))
         }
+
+        pub proof fn pos_le_length<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures Cursor::pos(c) <= List::length(xs)
+        by { exact(length_prefix_le_length(Cursor::pos(c), List::length(Cursor::suffix(c)), List::length(xs), length_eq(c))) }
+
+        pub proof fn remaining_le_length<A: Type(_)>(implicit xs: List<A>, c: Cursor<A>(xs))
+            ensures List::length(Cursor::suffix(c)) <= List::length(xs)
+        by { exact(length_suffix_le_length(Cursor::pos(c), List::length(Cursor::suffix(c)), List::length(xs), length_eq(c))) }
     }
 }

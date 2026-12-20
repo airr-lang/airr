@@ -8,6 +8,7 @@ use indexmap::{IndexMap, IndexSet};
 use std::collections::HashMap;
 
 mod dependent;
+pub(crate) mod ranges;
 mod steps;
 pub use dependent::DependentEquation;
 pub(crate) use dependent::Parameter;
@@ -188,8 +189,20 @@ impl<'a> Tokens<'_, 'a> {
             return Ok(parts);
         }
         let path = self.path()?;
+        if path.text == "Range" && !self.bound.contains("Range") {
+            return Ok(vec![ProofPath {
+                text: ProofPath::RANGE.into(),
+                ..path
+            }]);
+        }
         if path.text == "Fin" && self.take("(") {
             return self.indexed_domain(ProofPath::FIN, token);
+        }
+        if path.text == "Sigma" && self.take("<") {
+            return self.sigma_domain(token, depth);
+        }
+        if self.bound.contains(path.text.as_str()) && self.take("(") {
+            return self.indexed_domain(&path.text, token);
         }
         if path.text == "Subtype" && self.take("<") {
             let set = self.name()?;
@@ -205,23 +218,31 @@ impl<'a> Tokens<'_, 'a> {
             self.expect(">")?;
             return Ok(domain);
         }
-        if matches!(path.text.as_str(), "Set" | "List") && self.take("<") {
-            let mut parts = vec![ProofPath {
-                text: if path.text == "List" {
-                    ProofPath::LIST
-                } else {
-                    ProofPath::SET
-                }
-                .into(),
-                token,
-                arity: 1,
-            }];
-            parts.extend(self.domain(depth + 1)?);
-            self.expect(">")?;
-            Ok(parts)
+        if let Some(head) = ProofPath::container(&path.text, path.token)
+            && self.take("<")
+        {
+            self.container_domain(head, depth)
         } else {
             Ok(vec![path])
         }
+    }
+
+    fn container_domain(&mut self, path: ProofPath, depth: usize) -> Result<Vec<ProofPath>> {
+        let mut parts = vec![path];
+        parts.extend(self.domain(depth + 1)?);
+        if parts[0].has_value_index() {
+            self.expect(">")?;
+            self.expect("(")?;
+            parts.extend(self.parse_expression(None, ExpressionKind::Index)?);
+            self.expect(")")?;
+            return Ok(parts);
+        }
+        if parts[0].arity == 2 {
+            self.expect(",")?;
+            parts.extend(self.domain(depth + 1)?);
+        }
+        self.expect(">")?;
+        Ok(parts)
     }
 
     fn indexed_domain(&mut self, head: &str, token: usize) -> Result<Vec<ProofPath>> {
@@ -254,20 +275,20 @@ impl<'a> Tokens<'_, 'a> {
         Ok(domain)
     }
 
-    // A dependent predicate has the same telescope as nested forall
-    // binders, with Prop as the result rather than a proposition.
-    fn named_predicate(&mut self, first: ProofPath) -> Result<Vec<ProofPath>> {
+    // Named inputs scope over later inputs and the result, including
+    // the length of a returned vector. Prop gives a dependent predicate.
+    fn named_function(&mut self, first: ProofPath) -> Result<Vec<ProofPath>> {
         let mut parts = vec![];
         let mut name = first;
         let mut seen = std::collections::HashSet::new();
         loop {
             ensure!(
                 name.arity == 0 && !name.text.contains("::") && !name.is_domain_marker(),
-                "expected a predicate binder"
+                "expected a function binder"
             );
             ensure!(
                 !self.bound.contains(name.text.as_str()) && seen.insert(name.text.clone()),
-                "duplicate predicate binding {}",
+                "duplicate function binding {}",
                 name.text
             );
             parts.push(ProofPath {
@@ -281,17 +302,20 @@ impl<'a> Tokens<'_, 'a> {
             if !self.take(",") {
                 break;
             }
-            ensure!(seen.len() < 64, "too many predicate binders");
+            ensure!(seen.len() < 64, "too many function binders");
             name = self.path()?;
         }
         self.expect(")")?;
         self.expect("->")?;
-        self.expect("Prop")?;
-        parts.push(ProofPath {
-            text: "Prop".into(),
-            token: self.marked,
-            arity: 0,
-        });
+        if self.take("Prop") {
+            parts.push(ProofPath {
+                text: "Prop".into(),
+                token: self.marked,
+                arity: 0,
+            });
+        } else {
+            parts.extend(self.domain(0)?);
+        }
         Ok(parts)
     }
 
@@ -315,6 +339,15 @@ impl<'a> Tokens<'_, 'a> {
         enum Pending {
             Open(Option<ProofPath>, usize),
             Operator(ProofPath, u8),
+        }
+        type Node = Option<(ProofPath, Vec<usize>)>;
+        fn push_domain(domain: Vec<ProofPath>, roots: &mut Vec<usize>, nodes: &mut Vec<Node>) {
+            for part in domain.into_iter().rev() {
+                let mut children = roots.split_off(roots.len() - part.arity);
+                children.reverse();
+                roots.push(nodes.len());
+                nodes.push(Some((part, children)));
+            }
         }
         let mut nodes = Vec::new();
         let mut roots = Vec::new();
@@ -398,10 +431,7 @@ impl<'a> Tokens<'_, 'a> {
             };
             let bound =
                 self.bound.contains(item.text.as_str()) || scoped.contains(item.text.as_str());
-            if !logic
-                && self.text == "="
-                && matches!(pending.last(), Some(Pending::Open(Some(_), _)))
-            {
+            if self.text == "=" && matches!(pending.last(), Some(Pending::Open(Some(_), _))) {
                 ensure!(
                     item.arity == 0 && !item.text.contains("::"),
                     "expected a parameter name"
@@ -412,7 +442,9 @@ impl<'a> Tokens<'_, 'a> {
                 pending.push(Pending::Operator(item, prec::BINDER));
                 continue;
             }
-            if !logic && !scoped.is_empty() && !bound {
+            if (!scoped.is_empty() || (logic && matches!(item.text.as_str(), "member" | "subset")))
+                && !bound
+            {
                 item.normalize_formula_head();
             }
             if (logic || !scoped.is_empty())
@@ -457,12 +489,7 @@ impl<'a> Tokens<'_, 'a> {
                     );
                     roots.push(nodes.len());
                     nodes.push(Some((variable, Vec::new())));
-                    for part in domain.into_iter().rev() {
-                        let mut children = roots.split_off(roots.len() - part.arity);
-                        children.reverse();
-                        roots.push(nodes.len());
-                        nodes.push(Some((part, children)));
-                    }
+                    push_domain(domain, &mut roots, &mut nodes);
                     if legacy {
                         self.expect(",")?;
                         pending.push(Pending::Open(Some(item), base));
@@ -477,24 +504,36 @@ impl<'a> Tokens<'_, 'a> {
                 }
                 continue;
             }
-            if self.take("(") {
-                if !self.take(")") {
-                    pending.push(Pending::Open(Some(item), roots.len()));
-                    continue;
+            // Constructors can also take an explicit container type in
+            // a proposition, e.g. List::nil(Option<Nat>).
+            if !bound
+                && self.text == "<"
+                && let Some(head) = ProofPath::container(&item.text, item.token)
+            {
+                self.expect("<")?;
+                push_domain(self.container_domain(head, 0)?, &mut roots, &mut nodes);
+            } else {
+                if self.take("(") {
+                    if !self.take(")") {
+                        pending.push(Pending::Open(Some(item), roots.len()));
+                        continue;
+                    }
+                    ensure!(
+                        !bound && !item.text.as_bytes()[0].is_ascii_digit(),
+                        "unexpected empty argument list on {}",
+                        item.text
+                    );
                 }
-                ensure!(
-                    !bound && !item.text.as_bytes()[0].is_ascii_digit(),
-                    "unexpected empty argument list on {}",
-                    item.text
-                );
+                roots.push(nodes.len());
+                nodes.push(Some((item, Vec::new())));
             }
-            roots.push(nodes.len());
-            nodes.push(Some((item, Vec::new())));
             loop {
                 // The seed lexer returns .0 and .1 as single number tokens.
                 let field = match self.text {
                     ".0" | ".1" => Some(self.text),
                     "." => match self.iter.peek() {
+                        Some((_, "fst")) if logic => Some(".fst"),
+                        Some((_, "snd")) if logic => Some(".snd"),
                         Some((_, "val")) => Some(".val"),
                         Some((_, "property")) => Some(".property"),
                         Some((_, "isLt" | "is_lt")) => Some(".is_lt"),
@@ -521,16 +560,21 @@ impl<'a> Tokens<'_, 'a> {
                 // as its first argument. Rewriting handles .symm separately.
                 if !logic && self.text == "." && !matches!(self.iter.peek(), Some((_, "symm"))) {
                     self.advance();
-                    let method = self.path()?;
-                    self.expect("(")?;
-                    if self.take(")") {
-                        let receiver = roots.pop().context("missing proof receiver")?;
-                        roots.push(nodes.len());
-                        nodes.push(Some((ProofPath { arity: 1, ..method }, vec![receiver])));
-                        continue;
+                    let mut method = self.path()?;
+                    // A local rule called fst or snd still accepts x.fst().
+                    if matches!(method.text.as_str(), "fst" | "snd") && self.text != "(" {
+                        method.text.insert(0, '.');
+                    } else {
+                        self.expect("(")?;
+                        if !self.take(")") {
+                            pending.push(Pending::Open(Some(method), roots.len() - 1));
+                            continue 'operand;
+                        }
                     }
-                    pending.push(Pending::Open(Some(method), roots.len() - 1));
-                    continue 'operand;
+                    let receiver = roots.pop().context("missing proof receiver")?;
+                    roots.push(nodes.len());
+                    nodes.push(Some((ProofPath { arity: 1, ..method }, vec![receiver])));
+                    continue;
                 }
                 // Calling a returned proof is ordinary curried application.
                 if !logic && self.take("(") {
@@ -663,7 +707,14 @@ impl<'a> Tokens<'_, 'a> {
         terms: &mut [ProofPath],
         locals: Option<&IndexMap<&str, Domain>>,
     ) -> Result<()> {
-        let mut pending = vec![Some(0)];
+        #[derive(Clone, Copy)]
+        enum Position {
+            Formula(usize),
+            EqualityOperand(usize),
+            Data,
+        }
+        use Position::*;
+        let mut pending = vec![Formula(0)];
         let mut quantified = Vec::new();
         let mut terms = terms.iter_mut().peekable();
         while let Some(part) = terms.next() {
@@ -674,10 +725,29 @@ impl<'a> Tokens<'_, 'a> {
                 quantified.pop();
             }
             self.marked = part.token;
-            let depth = pending.pop().context("unexpected proposition argument")?;
+            let position = pending.pop().context("unexpected proposition argument")?;
+            let depth = match position {
+                Formula(depth) => Some(depth),
+                EqualityOperand(depth) if part.is_prop_operand() => Some(depth),
+                _ => None,
+            };
             let Some(depth) = depth else {
-                ensure!(!part.is_formula(), "expected a data term");
-                pending.extend(std::iter::repeat_n(None, part.arity));
+                // Membership can itself be an operand of equality in Prop.
+                if part.text == ProofPath::MEMBER {
+                    ensure!(part.arity == 2, "member expects an element and a set");
+                } else {
+                    ensure!(!part.is_formula(), "expected a data term");
+                }
+                // A higher-order argument can return Prop. Check logical
+                // syntax in the body and let the expected domain decide
+                // whether the predicate fits this application.
+                if part.closure_parameter().is_some()
+                    && terms.peek().is_some_and(|p| p.is_formula())
+                {
+                    pending.push(Formula(0));
+                } else {
+                    pending.extend(std::iter::repeat_n(Data, part.arity));
+                }
                 continue;
             };
             ensure!(depth <= 64, "too many nested implications or connectives");
@@ -692,23 +762,34 @@ impl<'a> Tokens<'_, 'a> {
                 quantified.push((pending.len(), variable.text.clone()));
                 let domain = terms.peek().context("missing quantifier domain")?;
                 pending.extend([
-                    Some(depth + 1),
-                    domain.is_proof_domain().then_some(depth + 1),
+                    Formula(depth + 1),
+                    if domain.is_proof_domain() {
+                        Formula(depth + 1)
+                    } else {
+                        Data
+                    },
                 ]);
             } else if part.is_binary_logic() {
                 ensure!(part.arity == 2, "expected two propositions");
-                pending.extend([Some(depth + 1); 2]);
+                pending.extend([Formula(depth + 1); 2]);
+            } else if part.text == "==" {
+                ensure!(part.arity == 2, "expected two equality operands");
+                pending.extend([EqualityOperand(depth + 1); 2]);
             } else if part.text == ProofPath::PERM {
                 ensure!(part.arity == 2, "List::Perm expects two lists");
-                pending.extend([None; 2]);
-            } else if part.is_set_relation() || matches!(part.text.as_str(), "==" | "<" | "<=") {
+                pending.extend([Data; 2]);
+            } else if part.text == "Set::Nonempty" {
+                ensure!(part.arity == 1, "Set::Nonempty expects one set");
+                pending.push(Data);
+            } else if part.is_set_relation() || matches!(part.text.as_str(), "<" | "<=") {
                 ensure!(part.arity == 2, "expected two arguments to set relation");
-                pending.extend([None; 2]);
-            } else if matches!(part.arity, 1 | 2) && bound {
-                pending.extend(std::iter::repeat_n(None, part.arity));
+                pending.extend([Data; 2]);
+            } else if part.arity > 0 && (!bound || part.arity <= 2) {
+                // Check the arity of a source predicate after resolving imports.
+                pending.extend(std::iter::repeat_n(Data, part.arity));
             } else {
                 ensure!(part.arity == 0, "expected a proposition");
-                if part.text == ProofPath::FALSE {
+                if matches!(part.text.as_str(), ProofPath::TRUE | ProofPath::FALSE) {
                     continue;
                 }
                 if let Some(locals) = locals {
@@ -725,34 +806,6 @@ impl<'a> Tokens<'_, 'a> {
         ensure!(pending.is_empty(), "missing proposition");
         Ok(())
     }
-
-    // Parse the common strategy call, or leave explicit arguments to
-    // the grammar for the particular kind of statement.
-    fn evidence(&mut self) -> Result<(usize, Witness<'a>)> {
-        let outer = self.take("{");
-        if outer {
-            let first = self.name()?;
-            // A local named "by" is still usable as an explicit proof.
-            if first != "by" || self.text != "{" {
-                return Ok((self.marked, Witness::Direct(first)));
-            }
-        } else {
-            self.expect("by")?;
-        }
-        self.expect("{")?;
-        let path = self.path()?;
-        self.expect("(")?;
-        self.expect(")")?;
-        if outer {
-            self.expect("}")?;
-        }
-        Ok((path.token, Witness::Strategy(path.text)))
-    }
-}
-
-enum Witness<'a> {
-    Direct(&'a str),
-    Strategy(String),
 }
 
 // Locals use declaration order until the entire statement has been read.
@@ -825,7 +878,8 @@ impl ProofPath {
         }
     }
 
-    pub(crate) const IMPLIES: &'static str = "=>";
+    pub const IMPLIES: &'static str = "=>";
+    pub(crate) const TRUE: &'static str = "#True";
     pub(crate) const FALSE: &'static str = "#False";
     const AND: &'static str = "&&";
     const OR: &'static str = "||";
@@ -855,6 +909,7 @@ impl ProofPath {
             "member" => self.text = ProofPath::MEMBER.into(),
             "subset" => self.text = ProofPath::SUBSET.into(),
             "iff" => self.text = ProofPath::IFF.into(),
+            "True" => self.text = ProofPath::TRUE.into(),
             "False" => self.text = ProofPath::FALSE.into(),
             _ => (),
         }
@@ -891,17 +946,292 @@ impl ProofPath {
     pub(crate) const STRICT_FORALL: &'static str = "#strictForall";
     pub(crate) const EXISTS: &'static str = "#exists";
 
-    pub(crate) const PRODUCT: &'static str = "#Prod";
-    pub(crate) const PAIR: &'static str = "#pair";
+    pub const PRODUCT: &'static str = "#Prod";
+    pub const PAIR: &'static str = "#pair";
+    /// Resolution requests the carrier of a comparison from the live goal.
+    /// Only data arguments may be omitted in the resulting application.
+    pub const COMPARISON_DOMAIN: &'static str = "#comparisonDomain";
+    pub const EQUALITY_DOMAIN: &'static str = "#equalityDomain";
+    pub const HASH_DOMAIN: &'static str = "#hashDomain";
+    pub const COMPARISON_OPERAND: &'static str = "#comparisonOperand";
+    pub const MISSING_COMPARISON: &'static str = "#missingComparison:";
+    pub fn is_instance_request(&self) -> bool {
+        matches!(
+            self.text.as_str(),
+            Self::COMPARISON_DOMAIN | Self::EQUALITY_DOMAIN | Self::HASH_DOMAIN
+        )
+    }
+    pub(crate) const SIGMA: &'static str = "#Sigma";
+    pub const OPTION: &'static str = "#Option";
+    pub const SUM: &'static str = "#Sum";
+    pub const EXCEPT: &'static str = "#Except";
+    pub const HASH_MAP: &'static str = "#HashMap";
+    pub const HASH_SET: &'static str = "#HashSet";
 
-    pub(crate) const LIST: &'static str = "#List";
+    pub(crate) fn table_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "HashMap::empty" => "AirR.HashMap.empty",
+            "HashMap::insert" => "AirR.HashMap.insert",
+            "HashMap::erase" => "AirR.HashMap.erase",
+            "HashMap::get" => "AirR.HashMap.get",
+            "HashSet::empty" => "AirR.HashSet.empty",
+            "HashSet::insert" => "AirR.HashSet.insert",
+            "HashSet::erase" => "AirR.HashSet.erase",
+            "HashSet::contains" => "AirR.HashSet.contains",
+            "HashTable::matches" => "AirR.HashTable.matches",
+            "HashTable::pick" => "AirR.HashTable.pick",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn uses_table(&self) -> bool {
+        matches!(self.text.as_str(), Self::HASH_MAP | Self::HASH_SET)
+            || self.table_operation().is_some()
+    }
+
+    pub(crate) fn mixed_hash(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "mixHash" => "mixHash",
+            "List::hash" => "AirR.List.hash",
+            "Option::hash" => "AirR.Option.hash",
+            "Prod::hash" => "AirR.Prod.hash",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn word_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "UInt64::ofNat" => "AirR.UInt64.ofNat",
+            "UInt64::toNat" => "AirR.UInt64.toNat",
+            "UInt64::hash" => "AirR.UInt64.hash",
+            "UInt64::beq" => "AirR.UInt64.beq",
+            "UInt64::eq_of_toNat_eq" => "AirR.UInt64.eq_of_toNat_eq",
+            "Bool::hash" => "AirR.Bool.hash",
+            _ => return self.mixed_hash(),
+        })
+    }
+
+    fn container(name: &str, token: usize) -> Option<Self> {
+        let (marker, arity) = match name {
+            "Set" => (Self::SET, 1),
+            "List" => (Self::LIST, 1),
+            "Array" => (Self::ARRAY, 1),
+            "Vector" => (Self::VECTOR, 2),
+            "Queue" => (Self::QUEUE, 1),
+            "Cursor" => (Self::CURSOR, 2),
+            "Slice" => (Self::SLICE, 1),
+            s if s.starts_with('R') => (ranges::INTERVALS.iter().find(|r| r.name == s)?.marker, 1),
+            "Option" => (Self::OPTION, 1),
+            "Sum" => (Self::SUM, 2),
+            "Except" => (Self::EXCEPT, 2),
+            "HashMap" => (Self::HASH_MAP, 2),
+            "HashSet" => (Self::HASH_SET, 1),
+            _ => return None,
+        };
+        Some(Self {
+            text: marker.into(),
+            token,
+            arity,
+        })
+    }
+
+    pub(crate) fn is_container_type(&self) -> bool {
+        matches!(
+            self.text.as_str(),
+            Self::LIST
+                | Self::ARRAY
+                | Self::VECTOR
+                | Self::QUEUE
+                | Self::CURSOR
+                | Self::OPTION
+                | Self::SUM
+                | Self::EXCEPT
+                | Self::SIGMA
+                | Self::HASH_MAP
+                | Self::HASH_SET
+        ) || self.slice_family().is_some()
+    }
+
+    // Family and the type parameter supplied by the payload.
+    pub(crate) fn branch_constructor(text: &str) -> Option<(&'static str, usize)> {
+        Some(match text {
+            "Sum::inl" => ("Sum", 0),
+            "Sum::inr" => ("Sum", 1),
+            "Except::error" => ("Except", 0),
+            "Except::ok" => ("Except", 1),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn is_variant_term(&self) -> bool {
+        matches!(self.text.as_str(), "Option::some" | "Option::none")
+            || Self::branch_constructor(&self.text).is_some()
+            || self.branch_operation().is_some()
+            || self.option_operation().is_some()
+    }
+
+    pub(crate) fn branch_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "Sum::is_left" => "AirR.Sum.isLeft",
+            "Sum::elim" => "AirR.Sum.elim",
+            "Sum::map" => "AirR.Sum.map",
+            "Except::map" => "AirR.Except.map",
+            "Except::map_error" => "AirR.Except.mapError",
+            "Except::bind" => "AirR.Except.bind",
+            "Except::to_bool" => "AirR.Except.toBool",
+            "Except::to_option" => "AirR.Except.toOption",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn option_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "Option::beq" => "AirR.Option.beq",
+            "Option::getD" => "Option.getD",
+            "Option::elim" => "Option.elim",
+            "Option::map" => "Option.map",
+            "Option::bind" => "Option.bind",
+            _ => return None,
+        })
+    }
+
+    // Even some(some(none)) has no information about its innermost type.
+    pub(crate) fn needs_element_type(mut terms: &[Self]) -> bool {
+        while let Some((head, rest)) = terms.split_first() {
+            match (head.text.as_str(), head.arity) {
+                ("Option::some", 1) => terms = rest,
+                (name, 1) if Self::branch_constructor(name).is_some() => return true,
+                (
+                    "Option::none" | "List::nil" | "List::Perm::nil" | "Queue::empty"
+                    | "HashMap::empty" | "HashSet::empty" | "Set::empty",
+                    0,
+                ) => return true,
+                _ => break,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn is_sigma_term(&self) -> bool {
+        matches!(
+            self.text.as_str(),
+            "Sigma::mk" | "Sigma::fst" | "Sigma::snd" | ".fst" | ".snd"
+        )
+    }
+
+    pub const LIST: &'static str = "#List";
+    pub const ARRAY: &'static str = "#Array";
+    pub const VECTOR: &'static str = "#Vector";
     pub(crate) const PERM: &'static str = "List::Perm";
+
+    pub const QUEUE: &'static str = "#Queue";
+    pub const CURSOR: &'static str = "#Cursor";
+
+    pub(crate) fn has_value_index(&self) -> bool {
+        self.arity == 2 && matches!(self.text.as_str(), Self::VECTOR | Self::CURSOR)
+    }
+
+    pub(crate) fn queue_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "Queue::mk" => "Std.Queue.mk",
+            "Queue::e_list" => "Std.Queue.eList",
+            "Queue::d_list" => "Std.Queue.dList",
+            "Queue::empty" => "AirR.Queue.empty",
+            "Queue::is_empty" => "AirR.Queue.isEmpty",
+            "Queue::enqueue" => "AirR.Queue.enqueue",
+            "Queue::enqueue_all" => "AirR.Queue.enqueueAll",
+            "Queue::dequeue_opt" => "AirR.Queue.dequeueOpt",
+            "Queue::to_list" => "AirR.Queue.toList",
+            "Queue::to_array" => "AirR.Queue.toArray",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn cursor_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "Cursor::mk" => "List.Cursor.mk",
+            "Cursor::prefix" => "List.Cursor.prefix",
+            "Cursor::suffix" => "List.Cursor.suffix",
+            "Cursor::property" => "List.Cursor.property",
+            "Cursor::at" => "AirR.Cursor.at",
+            "Cursor::pos" => "AirR.Cursor.pos",
+            "Cursor::current" => "AirR.Cursor.current",
+            "Cursor::tail" => "AirR.Cursor.tail",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn vector_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "Vector::mk" => "Vector.mk",
+            "Vector::to_array" => "Vector.toArray",
+            "Vector::size_eq" => "Vector.size_toArray",
+            "Vector::size" => "AirR.Vector.size",
+            "Array::to_vector" => "AirR.Array.toVector",
+            "Vector::get" => "AirR.Vector.get",
+            "Vector::get_elem" => "AirR.Vector.getElem",
+            "Vector::get_elem_opt" => "AirR.Vector.getElemOpt",
+            "Vector::cast" => "AirR.Vector.cast",
+            "Vector::pack" => "AirR.Vector.pack",
+            "Vector::filter" => "AirR.Vector.filter",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn index_operation(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "List::to_array" => "Array.mk",
+            "Array::to_list" => "Array.toList",
+            "Array::size" => "AirR.Array.size",
+            "Array::push" => "AirR.Array.push",
+            "Array::filter" => "AirR.Array.filter",
+            "Array::extract" => "AirR.Array.extract",
+            "Array::set" => "AirR.Array.set",
+            "List::set" => "AirR.List.set",
+            "Array::get_elem_opt" => "AirR.Array.getElemOpt",
+            "Array::get_elem" => "AirR.Array.getElem",
+            "List::get_elem_opt" => "AirR.List.getElemOpt",
+            "List::get_elem" => "AirR.List.getElem",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn overloaded_index(&self) -> bool {
+        matches!(
+            self.text.as_str(),
+            "GetElem::get_elem_opt" | "GetElem::get_elem"
+        )
+    }
+
+    pub(crate) fn checked_read(&self) -> bool {
+        matches!(
+            self.text.as_str(),
+            "GetElem::get_elem"
+                | "List::get_elem"
+                | "Cursor::current"
+                | "Array::get_elem"
+                | "Vector::get"
+                | "Vector::get_elem"
+        )
+    }
+
+    // The receiver is unknown until refinement. An Array read brings in
+    // the corresponding List definition, so both candidates are available.
+    pub(crate) fn index_dependency(&self) -> Option<&'static str> {
+        match self.text.as_str() {
+            "GetElem::get_elem" => Some("AirR.Array.getElem"),
+            "GetElem::get_elem_opt" => Some("AirR.Array.getElemOpt"),
+            _ => self.index_operation(),
+        }
+    }
 
     // These folds have their own checked definitions. Keep them distinct
     // from Lean's implementations, which can use different recursors.
     pub(crate) fn list_operation(&self) -> Option<&'static str> {
         Some(match self.text.as_str() {
+            "List::beq" => "AirR.List.beq",
             "List::reverse" => "AirR.List.reverse",
+            "List::tail" => "AirR.List.tail",
             "List::take" => "AirR.List.take",
             "List::drop" => "AirR.List.drop",
             "List::foldl" => "AirR.List.foldl",
@@ -909,12 +1239,26 @@ impl ProofPath {
             "List::keepIf" => "AirR.List.keepIf",
             "List::zip" => "AirR.List.zip",
             "List::sum" => "AirR.List.sum",
+            "ToStream::to_stream" => "AirR.ToStream.toStream",
+            "Stream::next_opt" => "AirR.Stream.nextOpt",
+            "Iter::step" => "AirR.Iter.step",
+            "Iter::select" => "AirR.Iter.select",
+            "Iter::filter" => "AirR.Iter.filter",
+            "Iter::map" => "AirR.Iter.map",
+            "Iter::fold" => "AirR.Iter.fold",
+            "Iter::fold_while" => "AirR.Iter.foldWhile",
             _ => return None,
         })
     }
 
     pub(crate) fn is_list_term(&self) -> bool {
         self.list_operation().is_some()
+            || self.index_operation().is_some()
+            || self.vector_operation().is_some()
+            || self.queue_operation().is_some()
+            || self.cursor_operation().is_some()
+            || self.is_range_operation()
+            || self.overloaded_index()
             || matches!(
                 self.text.as_str(),
                 "List::nil"
@@ -943,12 +1287,20 @@ impl ProofPath {
         generics: &[&str],
     ) -> Result<Option<&'p Self>> {
         while let Some((head, rest)) = domain.split_first() {
+            if head.has_value_index() {
+                let (element, size) = rest.split_at(Self::term_len(rest)?);
+                if let Some(unknown) = Self::unknown_domain(element, generics)? {
+                    return Ok(Some(unknown));
+                }
+                domain = &size[Self::term_len(size)?..];
+                continue;
+            }
             if matches!(head.text.as_str(), Self::FIN | Self::INITIAL) {
                 ensure!(head.arity == 1, "expected a Nat bound");
                 domain = &rest[Self::term_len(rest)?..];
                 continue;
             }
-            if !matches!(head.text.as_str(), "Nat" | "Int" | "Real" | "Bool")
+            if head.instance_carrier().is_none()
                 && !head.is_domain_marker()
                 && !generics.contains(&head.text.as_str())
             {
@@ -971,6 +1323,10 @@ impl ProofPath {
         matches!(self.text.as_str(), Self::PAIR | ".0" | ".1")
     }
 
+    pub(crate) fn is_partial_set_map(&self) -> bool {
+        self.arity == 1 && matches!(self.text.as_str(), "image" | "inverse_image")
+    }
+
     pub fn is_set_operation(&self) -> bool {
         matches!(
             self.text.as_str(),
@@ -982,8 +1338,14 @@ impl ProofPath {
                 | "initial"
                 | "union"
                 | "singleton"
+                | "insert"
+                | "Set::range"
+                | "Set::prod"
                 | "inter"
                 | "diff"
+                | "symmDiff"
+                | "Set::ite"
+                | "compl"
                 | "powerset"
                 | "s_union"
                 | "s_inter"
@@ -997,6 +1359,8 @@ impl ProofPath {
                 | "graph"
                 | "Function::id"
                 | "Set::univ"
+                | "Set::ofPred"
+                | "Set::Mem"
                 | "image"
                 | "inverse_image"
                 | "closed_supersets"
@@ -1004,6 +1368,7 @@ impl ProofPath {
     }
 
     pub(crate) const FAMILY: &'static str = "#family";
+    pub(crate) const TYPE_PARAMETER: &'static str = "#type-parameter";
     pub(crate) const SET: &'static str = "#Set";
     pub(crate) const COUNT: &'static str = "#numElts";
     pub(crate) const EQUINUM: &'static str = "#equinum";
@@ -1013,7 +1378,7 @@ impl ProofPath {
     pub(crate) fn is_set_relation(&self) -> bool {
         matches!(
             self.text.as_str(),
-            Self::MEMBER | Self::SUBSET | Self::COUNT | Self::EQUINUM
+            Self::MEMBER | Self::SUBSET | Self::COUNT | Self::EQUINUM | "Set::Nonempty"
         )
     }
 
@@ -1028,6 +1393,69 @@ impl ProofPath {
         self.text.strip_prefix("#named:")
     }
 
+    pub fn bind_source_function(&mut self, path: &str) {
+        self.text = format!("#source:{path}");
+    }
+
+    pub(crate) fn source_function(&self) -> Option<&str> {
+        self.text.strip_prefix("#source:")
+    }
+
+    /// Only the host can resolve a public definition from a proof package.
+    pub fn bind_imported_definition(&mut self, path: &str) {
+        self.text = format!("#definition:{path}");
+    }
+
+    pub(crate) fn imported_definition(&self) -> Option<&str> {
+        self.text.strip_prefix("#definition:")
+    }
+
+    /// An imported class stays a single instance binder, preserving the
+    /// identity of the witness passed to each imported projection.
+    pub fn imported_class(&self) -> Option<&str> {
+        self.text.strip_prefix("#class:")
+    }
+
+    pub fn bind_imported_class(&mut self, path: &str) {
+        self.text = format!("#class:{path}");
+    }
+
+    /// Resolve an unqualified instance class only after checking imports.
+    pub fn bind_order_class(&mut self) -> bool {
+        let Some(name @ ("LE" | "LT")) = self.imported_class() else {
+            return false;
+        };
+        self.text = format!("#order-class:{name}");
+        true
+    }
+
+    pub(crate) fn instance_class(&self) -> Option<&str> {
+        self.imported_class()
+            .or_else(|| self.text.strip_prefix("#order-class:"))
+    }
+
+    pub fn order_projection(&self) -> Option<&'static str> {
+        Some(match self.text.as_str() {
+            "LE::le" => "LE.le",
+            "LT::lt" => "LT.lt",
+            "GE::ge" => "GE.ge",
+            "GT::gt" => "GT.gt",
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn builtin_application(&self) -> Option<&'static str> {
+        match self.text.as_str() {
+            "Set::ofPred" => Some("Set.ofPred"),
+            "Set::Mem" => Some("Set.Mem"),
+            _ => self.order_projection(),
+        }
+    }
+
+    pub(crate) fn is_equality_rule(&self) -> bool {
+        matches!(self.text.as_str(), "Eq::symm" | "Eq::trans")
+    }
+
     /// The host resolves the trait in the declaring module before building
     /// the proof environment. The kernel only receives ordinary binders.
     pub fn instance_trait(&self) -> Option<&str> {
@@ -1037,6 +1465,8 @@ impl ProofPath {
     /// Proof domains accepted alongside declared type parameters in instances.
     pub fn instance_carrier(&self) -> Option<&'static str> {
         match self.text.as_str() {
+            "Bool" => Some("Bool"),
+            "UInt64" => Some("UInt64"),
             "Nat" => Some("Nat"),
             "Int" => Some("Int"),
             "Real" => Some("Real"),
@@ -1044,10 +1474,10 @@ impl ProofPath {
         }
     }
 
-    fn instance(mut self, carrier: ProofPath) -> Vec<Self> {
+    fn instance(mut self, carrier: impl IntoIterator<Item = Self>) -> Vec<Self> {
         self.text = format!("#instance:{}", self.text);
         self.arity = 1;
-        vec![self, carrier]
+        std::iter::once(self).chain(carrier).collect()
     }
 
     pub fn forall(token: usize) -> Self {
@@ -1071,16 +1501,24 @@ impl ProofPath {
         self.text == Self::IMPLIES || self.connective().is_some()
     }
 
+    // Equality in Prop can compare membership with its defining formula.
+    pub(crate) fn is_prop_operand(&self) -> bool {
+        matches!(self.text.as_str(), Self::MEMBER | Self::SUBSET)
+            || self.is_quantifier()
+            || self.is_binary_logic()
+    }
+
     pub fn is_domain_marker(&self) -> bool {
         matches!(
             self.text.as_str(),
             Self::FAMILY
+                | Self::TYPE_PARAMETER
                 | Self::PRODUCT
                 | Self::SET
-                | Self::LIST
                 | Self::FUNCTION
                 | Self::PREDICATE
-        ) || self.is_refined()
+        ) || self.is_container_type()
+            || self.is_refined()
     }
 
     pub fn is_formula(&self) -> bool {
@@ -1089,17 +1527,24 @@ impl ProofPath {
             || self.is_set_relation()
             || matches!(
                 self.text.as_str(),
-                Self::FALSE | Self::PERM | "==" | "<" | "<="
+                Self::TRUE | Self::FALSE | Self::PERM | "==" | "<" | "<="
             )
     }
 
     /// The arity and result of a fully applied local function. A higher-order
     /// parameter occupies just one input, regardless of its own arity.
-    pub fn result_type(mut domain: &[Self]) -> Option<(usize, &Self)> {
+    pub fn result_type(domain: &[Self]) -> Option<(usize, &Self)> {
+        let (arity, result) = Self::result_domain(domain)?;
+        let [head] = result else { return None };
+        (head.arity == 0).then_some((arity, head))
+    }
+
+    /// Keep a structured result (such as Option<List<A>>) intact.
+    pub fn result_domain(mut domain: &[Self]) -> Option<(usize, &[Self])> {
         let mut arity = 0;
         while let Some((head, rest)) = domain.split_first() {
             if head.text != Self::FUNCTION {
-                return (rest.is_empty() && head.arity == 0).then_some((arity, head));
+                return Some((arity, domain));
             }
             domain = &rest[Self::term_len(rest).ok()?..];
             arity += 1;
@@ -1160,10 +1605,37 @@ impl ProofPath {
 
     fn arithmetic_layer(&self) -> Option<LibraryLayer> {
         use LibraryLayer::*;
+        if self.is_range_operation() || self.slice_family().is_some() {
+            return Some(match self.text.as_str() {
+                "Range::size" | "Range::mem" => IntegerOrder,
+                "Slice::slice" => Distributivity,
+                _ => Logic,
+            });
+        }
+        if self.queue_operation().is_some() || self.cursor_operation().is_some() {
+            return Some(match self.text.as_str() {
+                "Cursor::current" | "Cursor::tail" => Counting,
+                "Cursor::at" => Order,
+                _ => Logic,
+            });
+        }
+        if self.index_dependency().is_some() || self.vector_operation().is_some() {
+            return Some(match self.text.as_str() {
+                "Array::filter" | "Vector::filter" => Distributivity,
+                _ if self.checked_read() => Counting,
+                _ => Logic,
+            });
+        }
+        if self.uses_table() {
+            return Some(Naturals);
+        }
         if self.uses_real_library() {
             return Some(Real);
         }
-        if self.nat_binary_operation().is_some() || self.text == "Int::sub" {
+        if self.nat_binary_operation().is_some()
+            || self.text == "Int::sub"
+            || self.mixed_hash().is_some()
+        {
             return Some(IntegerOrder);
         }
         if self.is_integer_term() {
@@ -1171,9 +1643,24 @@ impl ProofPath {
         }
         Some(match self.text.as_str() {
             "Int::natAbs" | "Int::toNat" => Integers,
-            "List::filter" | "List::keepIf" | "Bool::dichotomy" => Classical,
+            "UInt64"
+            | "UInt64::hash"
+            | "UInt64::toNat"
+            | "UInt64::beq"
+            | "UInt64::eq_of_toNat_eq" => Naturals,
+            "UInt64::ofNat" | "Bool::hash" => IntegerOrder,
+            "Bool::beq" | "Bool::false_ne_true" => Distributivity,
+            "List::beq" | "Option::beq" | "Prod::beq" | "List::filter" | "List::keepIf"
+            | "Bool::dichotomy" | "Sum::is_left" | "Except::to_bool" => Classical,
             "List::sum" => Integers,
-            "List::zip" => Logic,
+            "Iter::select" | "Iter::filter" => Classical,
+            "List::zip"
+            | "ToStream::to_stream"
+            | "Stream::next_opt"
+            | "Iter::step"
+            | "Iter::map"
+            | "Iter::fold"
+            | "Iter::fold_while" => Logic,
             "Nat::decEq" => Distributivity,
             "Nat::succ_mod_succ_eq_zero_iff"
             | "Nat::mod_two_eq_zero_or_one"
@@ -1279,9 +1766,11 @@ impl ProofPath {
             | "Nat::add_add_add_comm"
             | "Nat::pow"
             | "Nat::sum_from_zero" => Naturals,
-            "Int::mul_add" | "Nat::beq" | "Nat::ne_of_beq_eq_false" | "Nat::pred_succ" => {
-                Distributivity
-            }
+            "Int::mul_add"
+            | "Nat::beq"
+            | "Nat::eq_of_beq_eq_true"
+            | "Nat::ne_of_beq_eq_false"
+            | "Nat::pred_succ" => Distributivity,
             "Nat::lt_of_succ_le" | "Nat::succ_le_of_lt" | "Int" | "Int::mul_assoc"
             | "Int::mul_comm" | "Nat::pred" | "Nat::mul_assoc" | "Nat::mul_comm"
             | "Nat::add_assoc" | "Nat::mul_add" => Integers,
@@ -1311,10 +1800,30 @@ impl ProofPath {
         Self::constant_layer(path).is_some()
     }
 
+    /// Built-in logical rules with the same argument inference as source apply.
+    pub fn is_logic_lemma(path: &str) -> bool {
+        matches!(
+            path,
+            "True::intro"
+                | "And::intro"
+                | "And::left"
+                | "And::right"
+                | "Or::inl"
+                | "Or::inr"
+                | "Or::elim"
+                | "Iff::intro"
+                | "Iff::mp"
+                | "Iff::mpr"
+                | "False::elim"
+        )
+    }
+
     fn constant_layer(path: &str) -> Option<LibraryLayer> {
         use LibraryLayer::*;
         Some(match path {
-            "Iff::intro" | "And::rec" | "Or::rec" | "Iff::rec" | "Exists::rec" | "Subtype::rec"
+            "And::left" | "And::right" | "Or::elim" | "Iff::mp" | "Iff::mpr" => Order,
+            _ if Self::is_logic_lemma(path) => Logic,
+            "And::rec" | "Or::rec" | "Iff::rec" | "Exists::rec" | "Subtype::rec"
             | "Subtype::mk" | "Subtype::val" | "Eq::rec" => Logic,
             "Eq::refl" | "Nat::succ" => Bare,
             "Classical::indefiniteDescription"
@@ -1324,7 +1833,7 @@ impl ProofPath {
             | "Set::Mem" => Classical,
             "congrArg" => Order,
             "ite_eq_left" | "ite_eq_right" | "Nat::decLt" | "Nat::decLe" => Counting,
-            "Bool" | "Bool::false" | "Bool::true" => Classical,
+            "Bool" | "Bool::false" | "Bool::true" | "Bool::and" => Classical,
             "Int::rec" | "Int::ofNat" | "Int::negSucc" => Integers,
             _ => return None,
         })
@@ -1333,6 +1842,8 @@ impl ProofPath {
     /// Proof operations supplied by the checked Lean declarations.
     pub fn is_logic_rule(&self) -> bool {
         Self::is_builtin_constant(&self.text)
+            || self.is_sigma_term()
+            || self.is_variant_term()
             || self.is_list_term()
             || self.uses_classical_library()
             || (!matches!(self.text.as_str(), "Int" | "Real") && self.uses_arithmetic_library())
@@ -1344,22 +1855,15 @@ impl ProofPath {
                     | "Fin::mk"
                     | "Subtype::mk"
                     | "Subtype::ext"
-                    | "And::intro"
                     | "congrFun"
                     | "congrArg"
                     | "numElts"
                     | "Eq::symm"
                     | "Eq::trans"
                     | "Set::empty"
-                    | "And::left"
-                    | "And::right"
-                    | "Or::inl"
-                    | "Or::inr"
-                    | "Or::elim"
-                    | "Iff::intro"
-                    | "Iff::mp"
-                    | "Iff::mpr"
-                    | "False::elim"
+                    | "Set::ofPred"
+                    | "Set::Mem"
+                    | "Iff::rfl"
                     | "Exists::intro"
                     | "Exists::elim"
             )
@@ -1414,6 +1918,47 @@ pub enum ClaimEvidence {
     Steps(Vec<Vec<ProofCall>>),
 }
 
+impl ClaimEvidence {
+    // Older sources proved member(x, Set::univ(A)) by reflexivity on x.
+    // Keep that spelling for this direct goal only. The statement still
+    // checks the element and its type, and the kernel checks True.intro.
+    fn normalize_univ_refl(&mut self, goal: &[ProofPath]) {
+        let [member, x, set, ty] = goal else { return };
+        if member.text != ProofPath::MEMBER
+            || x.arity != 0
+            || set.text != "Set::univ"
+            || set.arity != 1
+            || ty.arity != 0
+        {
+            return;
+        }
+        let proof = match self {
+            Self::Term(term) => term,
+            Self::Steps(branches) => {
+                let [steps] = branches.as_mut_slice() else {
+                    return;
+                };
+                let [step] = steps.as_mut_slice() else { return };
+                if step.action.text != "exact" || step.action.arity != 1 {
+                    return;
+                }
+                &mut step.arguments
+            }
+            _ => return,
+        };
+        if let [refl, arg] = proof.as_mut_slice()
+            && refl.text == "Eq::refl"
+            && refl.arity == 1
+            && arg.text == x.text
+            && arg.arity == 0
+        {
+            refl.text = "True::intro".into();
+            refl.arity = 0;
+            proof.truncate(1);
+        }
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize)]
 pub struct ProofOperator {
     /// A local function name or a selection diagnostic for each type parameter.
@@ -1424,13 +1969,129 @@ pub struct ProofOperator {
 
 pub type ProofOperators = std::collections::BTreeMap<&'static str, ProofOperator>;
 
-/// Type is monomorphic by default. Type(_) and Sort(_) bind a fresh
-/// universe for each parameter and infer the type arguments at calls.
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+/// Type is monomorphic by default. Each underscore binds a fresh universe.
+/// A repeated name in Type(u) or Sort(u) refers to the same universe.
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub enum ParameterSort {
     Fixed,
     Sort,
     Type,
+    /// Positions bound as Type(_). All other positions use Sort(_).
+    Mixed {
+        types: Vec<usize>,
+    },
+    /// Universe indices in declaration order, including type families.
+    Shared {
+        types: Vec<usize>,
+        levels: Vec<usize>,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct SortSlot<'a> {
+    is_type: bool,
+    level: Option<&'a str>,
+}
+
+impl<'a> Tokens<'_, 'a> {
+    fn sort_slot(&mut self, is_type: bool) -> Result<SortSlot<'a>> {
+        self.expect("(")?;
+        let level = if self.take("_") {
+            None
+        } else {
+            Some(self.name()?)
+        };
+        self.expect(")")?;
+        Ok(SortSlot { is_type, level })
+    }
+
+    fn type_parameter(&mut self, sorts: &mut Vec<SortSlot<'a>>) -> Result<Vec<ProofPath>> {
+        ensure!(!sorts.is_empty(), "expected a polymorphic proof signature");
+        let token = self.next - 1;
+        let is_type = self.text == "Type";
+        self.advance();
+        sorts.push(self.sort_slot(is_type)?);
+        Ok(vec![ProofPath {
+            text: ProofPath::TYPE_PARAMETER.into(),
+            token,
+            arity: 0,
+        }])
+    }
+}
+
+impl ParameterSort {
+    fn from_slots(slots: &[SortSlot<'_>]) -> Self {
+        if slots.is_empty() {
+            return Self::Fixed;
+        }
+        let mut names = HashMap::new();
+        let mut types = Vec::new();
+        let mut levels = Vec::new();
+        let mut next = 0;
+        for (i, slot) in slots.iter().enumerate() {
+            if slot.is_type {
+                types.push(i);
+            }
+            let level = slot
+                .level
+                .map_or(next, |name| *names.entry(name).or_insert(next));
+            if level == next {
+                next += 1;
+            }
+            levels.push(level);
+        }
+        // The declaration's universe telescope can differ from the order
+        // of its type binders. Only a complete set of canonical labels
+        // u_1 .. u_n specifies positions. Other names keep first-use order.
+        if names.len() == next
+            && next > 1
+            && let Some(order) = Self::numbered_levels(&names)
+            && !order.is_sorted()
+        {
+            for level in &mut levels {
+                *level = order[*level];
+            }
+            return Self::Shared { types, levels };
+        }
+        if next < slots.len() {
+            return Self::Shared { types, levels };
+        }
+        match types.len() {
+            0 => Self::Sort,
+            n if n == slots.len() => Self::Type,
+            _ => Self::Mixed { types },
+        }
+    }
+
+    fn numbered_levels(names: &HashMap<&str, usize>) -> Option<Vec<usize>> {
+        let mut order = vec![0; names.len()];
+        for i in 0..names.len() {
+            let first = *names.get(format!("u_{}", i + 1).as_str())?;
+            order[first] = i;
+        }
+        Some(order)
+    }
+
+    pub(crate) fn universe(&self, slot: usize) -> Result<usize> {
+        match self {
+            Self::Shared { levels, .. } => levels
+                .get(slot)
+                .copied()
+                .filter(|&i| i < levels.len())
+                .context("invalid universe slot"),
+            _ => Ok(slot),
+        }
+    }
+
+    pub(crate) fn is_type(&self, slot: usize) -> bool {
+        match self {
+            Self::Mixed { types } | Self::Shared { types, .. } => {
+                types.binary_search(&slot).is_ok()
+            }
+            Self::Type => true,
+            Self::Fixed | Self::Sort => false,
+        }
+    }
 }
 
 /// Data and proposition binders are kept in source order. The host resolves
@@ -1449,6 +2110,11 @@ pub struct Claim<'a> {
     /// operations on other types do not force a deferred selection error.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub operators: ProofOperators,
+    /// Resolved source declarations, with each premise's family before its users.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<(String, crate::ListPredicate)>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub functions: std::collections::BTreeMap<String, crate::SourceFunction>,
     /// Source tokens for appending a step, independent of proof identity.
     #[serde(skip)]
     pub script_ends: Vec<usize>,
@@ -1491,6 +2157,8 @@ impl<'a> Claim<'a> {
             conclusion: atom(proof.target_name()),
             evidence: ClaimEvidence::Steps(vec![vec![]]),
             operators: Default::default(),
+            relations: Default::default(),
+            functions: Default::default(),
             script_ends: vec![],
         }
     }
@@ -1575,6 +2243,12 @@ impl<'a> Claim<'a> {
             order |= matches!(p.text.as_str(), "<" | "<=");
             let needed = if let Some(layer) = ProofPath::constant_layer(&p.text) {
                 layer
+            } else if p.order_projection().is_some() {
+                Order
+            } else if p.is_equality_rule() {
+                // These two rules can be loaded on their own, without
+                // introducing the local order classes into the proof.
+                Bare
             } else if let Some(arithmetic) = p.arithmetic_layer() {
                 arithmetic
             } else if p.uses_classical_library() {
@@ -1588,13 +2262,6 @@ impl<'a> Claim<'a> {
                     | "Subtype::ext"
                     | "congrArg"
                     | "congrFun"
-                    | "And::left"
-                    | "And::right"
-                    | "Or::elim"
-                    | "Iff::mp"
-                    | "Iff::mpr"
-                    | "Eq::symm"
-                    | "Eq::trans"
                     | "Exists::elim"
                     | "Nat::lt_trans"
                     | "Nat::lt_of_lt_of_le"
@@ -1602,9 +2269,22 @@ impl<'a> Claim<'a> {
                 Order
             } else if matches!(
                 p.text.as_str(),
-                ProofPath::FALSE | ProofPath::EXISTS | ProofPath::SET | ProofPath::PRODUCT
+                ProofPath::TRUE
+                    | ProofPath::FALSE
+                    | ProofPath::EXISTS
+                    | ProofPath::SET
+                    | ProofPath::PRODUCT
+                    | ProofPath::VECTOR
+                    | ProofPath::QUEUE
+                    | ProofPath::CURSOR
+                    | ProofPath::SIGMA
+                    | ProofPath::OPTION
+                    | ProofPath::SUM
+                    | ProofPath::EXCEPT
             ) || p.is_refined()
                 || p.is_pair_term()
+                || p.source_function().is_some()
+                || p.text.starts_with("#order-class:")
                 || p.is_set_operation()
                 || p.is_set_relation()
                 || p.connective().is_some()
@@ -1658,6 +2338,8 @@ impl<'a> Claim<'a> {
             conclusion: equality(eq.lhs.clone(), eq.rhs.clone(), eq.lhs[0].token),
             evidence,
             operators: Default::default(),
+            relations: Default::default(),
+            functions: Default::default(),
             script_ends: vec![],
         })
     }
@@ -1750,25 +2432,26 @@ fn parse<'a>(input: &mut Tokens<'_, 'a>) -> Result<ParsedProof<ProofSource<'a>>>
     let name_token = input.marked;
     let mut generics = Vec::new();
     let mut bounds = Vec::new();
-    let mut param_sort = ParameterSort::Fixed;
+    let mut sorts = Vec::new();
     if input.take("<") {
         loop {
             let parameter = input.name()?;
             let token = input.marked;
             let mut polymorphic = false;
             if input.take(":") {
-                if input.text == "Sort" && !axiom && generics.is_empty() {
-                    return input.dependent(name, name_token, parameter);
+                if !axiom
+                    && ((input.text == "Sort" && (generics.is_empty() || !sorts.is_empty()))
+                        || (input.text == "fn" && !sorts.is_empty()))
+                {
+                    return input.dependent(name, name_token, parameter, generics, sorts);
                 }
                 if input.take("Type") {
-                    if input.take("(") {
-                        input.expect("_")?;
-                        input.expect(")")?;
+                    if input.text == "(" {
                         ensure!(
-                            !axiom && (generics.is_empty() || param_sort == ParameterSort::Type),
+                            !axiom && sorts.len() == generics.len(),
                             "expected Type(_) for all type parameters of a proof"
                         );
-                        param_sort = ParameterSort::Type;
+                        sorts.push(input.sort_slot(true)?);
                         polymorphic = true;
                     }
                 } else {
@@ -1779,11 +2462,11 @@ fn parse<'a>(input: &mut Tokens<'_, 'a>) -> Result<ParsedProof<ProofSource<'a>>>
                         token,
                         arity: 0,
                     };
-                    bounds.push((parameter, class.instance(carrier)));
+                    bounds.push((parameter, class.instance([carrier])));
                 }
             }
             ensure!(
-                param_sort == ParameterSort::Fixed || polymorphic,
+                sorts.is_empty() || polymorphic,
                 "expected Type(_) for {parameter}"
             );
             ensure!(
@@ -1798,7 +2481,7 @@ fn parse<'a>(input: &mut Tokens<'_, 'a>) -> Result<ParsedProof<ProofSource<'a>>>
         input.expect(">")?;
     }
     input.expect("(")?;
-    parse_parameters(input, name, name_token, axiom, generics, param_sort, bounds)
+    parse_parameters(input, name, name_token, axiom, generics, sorts, bounds)
 }
 
 fn parse_parameters<'a>(
@@ -1806,20 +2489,21 @@ fn parse_parameters<'a>(
     name: &'a str,
     name_token: usize,
     axiom: bool,
-    generics: Vec<&'a str>,
-    param_sort: ParameterSort,
+    mut generics: Vec<&'a str>,
+    mut sorts: Vec<SortSlot<'a>>,
     mut binders: Vec<(&'a str, Vec<ProofPath>)>,
 ) -> Result<ParsedProof<ProofSource<'a>>> {
     let generic = generics.first().copied();
+    let leading = generics.len();
     let mut implicit = Vec::new();
     let mut locals = IndexMap::new();
     let mut parameters = IndexMap::new();
-    let mut structured =
-        !binders.is_empty() || generics.len() > 1 || param_sort != ParameterSort::Fixed;
+    let mut structured = !binders.is_empty() || generics.len() > 1 || !sorts.is_empty();
     while !input.take(")") {
         let first = input.name()?;
         let instance = first == "instance" && input.text != ":";
-        let param = if first == "implicit" && input.text != ":" {
+        let inferred = first == "implicit" && input.text != ":";
+        let param = if inferred {
             implicit.push(binders.len());
             structured = true;
             input.name()?
@@ -1831,21 +2515,47 @@ fn parse_parameters<'a>(
         };
         ensure!(input.bound.insert(param), "duplicate parameter {param}");
         input.expect(":")?;
-        if instance {
+        if inferred && matches!(input.text, "Type" | "Sort") {
+            // Make the type available to subsequent domains without moving
+            // its binder ahead of earlier value parameters.
+            generics.push(param);
+            binders.push((param, input.type_parameter(&mut sorts)?));
+        } else if instance {
             ensure!(
-                !axiom && param_sort == ParameterSort::Fixed,
+                !axiom && (sorts.is_empty() || sorts.iter().any(|s| s.is_type)),
                 "expected a Type parameter for a local instance"
             );
-            let class = input.path()?;
+            let mut class = input.path()?;
             input.expect("<")?;
-            let carrier = input.path()?;
-            ensure!(
-                carrier.instance_carrier().is_some() || generics.contains(&carrier.text.as_str()),
-                "expected a declared type parameter, Nat, Int or Real, got {}",
-                carrier.text
-            );
+            let carrier = input.domain(0)?;
+            if !sorts.is_empty() {
+                ensure!(
+                    matches!(carrier.as_slice(), [t] if generics.iter().position(|&s| s == t.text)
+                        .is_some_and(|i| sorts[i].is_type)),
+                    "expected a type parameter for an imported instance"
+                );
+                class.text = format!("#class:{}", class.text);
+                class.arity = 1;
+            }
+            for part in &carrier {
+                ensure!(
+                    matches!(
+                        (part.text.as_str(), part.arity),
+                        (ProofPath::LIST | ProofPath::OPTION, 1) | (ProofPath::PRODUCT, 2)
+                    ) || part.arity == 0
+                        && (part.instance_carrier().is_some()
+                            || generics.contains(&part.text.as_str())),
+                    "expected an instance type built from a declared type parameter, Nat, Int, Real, Bool, UInt64, List, Option or a pair, got {}",
+                    part.text
+                );
+            }
             input.expect(">")?;
-            binders.push((param, class.instance(carrier)));
+            let ty = if !sorts.is_empty() {
+                std::iter::once(class).chain(carrier).collect()
+            } else {
+                class.instance(carrier)
+            };
+            binders.push((param, ty));
         } else if input.take("Prop") {
             binders.push((
                 param,
@@ -1864,7 +2574,7 @@ fn parse_parameters<'a>(
             let mut domain = input.domain(0)?;
             if function && domain.len() == 1 && input.text == ":" {
                 structured = true;
-                binders.push((param, input.named_predicate(domain.pop().unwrap())?));
+                binders.push((param, input.named_function(domain.pop().unwrap())?));
                 if input.take(",") {
                     continue;
                 }
@@ -1911,7 +2621,27 @@ fn parse_parameters<'a>(
             } else if function
                 && (domain.len() > 1
                     || path.is_refined()
-                    || matches!(input.text, "(" | "Set" | "List" | "Subtype" | "Fin" | "fn"))
+                    || input.text == "Range"
+                    || input.text == "Slice"
+                    || ranges::INTERVALS.iter().any(|r| r.name == input.text)
+                    || matches!(
+                        input.text,
+                        "(" | "Set"
+                            | "List"
+                            | "Array"
+                            | "Vector"
+                            | "Queue"
+                            | "Cursor"
+                            | "Sigma"
+                            | "Option"
+                            | "Sum"
+                            | "Except"
+                            | "HashMap"
+                            | "HashSet"
+                            | "Subtype"
+                            | "Fin"
+                            | "fn"
+                    ))
             {
                 ensure!(valid && argument.is_none(), "invalid function domain");
                 structured = true;
@@ -1938,7 +2668,7 @@ fn parse_parameters<'a>(
                     },
                 );
                 binders.push((param, domain));
-            } else if domain.len() > 1 || path.is_refined() {
+            } else if domain.len() > 1 || path.is_refined() || path.text == ProofPath::RANGE {
                 ensure!(
                     !function && valid,
                     "expected Nat, Int or the declared type parameter as set element type"
@@ -1948,11 +2678,11 @@ fn parse_parameters<'a>(
             } else {
                 let function_result = if function { Some(input.path()?) } else { None };
                 let path = path.clone();
-                structured |= matches!(path.text.as_str(), "Int" | "Real" | "Bool")
+                structured |= matches!(path.text.as_str(), "Int" | "Real" | "Bool" | "UInt64")
                     && argument.is_none()
-                    || function_result
-                        .as_ref()
-                        .is_some_and(ProofPath::uses_real_library);
+                    || function_result.as_ref().is_some_and(|result| {
+                        result.uses_real_library() || result.text == "UInt64"
+                    });
                 if let Some(result) = &function_result {
                     domain.insert(0, ProofPath::arrow(path.token));
                     domain.push(result.clone());
@@ -1973,6 +2703,8 @@ fn parse_parameters<'a>(
             break;
         }
     }
+    generics.truncate(leading);
+    let param_sort = ParameterSort::from_slots(&sorts);
     structured |= (!locals.is_empty() && (generic.is_some() || !parameters.is_empty()))
         || (!parameters.is_empty() && input.text == "requires");
     while input.take("requires") {
@@ -1983,7 +2715,7 @@ fn parse_parameters<'a>(
         );
         input.expect(":")?;
         let domain = input.proposition(Some(&locals))?;
-        if domain.len() == 1 && domain[0].text != ProofPath::FALSE {
+        if domain.len() == 1 && !domain[0].is_formula() {
             let ty = proposition_index(&locals, &domain[0].text)?;
             locals.insert(hypothesis, Domain::Proposition(ty));
         } else {
@@ -1998,12 +2730,23 @@ fn parse_parameters<'a>(
         .all(|p| p.argument.is_none() || p.path.text == "List");
     let mut conclusion = input.parse_expression(None, ExpressionKind::Proposition)?;
     let head = &conclusion[0];
+    // Constructors alone do not select the built-in List library. An
+    // equation such as first(List::cons(x, xs), z) == x must resolve
+    // the executable definition and its nominal family in the host.
+    let data_call = generic.is_some()
+        && head.text == "=="
+        && conclusion[1..]
+            .iter()
+            .any(|p| p.arity > 0 && !p.is_logic_rule() && !input.bound.contains(p.text.as_str()));
     let logical = head.text == ProofPath::PERM
+        || (head.arity > 0
+            && head.text != "=="
+            && (input.text == "by" || parameters.values().any(|p| p.path.text == "List")))
         || head.is_binary_logic()
         || head.is_quantifier()
         || (matches!(
             head.text.as_str(),
-            "implies" | "iff" | "False" | "member" | "subset" | "numElts" | "equinum"
+            "implies" | "iff" | "True" | "False" | "member" | "subset" | "numElts" | "equinum"
         ) && !input.bound.contains(head.text.as_str()));
     if axiom
         || structured
@@ -2012,13 +2755,15 @@ fn parse_parameters<'a>(
         || conclusion.iter().any(|p| {
             p.uses_real_library()
                 || p.is_integer_term()
-                || p.is_list_term()
+                || p.is_variant_term()
+                || (p.is_list_term()
+                    && !(data_call && matches!(p.text.as_str(), "List::cons" | "List::nil")))
                 || matches!(p.text.as_str(), "Int::natAbs" | "Int::toNat")
         })
     {
         ensure!(plain_data, "unsupported claim parameter");
         input.check_proposition(&mut conclusion, Some(&locals))?;
-        let (evidence, evidence_token, consumed) = if axiom {
+        let (mut evidence, evidence_token, consumed) = if axiom {
             input.marked = input.next - 1;
             ensure!(
                 !matches!(input.text, "{" | "by" | "ensures" | "requires"),
@@ -2028,6 +2773,7 @@ fn parse_parameters<'a>(
         } else {
             input.claim_evidence()?
         };
+        evidence.normalize_univ_refl(&conclusion);
         return Ok(ParsedProof {
             proof: ProofSource::Claim(Claim {
                 name,
@@ -2038,6 +2784,8 @@ fn parse_parameters<'a>(
                 conclusion,
                 evidence,
                 operators: Default::default(),
+                relations: Default::default(),
+                functions: Default::default(),
                 script_ends: std::mem::take(&mut input.script_ends),
             }),
             name_token,
@@ -2082,6 +2830,8 @@ fn parse_parameters<'a>(
                                 conclusion,
                                 evidence: ClaimEvidence::Term(parts),
                                 operators: Default::default(),
+                                relations: Default::default(),
+                                functions: Default::default(),
                                 script_ends: vec![],
                             }),
                             name_token,
@@ -2105,6 +2855,8 @@ fn parse_parameters<'a>(
                             conclusion,
                             evidence,
                             operators: Default::default(),
+                            relations: Default::default(),
+                            functions: Default::default(),
                             script_ends: std::mem::take(&mut input.script_ends),
                         }),
                         name_token,
@@ -2182,6 +2934,8 @@ fn parse_parameters<'a>(
                 conclusion,
                 evidence,
                 operators: Default::default(),
+                relations: Default::default(),
+                functions: Default::default(),
                 script_ends: std::mem::take(&mut input.script_ends),
             }),
         };

@@ -2,7 +2,9 @@
 pub mod Init
 pub mod Std
 pub mod Lean
+pub mod Aesop
 pub mod Mathlib
+pub use Std::{HashMap, HashSet}
 
 # Resolve the elementary operations through the same monoid as pow_add.
 mod proof_instances {
@@ -19,16 +21,125 @@ pub use Init::Core::{Iff, Exists}
 pub mod Subtype {
     pub use crate::Init::Prelude::Subtype::property
     pub use crate::Init::Core::Subtype::ext
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Basic::Subtype::mem
 }
-pub use Init::Prelude::{Zero, One, Add, Mul, Eq, congrArg}
+pub use Init::Prelude::{Zero, One, Add, Mul, BEq, Hashable, Eq, congrArg}
+pub use Init::Data::BEq::{
+    PartialEquivBEq, EquivBEq, beq_symm, beq_trans, beq_comm, beq_congr_left, beq_congr_right
+}
+pub use Init::Data::Hashable::{
+    hash_congr, hash_nat, hash_bool_true, hash_bool_false, hash_uint64, hash_nat_to_nat,
+    hash_prod, hash_none, hash_some, hash_list, hash_nil, hash_singleton
+}
+pub use Init::Data::LawfulHashable::{LawfulHashable, hash_eq, hash_eq_of_beq}
 pub use Init::Data::Cast::NatCast
-pub use Init::Core::{and_comm, mt, or_comm}
-pub use Init::SimpLemmas::and_assoc
+pub use Init::Core::{
+    ReflBEq, LawfulBEq, beq_of_eq, eq_of_beq, beq_iff_eq,
+    bool_beq_refl, bool_eq_of_beq, uint64_beq_def, uint64_beq_refl, uint64_eq_of_beq,
+    and_comm, mt, or_comm
+}
+pub use Init::SimpLemmas::{and_assoc, beq_self_eq_true}
 pub use Init::PropLemmas::{forall_and, not_exists, not_or}
 pub use Mathlib::Basic::Logic::Basic::Imp
-pub use Init::Data::Function
+pub mod Function {
+    pub use crate::Init::Data::Function::{LeftInverse, RightInverse}
+    pub mod Injective {
+        pub use crate::Init::Data::Function::Injective::{comp, comp_explicit}
+        #[cfg(feature = "mathlib")]
+        pub use crate::Mathlib::Logic::Function::Basic::Injective::of_comp
+    }
+    pub mod Surjective {
+        pub use crate::Init::Data::Function::Surjective::comp
+        #[cfg(feature = "mathlib")]
+        pub use crate::Mathlib::Logic::Function::Basic::Surjective::of_comp
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Logic::Function::Basic::Bijective
+    #[cfg(feature = "mathlib")]
+    pub use crate::Init::Data::Function::{curry, uncurry}
+    #[cfg(feature = "mathlib")]
+    pub use crate::Init::Prelude::Function::const_fn
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Logic::Function::Basic::{
+        eval, eval_apply, const_def, onFun_apply, onFun_onFun_eq, onFun_comp_eq, swap_lt, swap_le, swap_gt, swap_ge,
+        uncurry_def, uncurry_flip, flip_curry
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Logic::Function::Defs::{
+        flip_def, comp_assoc, prod, prod_def, prod_apply, prod_fst_snd, prod_snd_fst, fst_comp_prod, snd_comp_prod,
+        prod_fst_comp_snd_comp, const_prod, prod_const_const, prod_comp, prod_comp_fst_comp_snd,
+        map_comp_prod, prod_comp_prod,
+        swap_comp_prod, diag, diag_def, diag_apply, prod_id_id, fst_comp_diag, snd_comp_diag,
+        diag_comp, map_comp_diag, swap_comp_diag, onFun, swap, onFun_swap_comm, bicompl, bicompr,
+        uncurry_bicompr, uncurry_bicompl
+    }
+}
+#[cfg(feature = "mathlib")]
+pub use Init::Core::flip
+#[cfg(feature = "mathlib")]
+pub mod Pi {
+    pub use crate::Mathlib::Logic::Function::Defs::Pi::{map, map_apply}
+    pub use crate::Mathlib::Logic::Function::Basic::Pi::{map_id, map_id_prime, map_comp_map}
+}
+pub mod Prod {
+    pub use crate::Init::Data::Prod::{fst_mk, snd_mk, eta, ext, mk_inj}
+    pub use crate::Init::Data::Prod::{beq_def, beq_refl, eq_of_beq}
+    #[cfg(feature = "mathlib")]
+    pub use crate::Init::Prelude::Prod::{mk, fst, snd}
+    #[cfg(feature = "mathlib")]
+    pub use crate::Init::Core::Prod::map
+    #[cfg(feature = "mathlib")]
+    pub use crate::Init::Data::Prod::swap
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Prod::Basic::{snd_comp_mk, fst_comp_mk, map_apply_prime, id_prod}
+}
+pub use Init::Control::Except
+pub use Init::Data::{Bool, Queue, Stream, Sum}
+pub use Init::Data::Iterators as Iter
 pub use Init::Data::Rat::Basic::Rat
-pub use Init::Data::Array::Extract as Array
+pub mod Range {
+    pub use crate::Init::Data::Range::Basic::{
+        step_positive, size_eq, size_eq_zero_of_le, size_step_one, mem_iff,
+        lower, upper, aligned, start_mem, stop_not_mem, mem_at, index_of_mem, array_bound
+    }
+}
+pub mod Slice {
+    pub use crate::Init::Data::Slice::Basic::{data_mk, eta}
+    pub use crate::Init::Data::Slice::Array::Lemmas as Array
+    pub use crate::Init::Data::Slice::List::Lemmas as List
+}
+pub mod Vector {
+    pub use crate::Init::Data::Vector::Basic::{
+        size_to_array, size_eq_length, to_array_mk, mk_to_array, to_array_to_vector,
+        cast_rfl, to_array_cast, cast_cast, array_bound, get_to_array, get_elem_mk,
+        get_elem_val, get_elem_opt_to_array, get_to_vector
+    }
+    pub use crate::Init::Data::Vector::Lemmas::{
+        get_elem_opt_eq_get, get_elem_opt_eq_none_iff, pack_eq, pack_fst, pack_snd,
+        packed_size, packed_eta, packed_get_elem_opt, filter_to_array, filter_size,
+        filter_size_eq, filter_size_le, mem_filter, filter_result
+    }
+}
+pub mod Array {
+    pub use crate::Init::Data::Array::Slice::{
+        ext_get_elem_opt, to_list_extract, size_extract_eq,
+        get_elem_opt_extract_of_lt, get_elem_opt_extract_of_le, get_elem_opt_extract,
+        extract_bound, mem_extract_iff_get_elem, extract_extract_eq
+    }
+    pub use crate::Init::Data::Array::Mem::{mem_iff_get_elem_opt, mem_filter, to_list_filter}
+    pub use crate::Init::Data::Array::GetElem::{
+        to_list_to_array, to_array_to_list, size_to_array, length_to_list, to_list_push, size_push,
+        get_elem_opt_to_array, get_elem_opt_to_list, get_elem_to_list, get_elem_opt_eq_get_elem,
+        get_elem_opt_eq_none_iff, get_elem_opt_eq_none, get_elem_opt_eq_some_iff,
+        get_elem_opt_push_eq, get_elem_opt_push_lt, to_list_set, size_set, get_elem_opt_set_self, get_elem_opt_set_ne
+    }
+    pub use crate::Init::Data::Array::Extract::{
+        extract_extract, extract_extract_bounds, extract_extract_bounded, lt_size_extract_iff,
+        size_extract, size_extract_le, size_extract_of_le, size_extract_of_ge,
+        size_extract_eq_zero_of_le, size_extract_eq_zero_of_size_le, size_extract_extract
+    }
+}
 pub use Mathlib::Order::Monotone::Defs::Monotone
 pub use Mathlib::Algebra::Group::Monoid
 pub use Mathlib::Algebra::Group::DivInvMonoid::DivInvMonoid
@@ -47,9 +158,41 @@ pub use Mathlib::Algebra::Group::Basic::add_add_add_comm
 pub use Mathlib::Algebra::BigOperators::Group::Finset::Defs::map_sum
 pub use Mathlib::Algebra::Order::Ring::Pow::one_add_mul_le_pow_of_sq_nonneg
 
+pub mod Option {
+    pub use crate::Init::Data::Option::Basic::{
+        getD_none, getD_some, map_none, map_some, bind_none, bind_some
+    }
+    pub use crate::Init::Data::Option::Instances::{some_inj, some_ne_none}
+    pub use crate::Init::Data::Option::Lemmas::{some_beq_some, beq_refl, eq_of_beq}
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Option::Basic::{
+        coe_def, map_comp_some, bind_eq_bind_prime, map_coe, map_coe_prime, seq_some,
+        failure_eq_none, casesOn_prime_none, casesOn_prime_some, casesOn_prime_coe,
+        casesOn_prime_none_coe, casesOn_prime_eq_elim, elim_none_some, elim_comp, elim_comp₂
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Option::Defs::{
+        elim_prime_none, elim_prime_some, elim_prime_eq_elim
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Option::NAry::{
+        map₂_def, map₂_some_some, map₂_coe_coe, map₂_none_left, map₂_none_right, map₂_coe_left
+    }
+}
+
 pub mod List {
+    pub use crate::Init::Data::List::Slice::{
+        ext_get_elem_opt, get_elem_opt_drop, get_elem_opt_take_of_lt, get_elem_opt_take_of_le
+    }
+    pub use crate::Init::Data::List::Mem::{Mem, not_mem_nil, mem_cons, mem_iff_get_elem_opt, mem_filter}
+    pub use crate::Init::Data::List::GetElem::{
+        get_elem_opt_nil, get_elem_opt_cons_zero, get_elem_opt_cons_succ, get_elem_cons_zero,
+        get_elem_cons_succ, get_elem_opt_eq_get_elem, get_elem_opt_eq_none,
+        get_elem_opt_eq_none_iff, get_elem_opt_eq_some_iff, get_elem_opt_append_left, get_elem_opt_append_cons,
+        set_nil, set_cons_zero, set_cons_succ, length_set, get_elem_opt_set_self, get_elem_opt_set_ne
+    }
     pub use crate::Init::Data::List::Basic::{
-        length_nil, length_cons, length_singleton, length_pos_of_cons, length_eq_zero_iff,
+        Sublist, beq_cons_cons, beq_refl, eq_of_beq, length_nil, length_cons, length_singleton, length_pos_of_cons, length_eq_zero_iff,
         nil_append, cons_append, append_nil, append_assoc, append_eq_nil_iff, length_append,
         length_le_append_left, length_le_append_right,
         map_nil, map_cons, length_map, map_append, map_id, map_map, map_congr
@@ -57,7 +200,7 @@ pub mod List {
     pub use crate::Init::Data::List::Lemmas::{
         reverse_nil, reverse_cons, reverse_append, reverse_singleton, reverse_reverse, length_reverse,
         foldl_nil, foldl_cons, foldl_append, filter_nil, filter_cons_of_pos, filter_cons_of_neg,
-        filter_append, length_filter_le, filter_filter_self, zip_nil_left, zip_nil_right, zip_cons_cons
+        filter_append, filter_sublist, length_filter_le, filter_filter_self, zip_nil_left, zip_nil_right, zip_cons_cons
     }
     pub use crate::Init::Data::List::TakeDrop::{
         take_nil, drop_nil, take_zero, drop_zero, take_succ_cons, drop_succ_cons, take_append_drop
@@ -67,17 +210,93 @@ pub mod List {
         sum_nil, sum_cons, sum_singleton, sum_append, sum_reverse, sum_map_add,
         sum_take_add_sum_drop, foldl_add, sum_eq_foldl
     }
-    pub use crate::Init::Data::List::Sublist::IsPrefix
+    pub use crate::Init::Data::List::Sublist::{
+        IsPrefix, nil_sublist, refl as sublist_refl, length_le as sublist_length_le,
+        map as sublist_map, append as sublist_append
+    }
+    pub use crate::Init::Data::List::Pairwise::{
+        Pairwise, Nodup, mem_of_sublist, pairwise_nil, pairwise_cons, pairwise_sublist, pairwise_filter,
+        nodup_nil, nodup_cons, nodup_iff_pairwise, nodup_sublist, nodup_filter, nodup_singleton, not_nodup_cons_of_mem
+    }
+    pub use crate::Init::Data::List::Prefix::{
+        IsPrefix as Prefix, nil_prefix, prefix_append, prefix_iff_append, prefix_refl, prefix_trans,
+        prefix_sublist, prefix_length_le, prefix_filter, take_prefix
+    }
     pub use crate::Init::Data::List::Perm
     pub use crate::Std::Do::Triple::SpecLemmas::List::Cursor
 }
 
+#[cfg(feature = "mathlib")]
+pub use crate::Mathlib::Data::Set::Basic::SetCoe
+
 pub mod Set {
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Defs::mem_eq_mem
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Operations::{
+        mem_ofPred_eq, eq_mem_ofPred, mem_ofPred, notMem_ofPred_iff, ofPred_mem_eq, mem_compl_iff,
+        sdiff_eq, mem_sdiff, mem_sdiff_of_mem, mem_preimage, mem_image, mem_image_of_mem,
+        mem_range, mem_range_self,
+        prod_eq, mem_prod_eq, mem_prod, prodMk_mem_set_prod_eq, mk_mem_prod, mem_diagonal,
+        mem_diagonal_iff, mem_offDiag,
+        mem_univ
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Basic::{
+        mem_of_mem_of_subset, mem_of_mem_inter_left, mem_of_mem_inter_right,
+        subset_ofPred, ofPred_subset, ofPred_subset_ofPred, ofPred_and, ofPred_or, nonempty_def,
+        nonempty_of_mem, inter_nonempty, empty_def, mem_empty_iff_false, ofPred_false,
+        forall_mem_ofPred, exists_mem_ofPred, union_def, mem_union_left, mem_union_right,
+        mem_or_mem_of_mem_union, mem_union, inter_def, mem_inter_iff, mem_inter,
+        inter_ofPred_eq_sep, mem_sep, sep_mem_eq, mem_sep_iff, sep_ofPred, mem_powerset_iff,
+        empty_subset, mem_of_subset_of_mem, notMem_empty, sep_subset,
+        exists_mem_univ, forall_mem_univ, ofPred_top, ofPred_true, subset_univ,
+        bot_eq_empty, ofPred_bot, top_eq_univ,
+        inter_subset_inter_left, inter_subset_inter_right, notMem_subset, ofPred_subset_ofPred_of_imp,
+        subset_def, subset_inter_iff, union_subset_iff, union_subset_union_left, union_subset_union_right,
+        mem_of_eq_of_mem
+    }
+    #[cfg(feature = "mathlib")]
+    pub mod Nonempty {
+        pub use crate::Mathlib::Data::Set::Basic::Nonempty::mono
+        pub use crate::Mathlib::Data::Set::Image::Nonempty::{image, of_image}
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Insert::{
+        insert_def, mem_insert, mem_insert_of_mem, eq_or_mem_of_mem_insert, mem_insert_iff,
+        insert_nonempty, mem_singleton_iff, notMem_singleton_iff, ofPred_eq_eq_singleton, mem_singleton,
+        eq_of_mem_singleton, mem_singleton_of_eq, insert_eq, singleton_nonempty,
+        set_compr_eq_eq_singleton, singleton_union, subset_singleton_iff,
+        subset_insert, singleton_subset_iff, singleton_subset_singleton,
+        insert_subset, insert_subset_iff, insert_subset_insert
+    }
     pub use crate::Mathlib::Data::Set::Basic::{
         Subset, inter_subset_left, inter_subset_right, subset_inter, subset_union_left,
         subset_union_right, union_subset, inter_subset_inter, union_subset_union
     }
-    pub use crate::Mathlib::Data::Set::Image::{image_mono, preimage_mono, image_subset_iff}
+    pub use crate::Mathlib::Data::Set::Image::{
+        image_mono, preimage_mono, preimage_inter, preimage_union, preimage_sdiff,
+        preimage_empty, preimage_id, image_subset_iff
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Image::{
+        preimage_compl, preimage_symmDiff, preimage_ite, preimage_ofPred_eq, preimage_singleton,
+        preimage_id_eq, preimage_id_prime, preimage_comp, preimage_comp_eq, image_eta,
+        preimage_subset_iff, preimage_singleton_nonempty,
+        preimage_univ, subset_preimage_univ,
+        exists_mem_image, exists_range_iff, forall_mem_image, forall_mem_range,
+        image_nonempty, image_inter_nonempty_iff, image_inter_subset, image_preimage_subset,
+        image_sdiff_subset, image_subset_range, inter_preimage_subset, mem_range_of_mem_image,
+        nonempty_of_nonempty_preimage, range_comp_subset_range, range_subset_iff,
+        union_preimage_subset, subset_image_union, subset_preimage_image
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::Prod::{
+        prod_preimage_eq, prod_preimage_left, prod_preimage_right, preimage_prod_map_prod,
+        mk_preimage_prod, diag_preimage_prod
+    }
+    #[cfg(feature = "mathlib")]
+    pub use crate::Mathlib::Data::Set::SymmDiff::{mem_symmDiff, symmDiff_def}
     pub use self::Subset::{rfl as subset_refl, trans as subset_trans}
     pub use crate::Mathlib::Data::Fin::Basic::{
         forall_lt_iff_initial, exists_lt_iff_initial
@@ -138,7 +357,7 @@ pub mod Nat {
         pub use crate::Init::Data::Nat::Basic::{le_dest as dest, le_intro as intro}
     }
     pub use crate::Init::Data::Nat::Basic::{
-        add_succ, add_one, succ_eq_add_one, succ_ne_zero, zero_add, succ_add, add_assoc, add_comm,
+        beq_succ_succ, beq_refl, eq_of_beq, add_succ, add_one, succ_eq_add_one, succ_ne_zero, zero_add, succ_add, add_assoc, add_comm,
         add_left_comm, add_right_comm, mul_zero, mul_succ, succ_mul, mul_one, mul_two,
         one_mul, two_mul, pow_zero, pow_succ, succ_le_of_lt, lt_of_succ_le, lt_or_eq_of_le,
         le_of_eq, le_of_lt, le_of_lt_add_one, lt_succ_of_lt, succ_lt_succ, lt_of_succ_lt_succ,
@@ -266,6 +485,7 @@ pub mod ordered {
 }
 
 pub mod tactic {
+    pub use crate::Aesop::{aesop, aesop_with}
     pub use crate::Lean::Meta::Tactic::SolveByElim::{trivial, apply_then_trivial, solveByElim as solve_by_elim}
     pub use crate::Mathlib::Tactic::SimpRw::simp_rw
     pub use crate::Mathlib::Tactic::NormNum::norm_num

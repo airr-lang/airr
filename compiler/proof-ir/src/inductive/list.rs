@@ -1,4 +1,6 @@
+mod indexing;
 mod operations;
+mod stream;
 
 use super::*;
 use crate::primitive::{level, term};
@@ -84,7 +86,7 @@ pub(super) fn list(b: &mut Builder, path: &str, variants: [ListConstructor<'_>; 
     let with_tail = b.binder(tail, lists[4], body, BinderInfo::Default, true);
     let mut rhs = [v[1 - nil]; 2];
     rhs[cons] = b.binder(head, v[3], with_tail, BinderInfo::Default, true);
-    let rules = std::array::from_fn(|i| {
+    let rules: [_; 2] = std::array::from_fn(|i| {
         let mut body = rhs[i];
         for j in [1, 0] {
             body = b.binder(minor_names[j], minors[j], body, BinderInfo::Default, true);
@@ -116,38 +118,6 @@ pub(super) fn list(b: &mut Builder, path: &str, variants: [ListConstructor<'_>; 
 // Define only the operations named by the claim. Each is a fold over the
 // checked List recursor, with one implicit type per universe parameter.
 impl Builder {
-    fn list_definition(
-        &mut self,
-        name: NameId,
-        parameters: &[(&str, &str)],
-        mut ty: ExprId,
-        mut value: ExprId,
-    ) -> Result<()> {
-        let levels: Vec<_> = parameters
-            .iter()
-            .map(|(_, u)| self.name(NameId(0), u))
-            .collect();
-        for ((key, _), &u) in parameters.iter().zip(&levels).rev() {
-            let key = self.name(NameId(0), key);
-            let level = self.level(Level::Param(u));
-            let sort = self.level(Level::Succ(level));
-            let domain = self.node(Expr::Sort(sort));
-            ty = self.binder(key, domain, ty, BinderInfo::Implicit, false);
-            value = self.binder(key, domain, value, BinderInfo::Implicit, true);
-        }
-        self.declare(
-            name,
-            levels,
-            ty,
-            Kind::Definition {
-                value,
-                hints: Hints::Abbrev,
-                safety: Safety::Safe,
-                all: vec![name],
-            },
-        )
-    }
-
     pub(super) fn list_length(&mut self) -> Result<()> {
         let name = self.path("List.length")?;
         if self.declarations.contains_key(&name) {
@@ -164,7 +134,7 @@ impl Builder {
                     (fun [v1 (list v2) "Nat"] ("Nat.succ" v0)) v0)));
             (ty, value)
         });
-        self.list_definition(name, &[("α", "u")], ty, value)
+        self.polymorphic_definition(name, &[("α", "u")], ty, value)
     }
 
     pub(super) fn list_append(&mut self) -> Result<()> {
@@ -182,7 +152,7 @@ impl Builder {
                     (fun [v2 (list v3) (list v4)] ("List.cons" [u] v5 v2 v0)) v1)));
             (ty, value)
         });
-        self.list_definition(name, &[("α", "u")], ty, value)
+        self.polymorphic_definition(name, &[("α", "u")], ty, value)
     }
 
     pub(super) fn list_map(&mut self) -> Result<()> {
@@ -206,6 +176,6 @@ impl Builder {
                     (fun [v3 (input v4) (output v4)] ("List.cons" [v] v5 (v4 v2) v0)) v0)));
             (ty, value)
         });
-        self.list_definition(name, &[("α", "u"), ("β", "v")], ty, value)
+        self.polymorphic_definition(name, &[("α", "u"), ("β", "v")], ty, value)
     }
 }

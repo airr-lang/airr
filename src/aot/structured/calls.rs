@@ -11,6 +11,8 @@ fn inline_worker(job: &Checked) -> bool {
         .iter()
         .filter(|s| !s.analysis_only)
         .all(|s| match &s.instruction {
+            #[cfg(feature = "ts")]
+            Instruction::TsCall(..) => false,
             Instruction::BlockArgument(_) | Instruction::Alias(_) | Instruction::Literal(_) => true,
             Instruction::Apply(op, _) => matches!(
                 op,
@@ -400,7 +402,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 return Some(Operand::Value(Value { code: format!("{}.{name}()", value.receiver()), ty: Ty::Bool, local: false, fallible: value.fallible }));
             }
             if name == "push" && self.module_types.is_some() && self.project.std_item(&["vec", "VecExt", "push"], step.pos).ok() == Some(*item) {
-                let vector = receiver.value()?;
+                let vector = receiver.place_or_value()?;
                 let item = args.into_iter().next()?.value()?;
                 return Some(Operand::Value(Value { code: format!("{}.push({})", vector.receiver(), item.code), ty: Ty::Null, local: false, fallible: vector.fallible || item.fallible }));
             }
@@ -1318,6 +1320,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 Operator::Print => {
                     let v = match args.next()? {
                         Operand::Text(s) if !needed => Value::new(format!("{s:?}"), Ty::String),
+                        Operand::Alias(place, ty) if !needed => place.read(ty),
                         Operand::BorrowedStr {
                             value,
                             stable: true,
@@ -1326,7 +1329,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     };
                     let prefix = self.diagnostic(step, "IoError", "");
                     let display = match &v.ty {
-                        Ty::I64 | Ty::Usize | Ty::U8 | Ty::Bool | Ty::Nat => "value",
+                        Ty::I64 | Ty::Usize | Ty::U8 | Ty::RustNumber(_) | Ty::Bool | Ty::Nat => "value",
                         ty if option_item(ty).is_some_and(|item|
                             matches!(item, Ty::String | Ty::Char | Ty::I64 | Ty::Usize | Ty::U8 | Ty::Bool)
                                 || matches!(item, Ty::Vector(_)) && native_vector(item)) =>
@@ -1488,9 +1491,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         let mut values = args.map(Some).collect::<Vec<_>>();
                         args = order.into_iter().map(|i| values[i].take()).collect::<Option<Vec<_>>>()?.into_iter();
                     }
-                    let args = args
-                        .zip(&f.parameters)
-                        .map(|(operand, param)| {
+                    let (args, setup) =
+                        places::call_inputs(f, args, scope, |operand, param| {
                             if let Operand::Function(m, i) = operand
                                 && !param.mutable && !param.reference
                             {
@@ -1510,28 +1512,17 @@ impl<'p, 'a> Emitter<'p, 'a> {
                                         });
                                     }
                                     other => {
-                                        let mut value = other.value()?;
+                                        let mut value = other.place_or_value()?;
                                         value.code = format!("&{}", value.code);
                                         return Some(value);
                                     }
                                 }
                             }
-                            if param.mutable
-                                && let Operand::Element { base, at, location } = operand
-                            {
-                                // Evaluate the index before taking the exclusive
-                                // borrow, including when it reads the same vector.
-                                return Some(Value {
-                                    code: format!(
-                                        "{{ let (index, values) = ({}, &mut {}); airr_host_std::vector_storage::at_mut(values, index, {location})? }}",
-                                        at.code, base.code
-                                    ),
-                                    ty: base.ty.vector_element()?,
-                                    local: false,
-                                    fallible: true,
-                                });
-                            }
-                            let mut value = operand.value()?;
+                            let mut value = if param.mutable {
+                                operand.place_or_value()?
+                            } else {
+                                operand.value()?
+                            };
                             if !param.mutable && !param.reference
                                 && matches!(value.ty, Ty::F64 | Ty::I64 | Ty::Struct(_))
                                 && let Some(hint @ crate::parser::TypeName::Named(_)) = &param.ty
@@ -1552,28 +1543,33 @@ impl<'p, 'a> Emitter<'p, 'a> {
                                 return None;
                             }
                             Some(value)
-                        })
-                        .collect::<Option<Vec<_>>>()?;
+                        })?;
                     // A REPL prefix can contain multiple specializations of
                     // one generic function. Let Rust specialize these thin
                     // adapters at each call instead of caching one signature.
                     if self.project.record_dependency_sites && self.project.is_standard(m) {
+                        let adapter = |call: Operand<'p, 'a>| {
+                            Some(Operand::Value(call.value()?.with_setup(&setup)))
+                        };
                         match self.project.modules[m].name.as_str() {
-                            "std.python.bisect" | "std.python.heapq" => return python::adapter("containers", f.name, step, args),
+                            "std.compat.queues" => return adapter(compat_queues::construct(f.name, step, args)?),
+                            "std.python.bisect" | "std.python.heapq" => {
+                                return adapter(python::adapter("containers", f.name, step, args)?);
+                            }
                             "std.python.collections" if matches!(f.name, "Counter" | "deque") => {
                                 let v = args.into_iter().next()?;
                                 let method = if f.name == "Counter" { "counter" } else { "deque" };
                                 let record = self.rust_type(&step.ty)?;
-                                return Some(Operand::Value(Value {
+                                return adapter(Operand::Value(Value {
                                     code: format!("{record} {{ r#state: airr_host_std::containers::Storage::{method}({}) }}",v.code),
                                     ty: step.ty.clone(), local:false, fallible:v.fallible,
                                 }));
                             }
-                            "std.python.math" => return python::adapter("numbers", f.name, step, args),
-                            "std.python.statistics" => return python::adapter("statistics", f.name, step, args),
-                            "std.python.json" if f.name == "dump" => return self.python_dump(step,args),
+                            "std.python.math" => return adapter(python::adapter("numbers", f.name, step, args)?),
+                            "std.python.statistics" => return adapter(python::adapter("statistics", f.name, step, args)?),
+                            "std.python.json" if f.name == "dump" => return adapter(self.python_dump(step, args)?),
                             module @ ("std.python.tomllib" | "std.python.json") if f.name=="load" || (module=="std.python.tomllib" && f.name=="loads") => {
-                                return self.python_load(module, f.name, step, args.into_iter().next()?);
+                                return adapter(self.python_load(module, f.name, step, args.into_iter().next()?)?);
                             }
                             _ => {}
                         }
@@ -1597,7 +1593,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         ty,
                         fallible,
                         local: false,
-                    };
+                    }
+                    .with_setup(&setup);
                     return Some(if !f.is_async && f.return_origins.is_static() {
                         Operand::BorrowedStr { value, stable: true }
                     } else {
