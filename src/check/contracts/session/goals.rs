@@ -9,9 +9,12 @@ pub(super) fn role(t: &Json) -> Json {
         t["function"],
         t["model"],
         t["integer"],
+        t["float"],
         t["caller"],
         t["device"]["ordinal"],
-        t.get("comparison").is_some()
+        t.get("comparison").is_some(),
+        t["struct"],
+        t.get("record_law").is_some()
     ])
 }
 

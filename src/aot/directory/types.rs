@@ -52,7 +52,6 @@ impl Types {
         self.box_names.contains(name)
     }
 
-    #[cfg(feature = "compiler")]
     pub(super) fn borrowed_function(&self, f: &Function<'_>) -> bool {
         let valid = |ty: &TypeName| {
             if !ty.any_name(&|name| f.generics.contains(&name)) {
@@ -117,7 +116,6 @@ impl Types {
         types
     }
 
-    #[cfg(feature = "compiler")]
     pub(in crate::aot) fn read(file: &SourceFile<'_>) -> Result<Self, String> {
         Self::collect(file, false)
     }

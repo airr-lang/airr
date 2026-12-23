@@ -24,9 +24,11 @@ impl Builder {
         let subtype = head.subtype_name();
         let eq = head.text == "==";
         let member = head.text == ProofPath::MEMBER;
-        // Sets::relation expands subset. Calling fill on the entire
-        // proposition here would send it back through annotation.
-        if head.text == ProofPath::SUBSET {
+        // The native set parser handles local predicates. A comprehension
+        // needs closure elaboration in the current telescope. Fill only its
+        // operands, since filling subset itself recurses through annotation.
+        let subset = head.text == ProofPath::SUBSET;
+        if subset && !atom.iter().any(|p| p.text == "Set::ofPred" && p.arity == 2) {
             return Ok(None);
         }
         let projected = atom
@@ -37,6 +39,7 @@ impl Builder {
                 .is_some_and(|(_, ty)| matches!(self.exprs[ty.0], Expr::Forall(_) | Expr::App(..)))
         };
         if !member
+            && !subset
             && head.text != "Range::mem"
             && !projected
             && subtype.is_none()
@@ -76,7 +79,11 @@ impl Builder {
                 a.bind(&format!("#premise{i}"), nat, &mut slots)?;
             }
         }
-        let mut args = if eq || member { &atom[1..] } else { atom };
+        let mut args = if eq || member || subset {
+            &atom[1..]
+        } else {
+            atom
+        };
         let term = if let Some(p) = subtype {
             let &i = locals.get(p).context("unknown subtype predicate")?;
             let ty = a.read(telescope[i].1, &slots[..i], 0)?;
@@ -112,6 +119,29 @@ impl Builder {
             a.fill(s, set_ty, &mut args, 0, false, 0, &slots)?;
             let mem = a.leaf(Expr::Const(a.global("Set.Mem")?, Box::new([u])))?;
             a.applications(mem, &[ty, s, x])?
+        } else if subset {
+            let ty = a.push(Part::Hole(None))?;
+            let lhs = a.push(Part::Hole(None))?;
+            let rhs = a.push(Part::Hole(None))?;
+            // A typed predicate can also give the other operand its type.
+            let (mut left, right) = args.split_at(ProofPath::term_len(args)?);
+            args = right;
+            if left[0].text == "Set::empty" {
+                a.fill(rhs, ty, &mut args, 0, false, 0, &slots)?;
+                a.fill(lhs, ty, &mut left, 0, false, 0, &slots)?;
+            } else {
+                a.fill(lhs, ty, &mut left, 0, false, 0, &slots)?;
+                a.fill(rhs, ty, &mut args, 0, false, 0, &slots)?;
+            }
+            ensure!(left.is_empty(), "unexpected left operand");
+            let domain = a.set_element(ty)?;
+            let src = a.membership_body(domain, lhs)?;
+            let dst = a.membership_body(domain, rhs)?;
+            // On the right, the membership evidence consumes a binder too.
+            let dst = a.under_binder(dst, 0)?;
+            let implication = a.push(Part::Arrow(src, dst))?;
+            let x = a.b.name(NameId(0), "x");
+            a.push(Part::Quantified(Quantifier::Forall, x, domain, implication))?
         } else if eq {
             let ty = a.push(Part::Hole(None))?;
             let paired = a.opposite_branches(ty, &mut args, &slots)?;

@@ -2,6 +2,7 @@
 //! A failed candidate cannot change the caller's proof.
 mod carrier;
 mod goal;
+mod theorems;
 mod validation;
 use super::{
     Algebra, Domain, Instances, Project, TraitId, operation_signature, parameter_types, part,
@@ -256,7 +257,7 @@ impl Instances<'_> {
             };
             let member = &tr.laws[index];
             if member.parameters.len() + member.contract.requires.len() != head.arity
-                || !parameter_types(member)?
+                || !parameter_types(member, false)?
                     .iter()
                     .all(|d| *d == Domain::Carrier)
             {
@@ -449,7 +450,7 @@ impl Search<'_, '_, '_> {
             std::iter::once(self.caller).chain((self.caller != class.owner).then_some(class.owner));
         for owner in scopes {
             let mut selected = None;
-            for rule in &self.project.modules[owner].file.proof_impls {
+            for rule in self.project.modules[owner].proof_impls() {
                 if self.project.proof_trait(owner, &rule.class, rule.pos)? != class {
                     continue;
                 }

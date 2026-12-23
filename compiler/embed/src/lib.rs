@@ -88,9 +88,14 @@ fn table(root: &Path, files: Vec<PathBuf>, include: &str) -> TokenStream {
 }
 
 #[proc_macro]
-pub fn airr_sources(_: TokenStream) -> TokenStream {
+pub fn airr_sources(options: TokenStream) -> TokenStream {
     let root = package();
-    let mut dirs = vec![root.join("std/src"), root.join("airr_math/src")];
+    let mut dirs = vec![root.join("std/src")];
+    match options.to_string().as_str() {
+        "" => dirs.push(root.join("airr_math/src")),
+        "std" => {}
+        _ => panic!("expected airr_sources!() or airr_sources!(std)"),
+    }
     let mut files = Vec::new();
     while let Some(dir) = dirs.pop() {
         for path in contents(&dir) {

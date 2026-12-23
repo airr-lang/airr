@@ -140,6 +140,11 @@ impl Attempt<'_> {
             return self.push(Part::Arrow(x, bottom));
         }
         if let Some((g, a)) = self.application(f)? {
+            if !self.b.native_operators.is_empty()
+                && let Some(field) = self.parent_field(g, a, x, constants)?
+            {
+                return Ok(field);
+            }
             // Make the two bounds and the alignment available to And
             // elimination, keeping the checked definition in the statement.
             if self.named_leaf(g, "AirR.Range.mem")? {

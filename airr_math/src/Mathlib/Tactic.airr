@@ -1,4 +1,5 @@
 pub mod Linarith {
+    pub mod Integer
     pub mod Frontend
 }
 pub mod NormNum

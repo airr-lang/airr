@@ -13,6 +13,8 @@ mod airr {
 mod cargo;
 mod chunks;
 mod columns;
+#[cfg(any(feature = "cpp", all(feature = "web-packages", target_arch = "wasm32")))]
+pub(crate) mod cpp;
 mod directory;
 #[cfg(feature = "compiler")]
 pub(crate) mod extract;
@@ -68,6 +70,10 @@ impl Project<'_> {
 #[cfg(feature = "compiler")]
 const USAGE: &str = "Usage: airr build FILE [--offline] [--release] [--emit=exe|staticlib|cdylib] [--emit=rust|cargo|source-map] [--entry FUNCTION] [-o PATH] [--timings]
        airr build FILE --emit=rust [--source-map] [-o PATH]
+       airr build FILE --emit=cpp [--entry FUNCTION] [-o PATH.cpp] (cpp feature, FILE may be a library directory, pub fn in .hpp, pub extern \"C\" fn in .h)
+       airr build FILE --emit=cpp-single [--cpp-headers] [--entry MODULE::FUNCTION] [-o PATH.cpp] (one self-contained source with optional .hpp and .h)
+       airr build FILE --emit=cpp-split [--entry MODULE::FUNCTION] [-o PATH.cpp] (one source per public module and shared .hpp and .h)
+       Add --source-map to any C++ output for AirR #line directives and local names (embeds local paths, compile with -g -O0).
        airr build FILE --emit=ts|ts-module|npm [--backend=bun|browser] [-o PATH] [--timings] (ts feature)
        airr build FILE --emit=ts|ts-module --source-map [-o PATH] (ts feature)
        airr build --backend=bun FILE [--emit=exe] [-o PATH] [--timings] (Bun AOT)
@@ -120,6 +126,10 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     let mut emit_cargo = false;
     let mut allow_local_paths = false;
     let mut emit_module = false;
+    #[cfg(feature = "cpp")]
+    let mut cpp_layout = cpp::Layout::Headers;
+    #[cfg(feature = "cpp")]
+    let mut cpp_headers = false;
     #[cfg(feature = "ts")]
     let mut ts_output = None;
     let mut emit_proof = false;
@@ -182,6 +192,20 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
             Some("--emit=source-map") => emit_map = true,
             Some("--source-map") => sidecar = true,
             Some("--emit=rust") => emit_rust = true,
+            #[cfg(feature = "cpp")]
+            Some("--cpp-headers") => cpp_headers = true,
+            #[cfg(feature = "cpp")]
+            Some(flag @ ("--emit=cpp" | "--emit=cpp-single" | "--emit=cpp-split")) => {
+                if cfg.cpp { return Err(usage("select one C++ output")); }
+                cfg.cpp = true;
+                cpp_layout = match flag {
+                    "--emit=cpp-single" => cpp::Layout::Single,
+                    "--emit=cpp-split" => cpp::Layout::Split,
+                    _ => cpp::Layout::Headers,
+                };
+            }
+            #[cfg(not(feature = "cpp"))]
+            Some("--emit=cpp" | "--emit=cpp-single" | "--emit=cpp-split" | "--cpp-headers") => return Err("C++ backend unavailable. Rebuild with tools/build-airr.rs core --cpp".to_owned().into()),
             Some("--emit=rust-module") => emit_module = true,
             #[cfg(not(feature = "ts"))]
             Some("--backend=bun" | "--backend=browser" | "--emit=ts" | "--emit=ts-module" | "--emit=npm") =>
@@ -304,7 +328,39 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     }
     let file = file.unwrap_or_else(|| PathBuf::from("."));
     cfg.validate_read().map_err(usage)?;
+    #[cfg(feature = "cpp")]
+    if cpp_headers {
+        if !cfg.cpp {
+            return Err(usage("--cpp-headers requires a C++ output"));
+        }
+        if cpp_layout == cpp::Layout::Single {
+            cpp_layout = cpp::Layout::SingleHeaders;
+        }
+    }
+    #[cfg(feature = "cpp")]
+    let file = if cfg.cpp && file.is_dir() {
+        crate::modules::library_entry(&file)
+            .map_err(|e| e.at(&file.to_string_lossy()))?
+            .ok_or_else(|| usage("--emit=cpp needs a library root in AirR.toml or src/lib.airr"))?
+    } else {
+        file
+    };
+    #[cfg(feature = "cpp")]
+    if cfg.cpp {
+        cfg.cpp_debug = sidecar;
+        #[cfg(feature = "ts")]
+        if cfg.is_ts() || ts_output.is_some() {
+            return Err(usage("--emit=cpp cannot be combined with TypeScript output"));
+        }
+        if file.is_dir() || emit_target || emit_rust || emit_module || emit_proof || emit_cargo
+            || emit_map || native_debug || cfg.compact.is_some() || layout.is_some()
+        {
+            return Err(usage("--emit=cpp requires a source file or library and a single output format"));
+        }
+    }
     let source_output = emit_rust;
+    #[cfg(feature = "cpp")]
+    let source_output = source_output || cfg.cpp;
     #[cfg(feature = "ts")]
     let source_output = source_output || matches!(ts_output, Some("--emit=ts" | "--emit=ts-module"));
     if native_debug && (file.is_dir() || source_output || emit_map || emit_module || emit_proof
@@ -380,6 +436,8 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         output = Some(directory::module_path(&source));
     }
     let output = output.unwrap_or_else(|| {
+        #[cfg(feature = "cpp")]
+        if cfg.cpp { return PathBuf::from(format!("{stem}.cpp")); }
         #[cfg(feature = "ts")]
         if let Some(flag) = ts_output {
             return if flag == "--emit=npm" { PathBuf::from("dist") } else { PathBuf::from(format!("{stem}.ts")) };
@@ -485,6 +543,17 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     }
     let mut project = Project::open(&file, None, source.to_string(), &arena, false, &cfg)
         .map_err(|e| e.at(&source))?;
+    #[cfg(feature = "cpp")]
+    if cfg.cpp {
+        stage("load_parse");
+        project.record_native_calls = cfg.cpp_debug;
+        cpp::build(&project, entry, &output, cpp_layout, &mut stage)?;
+        stage("publish");
+        if timings {
+            println!("{}", serde_json::json!({"stages_ns": stages, "artifact": output.to_string_lossy()}));
+        }
+        return Ok(());
+    }
     if emit_proof {
         check::check_file(&project, 0, None).map_err(|e| e.at(&source))?;
         let proof = if let (Some(path), Some(name), Some(tactic)) = (proof_target, entry, strategy) {
@@ -574,7 +643,11 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
         result,
         kind,
         lowering,
-        false,
+        if emit_rust && entry.is_none() && kind == Kind::Exe {
+            Purpose::Source
+        } else {
+            Purpose::Run
+        },
     )
     .map_err(|e| e.at(&source))?;
     let snapshots = Snapshots::new(1);
@@ -662,8 +735,15 @@ pub fn command(args: &[OsString], cfg: &Cfg) -> Result<(), crate::CommandError> 
     ).map_err(Into::into)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Emission {
+    Structured,
+    Mixed,
+    Checked,
+}
+
 struct HostSource {
-    lowering: Lowering,
+    lowering: Emission,
     rust: String,
     #[cfg(feature = "compiler")]
     sites: Vec<source_map::Site>,
@@ -692,6 +772,14 @@ fn same_volume(a: &Path, b: &Path) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Source,
+    #[cfg(feature = "compiler")]
+    Run,
+    Test,
+}
+
 fn generate(
     project: &Project<'_>,
     checked: Option<&check::Checked>,
@@ -700,21 +788,35 @@ fn generate(
     result: Option<&Ty>,
     kind: Kind,
     lowering: Lowering,
-    testing: bool,
+    purpose: Purpose,
 ) -> Result<HostSource, crate::diagnostic::Diagnostic> {
     let mut direct = None;
+    let mut actual = Emission::Checked;
     let mut features = BTreeSet::new();
+    let mut shared = BTreeMap::new();
+    let exports = if purpose == Purpose::Source {
+        directory::script_items(project, &mut features, &mut shared)
+            .map_err(crate::diagnostic::Diagnostic::compiler)?
+    } else {
+        String::new()
+    };
     let body = match checked {
+        None if !exports.is_empty() => {
+            actual = Emission::Structured;
+            String::new()
+        }
         None => "fn program(_: &std::cell::Cell<u8>) -> Result<(), String> { Ok(()) }\n".into(),
         Some(p)
             if lowering != Lowering::Checked
-                // Borrowed no_alloc calls require the move and swap decisions
-                // checked again in host::body after backend rewrites.
-                && !p.frames().any(|frame| frame.steps.iter().any(|s| s.allocation_bound))
-                && let Some(source) =
-                    structured::source(project, p, result.map(|_| symbol), inputs) =>
+                && let Some(source) = structured::source(
+                    project, p, result.map(|_| symbol), inputs, lowering == Lowering::Auto, shared,
+                )? =>
         {
-            let (rust, name, fallible) = source.program();
+            actual = if source.mixed { Emission::Mixed } else { Emission::Structured };
+            let script = result.is_none() && kind == Kind::Exe && exports.is_empty();
+            #[cfg(feature = "compiler")]
+            let script = script && project.rust.local_source().is_none();
+            let (rust, name, fallible) = source.program(script);
             if p.frames()
                 .any(|frame| frame.steps.iter().any(|step| step.ty == Ty::Nat))
             {
@@ -726,22 +828,17 @@ fn generate(
             direct = Some((name, fallible));
             rust
         }
-        Some(_) if lowering == Lowering::Structured => {
-            return Err(crate::diagnostic::Diagnostic::compiler(
-                "Structured lowering cannot represent this program. Use Auto or Checked IR for tensor operations or allocation-bound calls."
-            ));
-        }
         Some(p) => host::source(
             p,
             result.is_some(),
-            testing,
+            purpose == Purpose::Test,
             project,
             &mut features,
         )?,
     };
     let mut rust = source_header(&project.modules[0].artifact_source);
     rust.push('\n');
-    rust.push_str(if direct.is_some() {
+    rust.push_str(if actual == Emission::Structured {
         "#![allow(unused_parens)]\n\n"
     } else {
         "#![allow(dead_code, unused_variables, unused_assignments, unused_mut, unused_parens, unused_imports)]\n"
@@ -751,22 +848,36 @@ fn generate(
         rust.push_str(source);
         rust.push('\n');
     }
-    rust.push_str(&body);
-    rust.push('\n');
-    adapter::emit(
-        &mut rust,
-        symbol,
-        inputs,
-        result,
-        kind,
-        checked.is_some_and(|p| p.is_async),
-        direct
-            .as_ref()
-            .map(|(name, fallible)| (name.as_str(), *fallible)),
-        result
-            .and_then(host::result_items)
-            .is_some_and(|(_, err)| project.is_overflow_error(err)),
-    );
+    if !exports.is_empty() {
+        rust.push_str(&exports);
+        rust.push('\n');
+    }
+    // Checked scripts define private items such as `program`. Keep them
+    // inside main when a public AirR function can have the same name.
+    let local_items = !exports.is_empty() && actual == Emission::Checked;
+    if !local_items && !body.is_empty() {
+        rust.push_str(&body);
+        rust.push('\n');
+    }
+    if checked.is_none() && !exports.is_empty() {
+        rust.push_str("fn main() {}\n");
+    } else {
+        adapter::emit(
+            &mut rust,
+            symbol,
+            inputs,
+            result,
+            kind,
+            checked.is_some_and(|p| p.is_async),
+            direct
+                .as_ref()
+                .map(|(name, fallible)| (name.as_str(), *fallible)),
+            result
+                .and_then(host::result_items)
+                .is_some_and(|(_, err)| project.is_overflow_error(err)),
+            local_items.then_some(body.as_str()),
+        );
+    }
     let mut _sites = Vec::new();
     if let Some(program) = checked {
         std_features(program, &mut features);
@@ -784,7 +895,7 @@ fn generate(
         }
     }
     Ok(HostSource {
-        lowering: if direct.is_some() { Lowering::Structured } else { Lowering::Checked },
+        lowering: actual,
         rust,
         #[cfg(feature = "compiler")]
         sites: _sites,
@@ -793,6 +904,24 @@ fn generate(
         #[cfg(feature = "compiler")]
         features,
     })
+}
+
+#[cfg(feature = "compiler")]
+/// Check an offline project once and emit one independent proof IR stream
+/// per entry, in argument order. Use the same qualified names as `--entry`.
+/// Nothing is returned if any entry fails to resolve or emit.
+pub fn export_strict_proofs(
+    file: &Path,
+    entries: &[String],
+) -> Result<Vec<String>, crate::diagnostic::Diagnostic> {
+    let arena = typed_arena::Arena::new();
+    let mut cfg = Cfg::default().for_build(false);
+    cfg.offline = true;
+    cfg.proof_policy = Some(airr_proof_ir::AxiomPolicy::AirrStrict);
+    let source = file.to_string_lossy().into_owned();
+    let project = Project::open(file, None, source, &arena, false, &cfg)?;
+    check::check_file(&project, 0, None)?;
+    entries.iter().map(|name| proof_export(&project, Some(name), None)).collect()
 }
 
 #[cfg(feature = "compiler")]
@@ -916,7 +1045,7 @@ fn proof_export(
 pub(crate) fn resident_rust(
     project: &Project<'_>, checked: Option<&check::Checked>, lowering: Lowering,
 ) -> Result<String, crate::diagnostic::Diagnostic> {
-    let mut host = generate(project, checked, "airr_run", &[], None, Kind::Exe, lowering, false)?;
+    let mut host = generate(project, checked, "airr_run", &[], None, Kind::Exe, lowering, Purpose::Source)?;
     source_map::finish(project, &mut host.rust);
     Ok(host.rust)
 }
@@ -1138,7 +1267,7 @@ fn execute_test(
         &local
     };
     let mut host = generate(
-        airr, Some(checked), "airr_test", &[], None, Kind::Exe, Lowering::Checked, true,
+        airr, Some(checked), "airr_test", &[], None, Kind::Exe, Lowering::Checked, Purpose::Test,
     )?;
     source_map::finish(airr, &mut host.rust);
     let executable = cargo::build(cargo, &host, false, None, None).map_err(build)?;
@@ -1155,10 +1284,7 @@ pub(crate) fn run_host(
 ) -> Result<std::process::ExitCode, String> {
     #[cfg(unix)]
     use std::os::unix::process::{CommandExt, ExitStatusExt};
-    let mut host = generate(airr, checked, "airr_run", &[], None, Kind::Exe, Lowering::Auto, false)
-        .map_err(|e| e.at(&airr.modules[0].source))?;
-    source_map::finish(airr, &mut host.rust);
-    let executable = cargo::build(project, &host, false, None, None)?;
+    let executable = preview_executable(airr, project, checked)?;
     let mut command = Command::new(executable);
     if airr.cfg.sync_after_launch {
         command.env("AIRR_CUDA_SYNC_AFTER_LAUNCH", "1");
@@ -1175,4 +1301,18 @@ pub(crate) fn run_host(
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or_default());
     Ok(std::process::ExitCode::from(code as u8))
+}
+
+/// Build a script inside the caller-owned temporary Cargo project. The
+/// executable disappears with that project and is never exported.
+#[cfg(feature = "compiler")]
+pub(crate) fn preview_executable(
+    airr: &Project<'_>,
+    project: &crate::rust_crates::CargoProject,
+    checked: Option<&check::Checked>,
+) -> Result<std::path::PathBuf, String> {
+    let mut host = generate(airr, checked, "airr_run", &[], None, Kind::Exe, Lowering::Auto, Purpose::Run)
+        .map_err(|e| e.at(&airr.modules[0].source))?;
+    source_map::finish(airr, &mut host.rust);
+    cargo::build(project, &host, false, None, None)
 }

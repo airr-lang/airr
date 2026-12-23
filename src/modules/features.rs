@@ -147,6 +147,14 @@ impl Manifest {
 }
 
 impl Packages {
+    #[cfg(feature = "galactic")]
+    pub(super) fn proof_inputs(&self) -> BTreeMap<&Path, (&toml::Table, &BTreeSet<String>)> {
+        self.manifests
+            .iter()
+            .map(|(dir, package)| (dir.as_path(), (&package.table, &package.features.enabled)))
+            .collect()
+    }
+
     /// Resolve forwarded features exactly as the module loader does. Cargo
     /// needs these private libraries in the worker even when only an AirR
     /// package is named in the application's manifest.

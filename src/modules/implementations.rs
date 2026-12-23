@@ -1,9 +1,64 @@
 use super::{Diagnostic, FunctionId, Implementation, Item, Position, Project, TraitId};
+use crate::parser::{Function, TraitRef, TypeName};
 use crate::value::Ty;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+
+// A default body is shared by many impls. Its calls on self must use the
+// selected impl's overrides, even after temporary bound instances go away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadMethod {
+    pub definition: FunctionId,
+    pub source: Option<(usize, usize)>,
+}
+
+pub(crate) struct LawMethods {
+    pub receiver: Ty,
+    pub source: (usize, usize),
+    pub instances: Vec<(usize, usize)>,
+    pub item: Option<crate::parser::TypeName>,
+    pub definitions: Vec<ReadMethod>,
+}
+
+// Resolve operations under the formal receiver type and bounds at the
+// declaration site, including when a predicate is expanded in another file.
+pub(crate) struct ReadReceiver<'a> {
+    owner: usize,
+    generics: &'a [&'a str],
+    bounds: &'a [(&'a str, TraitRef)],
+    ty: &'a TypeName,
+}
+
+impl<'a> ReadReceiver<'a> {
+    pub(crate) fn proof(owner: usize, f: &'a Function<'_>, ty: &'a TypeName) -> Self {
+        Self {
+            owner,
+            generics: &f.generics,
+            bounds: &f.bounds,
+            ty,
+        }
+    }
+
+    pub(crate) fn implementation(owner: usize, imp: &'a crate::parser::TraitImpl<'_>) -> Self {
+        Self {
+            owner,
+            generics: &imp.generics,
+            bounds: &imp.bounds,
+            ty: &imp.receiver,
+        }
+    }
+}
+
+impl Implementation {
+    pub(crate) fn read_method(&self, slot: usize) -> ReadMethod {
+        ReadMethod {
+            definition: self.methods[slot],
+            source: self.source,
+        }
+    }
+}
 
 /// Method calls refer to global indices. Keep each trait's candidates in
 /// insertion order, including temporary assumptions and their specializations.
@@ -165,7 +220,7 @@ pub(super) fn overlap(left: &Ty, symbols: usize, right: &Ty) -> bool {
     Head::new(left, 0).unify(&Head::new(right, symbols), &mut HashMap::new())
 }
 
-pub(super) fn match_type(pattern: &Ty, actual: &Ty, bindings: &mut [Option<Ty>]) -> bool {
+pub(crate) fn match_type(pattern: &Ty, actual: &Ty, bindings: &mut [Option<Ty>]) -> bool {
     match (pattern, actual) {
         // Projections are resolved by the impl bounds after its parameters are inferred.
         (Ty::Infer(i), _) if *i >= bindings.len() => true,
@@ -384,6 +439,175 @@ impl Project<'_> {
         let result = check();
         self.implementations.borrow_mut().truncate(saved);
         result
+    }
+
+    pub(crate) fn method_receiver(
+        &self,
+        caller: FunctionId,
+        pos: Position,
+    ) -> Result<ReadReceiver<'_>, Diagnostic> {
+        match caller {
+            FunctionId::Inherent(owner, i, _) => {
+                let b = &self.modules[owner].file.inherent[i];
+                Ok(ReadReceiver {
+                    owner,
+                    generics: &b.generics,
+                    bounds: &b.bounds,
+                    ty: &b.receiver,
+                })
+            }
+            FunctionId::Override(m, i, _) => Ok(ReadReceiver::implementation(
+                m,
+                &self.modules[m].file.implementations[i],
+            )),
+            _ => Err(Diagnostic::new(
+                "VerificationError",
+                pos,
+                "expected a method on self",
+            )),
+        }
+    }
+
+    pub(crate) fn with_receiver<T>(
+        &self,
+        scope: &ReadReceiver<'_>,
+        pos: Position,
+        select: impl FnOnce(Ty) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        let mut types = scope
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), Ty::Infer(i)))
+            .collect();
+        let (_, assumptions) =
+            self.symbolic_bounds(scope.owner, scope.bounds, &mut types, &[], pos)?;
+        let receiver = self.bound_type(scope.owner, scope.ty, &types, None, pos)?;
+        self.with_assumptions(assumptions, || select(receiver))
+    }
+
+    pub(crate) fn read_method_target(
+        &self,
+        scope: ReadReceiver<'_>,
+        name: &str,
+        arity: usize,
+        pos: Position,
+    ) -> Result<ReadMethod, Diagnostic> {
+        let owner = scope.owner;
+        let bad = || {
+            Diagnostic::new(
+                "VerificationError",
+                pos,
+                format!("expected one visible read-only method {name}"),
+            )
+        };
+        self.with_receiver(&scope, pos, |receiver| {
+            if let Some(id) = self.inherent_method(name, &receiver, pos)?
+                && self.method_visible(owner, id, false)
+            {
+                return Ok(ReadMethod {
+                    definition: id,
+                    source: None,
+                });
+            }
+            let mut selected = None;
+            for id in self.visible_traits(owner, None) {
+                let decl = self.trait_decl(id);
+                let Some(slot) = decl.methods.iter().position(|m| {
+                    m.function.name == name
+                        && m.function.parameters.len() == arity + 1
+                        && m.function.parameters[0].name == "self"
+                        && m.function.parameters[0].reference
+                }) else {
+                    continue;
+                };
+                for index in self.candidates(id, &receiver, None, pos)? {
+                    let method = self.instance(index).read_method(slot);
+                    if selected
+                        .replace(method)
+                        .is_some_and(|prior| prior != method)
+                    {
+                        return Err(bad());
+                    }
+                }
+            }
+            selected.ok_or_else(bad)
+        })
+    }
+
+    // Resolve parent operations under exactly the bounds of the impl being
+    // checked. No temporary specialization can escape into runtime dispatch.
+    pub(crate) fn law_methods(
+        &self,
+        scope: ReadReceiver<'_>,
+        root: TraitId,
+        required: &[TraitId],
+        pos: Position,
+    ) -> Result<LawMethods, Diagnostic> {
+        self.with_receiver(&scope, pos, |receiver| {
+            let mut methods = Vec::new();
+            let mut instances = Vec::new();
+            let mut item = None;
+            let mut source = None;
+            for &id in required {
+                let candidates = self.candidates(id, &receiver, Some(&[]), pos)?;
+                let [index] = candidates.as_slice() else {
+                    return Err(Diagnostic::new(
+                        "VerificationError",
+                        pos,
+                        format!(
+                            "expected one impl of {} for {}",
+                            self.trait_decl(id).name,
+                            scope.ty
+                        ),
+                    ));
+                };
+                let implementation = self.instance(*index);
+                instances.push(implementation.source.ok_or_else(|| {
+                    Diagnostic::new("VerificationError", pos, "expected a record trait impl")
+                })?);
+                if id == root {
+                    source = implementation.source;
+                }
+                if let Some(ty) = implementation.types.get("Self::Item") {
+                    // Resolve the parent's associated type in the vocabulary
+                    // of the law impl, even if the two impls rename T.
+                    let argument = match (&receiver, scope.ty) {
+                        (Ty::Struct(s), TypeName::Applied { arguments, .. }) => {
+                            s.0.arguments
+                                .iter()
+                                .zip(arguments)
+                                .find_map(|(t, arg)| (t == ty).then_some(arg))
+                        }
+                        _ => None,
+                    };
+                    item = Some(match (argument, ty) {
+                        (Some(arg), _) => arg.clone(),
+                        (_, Ty::I64) => TypeName::Named("i64".into()),
+                        (_, Ty::Bool) => TypeName::Named("bool".into()),
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "VerificationError",
+                                pos,
+                                "expected Item to be a receiver type argument, i64 or bool",
+                            ));
+                        }
+                    });
+                }
+                methods.extend(
+                    (0..implementation.methods.len()).map(|i| implementation.read_method(i)),
+                );
+            }
+            Ok(LawMethods {
+                receiver,
+                instances,
+                source: source.ok_or_else(|| {
+                    Diagnostic::new("VerificationError", pos, "expected a record trait impl")
+                })?,
+                item,
+                definitions: methods,
+            })
+        })
     }
 
     /// An impl such as `impl<I: Iterator<Item=i64>> Sum for I` is available

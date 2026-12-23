@@ -61,6 +61,8 @@ pub(crate) struct Build {
 struct Compiled {
     output: String,
     axioms: Vec<String>,
+    #[serde(default)]
+    search: Vec<String>,
 }
 
 pub(crate) fn command(args: &[OsString]) -> Result<ExitCode, crate::CommandError> {
@@ -107,6 +109,9 @@ pub(crate) fn compile(path: &Path, cfg: &Cfg, build: Option<Build>) -> Option<St
     // Print the same audit as the local path, once. A failed service job
     // returns null and leaves diagnostics and all reports to the local check.
     let compiled: Compiled = serde_json::from_value(result).ok()?;
+    for row in compiled.search {
+        eprintln!("{row}");
+    }
     for row in compiled.axioms {
         eprintln!("axioms {row}");
     }
@@ -288,6 +293,7 @@ impl Service {
         Some(Compiled {
             output,
             axioms: project.take_axiom_reports(),
+            search: project.take_search_reports(),
         })
     }
 }

@@ -334,10 +334,11 @@ impl Heap {
             Value::I64(n) => *n as u64,
             Value::I32(n) => i64::from(*n) as u64,
             Value::I8(_) | Value::I16(_) | Value::Isize(_) | Value::I128(_)
-            | Value::U16(_) | Value::U128(_) | Value::F32(_) => {
+            | Value::U128(_) | Value::F32(_) => {
                 unreachable!("native scalar values stay in generated Rust")
             }
             Value::U64(n) => *n,
+            Value::U16(n) => u64::from(*n),
             Value::U32(n) => u64::from(*n),
             Value::F64(bits) => *bits,
             Value::Bool(b) => u64::from(*b),
@@ -412,6 +413,7 @@ impl Heap {
             Ty::Usize => Value::Usize(bits as usize),
             Ty::RustNumber(crate::value::RustNumber::I32) => Value::I32(bits as i32),
             Ty::RustNumber(crate::value::RustNumber::U64) => Value::U64(bits),
+            Ty::RustNumber(crate::value::RustNumber::U16) => Value::U16(u16::try_from(bits).ok()?),
             Ty::RustNumber(crate::value::RustNumber::U32) => Value::U32(u32::try_from(bits).ok()?),
             Ty::RustNumber(_) | Ty::RustObject(_) => return None, // native host values stay in generated Rust
             Ty::I64 => Value::I64(bits as i64),
@@ -1094,14 +1096,7 @@ impl Kernel {
                         }
                         text
                     }
-                    Ty::F64 => {
-                        let number = f64::from_bits(args[0]);
-                        if number.is_finite() {
-                            format!("{number:.digits$}")
-                        } else {
-                            Value::F64(args[0]).to_string()
-                        }
-                    }
+                    Ty::F64 => format!("{:.digits$}", f64::from_bits(args[0])),
                     _ => unreachable!("verified numeric format operand"),
                 };
                 heap.string(text)

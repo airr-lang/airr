@@ -133,7 +133,13 @@ impl<'a> Project<'a> {
                 .variants
                 .iter()
                 .position(|(variant, _)| *variant == name)
-                .ok_or_else(|| format!("unknown variant {name} in {}", e.name))?;
+                .ok_or_else(|| {
+                    if name == "pow" && self.is_std_enum(owner, i, "Nat") {
+                        "unknown variant pow in Nat. Nat::pow is a proof fn term. In executable contracts or invariants use 256u64 for 2^8 or (1u64 << k) for 2^k with k: u64 and k < 64".into()
+                    } else {
+                        format!("unknown variant {name} in {}", e.name)
+                    }
+                })?;
             return Ok(Some(Item::Variant(owner, i, v)));
         }
         Ok(None)

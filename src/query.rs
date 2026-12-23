@@ -16,6 +16,7 @@ const HELP: &str = "Usage: airr query COMMAND TARGET [--root DIR] [--limit N] [-
   inspect LOCATION|NAME     Show types, bounds, definition and implementations
   type LOCATION|NAME        Show inferred types and signatures
   goal LOCATION             Show proof goals before a step or at a contract check
+  goal FILE --target NAME   Find the first failing goal or plan() in a single body
   try LOCATION 'STEP' ...   Try each step independently at the same saved position
   trace LOCATION|FILE       Trace proof steps, failed alternatives and rollbacks
   lemma LOCATION            Find theorems matching the current proof goal
@@ -27,6 +28,10 @@ const HELP: &str = "Usage: airr query COMMAND TARGET [--root DIR] [--limit N] [-
 LOCATION is FILE:LINE:COLUMN, counting Unicode characters from 1.
 goal, try, lemma and suggest select the preceding step on that line, or the first if before all steps.
 At the closing } of an unfinished proof or branch, they use the goal after its last step.
+Use --plan on these four queries for conditional feedback with unfinished plan() peers.
+Use --target NAME to inspect a single body assuming the other functions' contracts.
+For goal, --brief prints compact JSON with source and selected facts. Omit it for full output.
+No failing goal means not_found. A conditional query never certifies the file.
 try preserves argument order. Check each outcome and after.goals before editing.
 trace follows the enclosing proof or all proofs in the supplied file.
 Names match declarations exactly except in search. Ambiguity returns candidates.
@@ -72,12 +77,19 @@ pub(crate) struct Request {
     cwd: PathBuf,
     limit: usize,
     #[serde(default)]
+    plan: bool,
+    #[serde(default)]
+    plan_target: Option<String>,
+    #[serde(default)]
+    brief: bool,
+    #[serde(default)]
     steps: Vec<String>,
 }
 
 #[derive(PartialEq)]
 enum Format {
     Text,
+    Brief,
     Json,
     Lines,
 }
@@ -109,6 +121,8 @@ fn parse(args: &[OsString]) -> Result<(Request, Format), CommandError> {
     let mut root = None;
     let mut operand = None;
     let mut steps = Vec::new();
+    let mut plan = false;
+    let mut plan_target = None;
     while let Some(arg) = args.next().transpose()? {
         let mut next = || {
             args.next()
@@ -116,7 +130,22 @@ fn parse(args: &[OsString]) -> Result<(Request, Format), CommandError> {
                 .ok_or_else(|| Usage(format!("{arg} needs a value")))
         };
         match arg {
+            "--target"
+                if plan_target.is_none()
+                    && (matches!(action, Action::Goal | Action::Try) || action.proof_search()) =>
+            {
+                let name = next()?;
+                if name.starts_with('-') || name.is_empty() {
+                    return Err(Usage("expected a target name".into()));
+                }
+                plan = true;
+                plan_target = Some(name.to_owned());
+            }
+            "--plan" if matches!(action, Action::Goal | Action::Try) || action.proof_search() => {
+                plan = true;
+            }
             "--json" if format == Format::Text => format = Format::Json,
+            "--brief" if action == Action::Goal && format == Format::Text => format = Format::Brief,
             "--jsonl" if format == Format::Text => format = Format::Lines,
             "--root" => root = Some(cwd.join(next()?)),
             "--limit" => {
@@ -155,8 +184,16 @@ fn parse(args: &[OsString]) -> Result<(Request, Format), CommandError> {
             "try expects FILE:LINE:COLUMN and one or more quoted proof steps".into(),
         ));
     }
-    let target = if action == Action::Outline || (action == Action::Trace && !arg.contains(':')) {
-        Target::File(cwd.join(arg))
+    let auto_goal = action == Action::Goal && plan_target.is_some() && !arg.contains(':');
+    let target = if action == Action::Outline
+        || (action == Action::Trace && !arg.contains(':'))
+        || auto_goal
+    {
+        let file = cwd.join(arg);
+        if auto_goal && root.is_none() && !file.starts_with(&cwd) {
+            root = file.parent().map(PathBuf::from);
+        }
+        Target::File(file)
     } else if action != Action::Search && arg.contains(':') {
         let invalid = || Usage("expected FILE:LINE:COLUMN with positive line and column".into());
         let mut parts = arg.rsplitn(3, ':');
@@ -190,6 +227,9 @@ fn parse(args: &[OsString]) -> Result<(Request, Format), CommandError> {
             root,
             cwd,
             limit,
+            plan,
+            plan_target,
+            brief: format == Format::Brief,
             steps,
         },
         format,
@@ -207,7 +247,16 @@ pub(crate) fn command(args: &[OsString], mode: server::Mode) -> Result<ExitCode,
         cache.configure(None);
         request.execute(cache)
     })?;
-    if format == Format::Json {
+    if request.plan {
+        output["conditional"] = serde_json::json!(true);
+        if let Some(name) = &request.plan_target {
+            output["target"] = serde_json::json!(name);
+        }
+        if format == Format::Text {
+            println!("Conditional plan preview");
+        }
+    }
+    if matches!(format, Format::Json | Format::Brief) {
         println!("{output}");
     } else {
         let results = output.as_object_mut().unwrap().remove("results").unwrap();
@@ -304,10 +353,40 @@ fn print_step(row: &Value, trace: bool) {
             }
         }
     }
-    if let Some(message) = row["error"].as_str() {
+    print_search(row);
+    // A traced search already prints the failure and its remaining goals.
+    let search = &row["proof_search"];
+    if let Some(message) = row["error"].as_str()
+        && !(search["trace"].is_string() && search["reason"].is_string())
+    {
         print!("\n  {message}");
     }
     println!();
+}
+
+fn print_search(row: &Value) {
+    let Some(search) = row.get("proof_search") else {
+        return;
+    };
+    if let Some(log) = search["trace"].as_str() {
+        print!("\n{}", log.trim_end());
+    } else {
+        print!(
+            "\n  search  nodes={} attempts={} cache_hits={}",
+            search["nodes"], search["attempts"], search["cache_hits"]
+        );
+        if let (Some(tree), Some(total)) =
+            (search["search_ns"].as_u64(), search["tactic_ns"].as_u64())
+        {
+            print!(
+                " peak_bytes={} search_ns={tree} tactic_ns={total}",
+                search["peak_bytes"]
+            );
+        }
+    }
+    if let Some(script) = search["suggestion"].as_str() {
+        print!("\n  try {script}");
+    }
 }
 
 fn print_row(row: &Value, prefix: &str) {
@@ -349,6 +428,7 @@ fn print_row(row: &Value, prefix: &str) {
         print!("{state}");
     }
 
+    print_search(row);
     println!();
     if let Some(bounds) = row["bounds"].as_array() {
         println!(

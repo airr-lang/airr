@@ -113,7 +113,7 @@ pub(super) fn implementations(
             writeln!(rust, "        {eq}").unwrap();
         } else {
             register(&checked);
-            body(rust, &checked, "compare", true, false, project, None)?;
+            body(rust, &checked, "compare", true, false, project, Context::Program(None))?;
             rust.push_str("        compare(&std::cell::Cell::new(0), self.clone(), other.clone()).unwrap()\n");
         }
         rust.push_str("    }\n}\n");
@@ -128,7 +128,7 @@ pub(super) fn implementations(
             writeln!(rust, "        std::hash::Hash::hash(&{field}, state);").unwrap();
         } else {
             register(&checked);
-            body(rust, &checked, "hash_input", true, false, project, None)?;
+            body(rust, &checked, "hash_input", true, false, project, Context::Program(None))?;
             rust.push_str("        state.write(hash_input(&std::cell::Cell::new(0), self.clone()).unwrap().as_slice());\n");
         }
         rust.push_str("    }\n}\n");

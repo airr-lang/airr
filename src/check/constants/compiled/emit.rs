@@ -189,7 +189,9 @@ fn apply(p: &Checked, id: usize, op: &Operator, args: &[usize]) -> Option<String
             Not => format!("!v{a}"),
             Pos => format!("v{a}"),
             Neg if *lhs == Ty::I64 => format!("v{a}.checked_neg().ok_or(({id},0))?"),
-            Neg if *lhs == Ty::F64 => format!("-v{a}"),
+            Neg if lhs.is_float() => format!("-v{a}"),
+            IsNan if lhs.is_float() => format!("v{a}.is_nan()"),
+            IsFinite if lhs.is_float() => format!("v{a}.is_finite()"),
             Field(name) => {
                 let i = lhs.fields()?.iter().position(|f| f.name == *name)?;
                 if lhs.array_parts().is_some() {
@@ -231,6 +233,9 @@ fn apply(p: &Checked, id: usize, op: &Operator, args: &[usize]) -> Option<String
         Div => "/",
         _ => "",
     };
+    if lhs == rhs && lhs.is_float() && !symbol.is_empty() {
+        return Some(format!("v{a} {symbol} v{b}"));
+    }
     if *lhs == Ty::F64 || *rhs == Ty::F64 {
         let promote = |i, ty: &Ty| match ty {
             Ty::F64 => Some(format!("v{i}")),

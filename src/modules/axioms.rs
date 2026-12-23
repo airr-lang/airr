@@ -7,8 +7,12 @@ use airr_proof_ir::{
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 
+mod search;
+
 pub(crate) struct ResolvedClaim<'a> {
     pub root: String,
+    // A lifted root has a call site, but no public or file-level declaration.
+    local: Option<(usize, Position)>,
     order: Vec<(String, Claim<'a>)>,
     owners: HashMap<String, (usize, usize)>,
     folds: BTreeMap<String, airr_proof_ir::NatDefinition>,
@@ -32,22 +36,35 @@ impl ResolvedClaim<'_> {
 fn resolve_steps(
     calls: &mut [ProofCall],
     locals: &mut HashSet<String>,
-    resolve: &mut impl FnMut(&mut ProofCall, &HashSet<String>) -> Result<()>,
+    mut initial: Option<&[ProofPath]>,
+    resolve: &mut impl FnMut(&mut ProofCall, &HashSet<String>, Option<&[ProofPath]>) -> Result<()>,
 ) -> Result<()> {
     for call in &mut *calls {
         if matches!(call.kind, StepKind::Inspect) {
             continue;
         }
-        resolve(call, locals)?;
+        // A local proof has its own initial goal and leaves the outer goal intact.
+        let expected = if matches!(call.kind, StepKind::Let(..) | StepKind::LetBy { .. }) {
+            None
+        } else {
+            initial.take()
+        };
+        resolve(call, locals, expected)?;
         match &mut call.kind {
             StepKind::Intro(names) => locals.extend(names.iter().map(|(name, _)| name.clone())),
             StepKind::Let(name, _) => {
                 locals.insert(name.clone());
             }
+            StepKind::LetBy {
+                name, ty, steps, ..
+            } => {
+                resolve_steps(steps, locals, Some(ty), resolve)?;
+                locals.insert(name.clone());
+            }
             StepKind::Split(split) => {
                 for branch in &mut split.branches {
                     locals.extend(branch.params.iter().cloned());
-                    resolve_steps(&mut branch.steps, locals, resolve)?;
+                    resolve_steps(&mut branch.steps, locals, None, resolve)?;
                     for name in &branch.params {
                         locals.remove(name);
                     }
@@ -63,7 +80,7 @@ fn resolve_steps(
                     locals.remove(name);
                 }
             }
-            StepKind::Let(name, _) => {
+            StepKind::Let(name, _) | StepKind::LetBy { name, .. } => {
                 locals.remove(name);
             }
             _ => (),
@@ -140,6 +157,7 @@ pub(crate) fn update_axiom(name: &str, entry: Option<&Path>, cfg: &crate::cfg::C
 // need the full telescope and the step refiner.
 #[derive(Default)]
 struct ContextUses {
+    search: bool,
     lemmas: Vec<(String, Position, bool)>,
     callbacks: Vec<(String, Position)>,
     refinement: bool,
@@ -184,6 +202,10 @@ impl ContextUses {
                         continue;
                     }
                     match method {
+                        "rule_penalties" => {
+                            self.search = true;
+                            self.refinement = true;
+                        }
                         "focus"
                         | "focus_and_done"
                         | "intros_and_done"
@@ -218,6 +240,8 @@ impl ContextUses {
                         | "nat_scaled_combination"
                         | "nat_lp_combination"
                         | "nat_sos"
+                        | "integer_elimination"
+                        | "nat_polynomial_elimination"
                         | "normalize_nat" => {
                             self.refinement = true;
                             self.polynomial = true;
@@ -230,6 +254,8 @@ impl ContextUses {
                         | "simp_rule"
                         | "is_simp_rule"
                         | "same_rule"
+                        | "same_term"
+                        | "try_solvers"
                         | "has_mvars"
                         | "apply_inferred"
                         | "get_local_decls"
@@ -276,6 +302,79 @@ impl ContextUses {
 }
 
 impl<'a> Project<'a> {
+    // Resolve literal ctx.lemma references in the defining module for both
+    // named theorems and anonymous arithmetic claims in executable functions.
+    fn context_step(
+        &self,
+        (owner, f): (usize, &parser::Function<'_>),
+        uses: ContextUses,
+        search: Option<Box<airr_proof_ir::SearchOptions>>,
+        optional: bool,
+        instances: Vec<usize>,
+    ) -> Result<(StepKind, Vec<(usize, usize)>)> {
+        let mut deps = vec![];
+        let mut lemmas = vec![];
+        let mut polynomial = false;
+        let mut seen = HashSet::new();
+        let mut pending = vec![(owner, f.name, uses)];
+        if let Some(options) = &search {
+            for &(m, i) in &options.solvers {
+                let solver = &self.modules[m].file.functions[i];
+                pending.push((m, solver.name, ContextUses::of(solver)));
+            }
+        }
+        while let Some((owner, function, uses)) = pending.pop() {
+            polynomial |= uses.polynomial;
+            for (name, pos) in uses.callbacks {
+                let Some(Item::Function(m, i)) = self
+                    .resolve_item(owner, &name, pos, None)
+                    .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[owner].source)))?
+                else {
+                    continue;
+                };
+                let callback = &self.modules[m].file.functions[i];
+                if seen.insert((m, i))
+                    && (self
+                        .is_context_helper(m, callback)
+                        .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[m].source)))?
+                        || self
+                            .is_meta_tactic(m, callback)
+                            .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[m].source)))?)
+                {
+                    pending.push((m, callback.name, ContextUses::of(callback)));
+                }
+            }
+            for (key, pos, constant) in uses.lemmas {
+                if (constant && ProofPath::is_builtin_constant(&key))
+                    || ProofPath::is_logic_lemma(&key)
+                {
+                    lemmas.push((self.modules[owner].identity.clone(), key.clone(), key));
+                    continue;
+                }
+                let Some(Item::Proof(m, i)) = self
+                    .resolve_item(owner, &key, pos, None)
+                    .map_err(|e| anyhow::anyhow!("{}", e.at(&self.modules[owner].source)))?
+                else {
+                    bail!("expected a proof declaration in {function}: {key}")
+                };
+                deps.push((m, i));
+                lemmas.push((
+                    self.modules[owner].identity.clone(),
+                    key,
+                    self.claim_name(m, i)?,
+                ));
+            }
+        }
+        let step = StepKind::Context {
+            optional,
+            search,
+            lemmas,
+            instances,
+            polynomial,
+        };
+        Ok((step, deps))
+    }
+
     fn axiom_origin(
         &self,
         mut owner: usize,
@@ -316,12 +415,85 @@ impl<'a> Project<'a> {
     }
 
     pub(crate) fn resolve_claim(&self, owner: usize, index: usize) -> Result<ResolvedClaim<'a>> {
+        let name = self.claim_name(owner, index)?;
+        self.resolve_declarations(&name, Some((owner, index)), &[(owner, index)])
+    }
+
+    /// A closed arithmetic telescope has no user names except the tactic.
+    /// Resolve its dependencies in the same scope as a named proof fn.
+    pub(crate) fn solve_local_arithmetic(
+        &self,
+        owner: usize,
+        at: Position,
+        mut local: Claim<'a>,
+    ) -> Result<airr_proof_ir::Solution> {
+        let ClaimEvidence::Strategy(tactic) = &local.evidence else {
+            bail!("expected a local arithmetic strategy")
+        };
+        let diagnostic = |e: Diagnostic| anyhow::anyhow!("{}", e.at(&self.modules[owner].source));
+        let Some(Item::Function(m, i)) = self
+            .resolve_item(owner, tactic, at, None)
+            .map_err(diagnostic)?
+        else {
+            bail!("unknown proof strategy {tactic}. Import use airr_math::tactic::{tactic}")
+        };
+        let f = &self.modules[m].file.functions[i];
+        ensure!(
+            self.is_context_strategy(m, f).map_err(diagnostic)? && f.parameters.len() == 1,
+            "expected a ProofContext strategy, use airr_math::tactic::{tactic}"
+        );
+        ensure!(
+            !self.nat_shadowed(owner, at).map_err(diagnostic)?,
+            "claim requires the standard Nat family"
+        );
+        let (kind, deps) = self.context_step((m, f), ContextUses::of(f), None, false, vec![])?;
+        #[cfg(feature = "compiler")]
+        if self.cfg.preview.active && owner == 0 {
+            for &(target, dep) in &deps {
+                if target == 0 {
+                    self.cfg
+                        .preview
+                        .record(at, self.modules[0].file.proofs[dep].proof.name());
+                }
+            }
+        }
+        let call = ProofCall {
+            action: ProofPath {
+                text: tactic.to_owned(),
+                arity: 0,
+                token: 0,
+            },
+            arguments: vec![],
+            kind,
+        };
+        local.evidence = ClaimEvidence::Steps(vec![vec![call]]);
+        let root = self.proof_name(owner, local.name);
+        let mut claim = self.resolve_declarations(&root, None, &deps)?;
+        ensure!(
+            !claim.owners.contains_key(&root),
+            "conflicting local theorem name"
+        );
+        claim.local = Some((owner, at));
+        claim.order.push((root.clone(), local));
+        let solved = self
+            .build_claim(&claim)?
+            .solve_claim(&root, self.proof_options())?;
+        self.report_axioms(solved.axiom_report());
+        Ok(solved)
+    }
+
+    fn resolve_declarations(
+        &self,
+        root: &str,
+        source: Option<(usize, usize)>,
+        entries: &[(usize, usize)],
+    ) -> Result<ResolvedClaim<'a>> {
         // A tactic can change both operands and even the comparison type.
         // Discover the type at the actual application site before closing
         // dependencies and computing the cache key for the checked proof.
         let mut domains = HashMap::new();
         loop {
-            let claim = self.resolve_with_domains(owner, index, &domains)?;
+            let claim = self.resolve_with_domains(root, source, entries, &domains)?;
             if !claim.order.iter().any(|(_, c)| {
                 c.terms().any(ProofPath::is_instance_request)
             }) {
@@ -347,11 +519,11 @@ impl<'a> Project<'a> {
 
     fn resolve_with_domains(
         &self,
-        owner: usize,
-        index: usize,
+        root: &str,
+        source: Option<(usize, usize)>,
+        entries: &[(usize, usize)],
         domains: &HashMap<(usize, usize, usize), Vec<ProofPath>>,
     ) -> Result<ResolvedClaim<'a>> {
-        let root = self.claim_name(owner, index)?;
         let mut reusable = true;
         let mut order = Vec::new();
         let mut visited = HashSet::new();
@@ -362,7 +534,7 @@ impl<'a> Project<'a> {
         #[cfg(feature = "compiler")]
         let mut definitions = BTreeMap::new();
         let mut fold_names = HashMap::new();
-        let mut stack = vec![(owner, index, None)];
+        let mut stack: Vec<_> = entries.iter().map(|&(m, id)| (m, id, None)).collect();
         while let Some((m, id, finished)) = stack.pop() {
             let name = self.claim_name(m, id)?;
             if let Some(claim) = finished {
@@ -416,8 +588,7 @@ impl<'a> Project<'a> {
                 }
             }
             let pos = decl.pos;
-            let source = &self.modules[m].source;
-            let diagnostic = |e: Diagnostic| anyhow::anyhow!("{}", e.at(source));
+            let diagnostic = |e: Diagnostic| anyhow::anyhow!("{}", e.at(&self.modules[m].source));
             let mut deps = vec![];
             let mut families = claim
                 .terms()
@@ -544,7 +715,18 @@ impl<'a> Project<'a> {
                     }
                     if matches!(
                         part.text.as_str(),
-                        "Eq::refl" | "+" | "*" | "-" | "/" | "%" | "#neg" | ".symm"
+                        "Eq::refl"
+                            | "+"
+                            | "*"
+                            | "-"
+                            | "/"
+                            | "%"
+                            | "#neg"
+                            | ".symm"
+                            | "⊔"
+                            | "⊓"
+                            | "⊤"
+                            | "⊥"
                     ) || part.is_logic_rule()
                         || part.argument_name().is_some()
                         || part.is_formula()
@@ -561,16 +743,27 @@ impl<'a> Project<'a> {
                     {
                         continue;
                     }
+                    // The explicit standard path remains available inside
+                    // modules declaring traits such as Mul or MulOneClass.
+                    if (part.text.starts_with("std::proof::") && part.native_projection().is_some())
+                        || (part.imported_class().is_some_and(|p| p.starts_with("std::proof::"))
+                            && part.bind_native_class())
+                    {
+                        continue;
+                    }
                     let namespace = part
                         .text
                         .rsplit_once("::")
-                        .filter(|_| part.arity > 0 || part.order_projection().is_some())
+                        .filter(|_| part.arity > 0 || part.native_projection().is_some())
                         .map(|(prefix, _)| {
                             self.resolve_item(m, prefix, decl.positions[part.token], None)
                         });
                     // A local trait or an imported module has priority over
-                    // the built-in projections of LT and LE.
-                    if matches!(namespace, Some(Ok(None))) && part.order_projection().is_some() {
+                    // built-in projections and native set arguments.
+                    if matches!(namespace, Some(Ok(None)))
+                        && (part.native_projection().is_some()
+                            || part.text.starts_with("Set::") && part.is_set_operation())
+                    {
                         continue;
                     }
                     if let Some(Ok(Some(Item::Trait(class)))) = namespace
@@ -598,7 +791,17 @@ impl<'a> Project<'a> {
                         decl.positions[part.token],
                         None,
                     );
-                    if matches!(item, Ok(None)) && part.bind_order_class() {
+                    if matches!(item, Ok(None)) && part.bind_native_class() {
+                        continue;
+                    }
+                    if matches!(item, Ok(None))
+                        && matches!(part.text.as_str(), "pow" | "smul")
+                        && part.arity == 2
+                    {
+                        part.text.insert(0, '#');
+                        continue;
+                    }
+                    if !formula && matches!(item, Ok(None)) && part.bind_order_law() {
                         continue;
                     }
                     if let Some(class) = part.imported_class() {
@@ -807,63 +1010,21 @@ impl<'a> Project<'a> {
             resolve(&mut claim.conclusion, &empty, None, None)?;
             let existential = claim.is_existential();
             let mut strategy_deps = Vec::new();
-            // Resolve literal ctx.lemma references in the defining module.
-            // A caller cannot replace a lemma by shadowing an import.
             let mut bind_context = |owner: usize,
                                     f: &parser::Function<'_>,
                                     uses: ContextUses,
+                                    search: Option<Box<airr_proof_ir::SearchOptions>>,
                                     optional: bool|
              -> Result<StepKind> {
-                let mut lemmas = vec![];
-                let mut polynomial = false;
-                let mut seen = HashSet::new();
-                let mut pending = vec![(owner, f.name, uses)];
-                while let Some((owner, function, uses)) = pending.pop() {
-                    polynomial |= uses.polynomial;
-                    for (name, pos) in uses.callbacks {
-                        let Some(Item::Function(m, i)) =
-                            self.resolve_item(owner, &name, pos, None).map_err(|e| {
-                                anyhow::anyhow!("{}", e.at(&self.modules[owner].source))
-                            })?
-                        else {
-                            continue;
-                        };
-                        let callback = &self.modules[m].file.functions[i];
-                        if seen.insert((m, i))
-                            && (self.is_context_helper(m, callback).map_err(diagnostic)?
-                                || self.is_meta_tactic(m, callback).map_err(diagnostic)?)
-                        {
-                            pending.push((m, callback.name, ContextUses::of(callback)));
-                        }
-                    }
-                    for (key, pos, constant) in uses.lemmas {
-                        if (constant && ProofPath::is_builtin_constant(&key))
-                            || ProofPath::is_logic_lemma(&key)
-                        {
-                            lemmas.push((self.modules[owner].identity.clone(), key.clone(), key));
-                            continue;
-                        }
-                        let Some(Item::Proof(m, i)) =
-                            self.resolve_item(owner, &key, pos, None).map_err(|e| {
-                                anyhow::anyhow!("{}", e.at(&self.modules[owner].source))
-                            })?
-                        else {
-                            bail!("expected a proof declaration in {function}: {key}")
-                        };
-                        strategy_deps.push((m, i, None));
-                        lemmas.push((
-                            self.modules[owner].identity.clone(),
-                            key,
-                            self.claim_name(m, i)?,
-                        ));
-                    }
-                }
-                Ok(StepKind::Context {
+                let (kind, references) = self.context_step(
+                    (owner, f),
+                    uses,
+                    search,
                     optional,
-                    lemmas,
-                    instances: instances.evidence_slots.clone(),
-                    polynomial,
-                })
+                    instances.evidence_slots.clone(),
+                )?;
+                strategy_deps.extend(references.into_iter().map(|(m, id)| (m, id, None)));
+                Ok(kind)
             };
             match &mut claim.evidence {
                 ClaimEvidence::Term(body) => resolve(body, &empty, Some("exact"), Some(&claim.conclusion))?,
@@ -871,7 +1032,7 @@ impl<'a> Project<'a> {
                     // The parser collapses a lone f() to a whole-term strategy.
                     // A dependency must produce its proof during refinement.
                     // Only the root can run a strategy after building the environment.
-                    let dependency = (m, id) != (owner, index);
+                    let dependency = Some((m, id)) != source;
                     let item = self
                         .resolve_item(m, name, decl.evidence, None)
                         .map_err(diagnostic)?;
@@ -901,7 +1062,6 @@ impl<'a> Project<'a> {
                         && let uses = ContextUses::of(function)
                         && (dependency || existential || uses.needs_steps())
                     {
-                        let kind = bind_context(owner, function, uses, false)?;
                         ensure!(
                             function.takes_proof_list() || function.parameters.len() == 1,
                             "expected {} proof arguments to {name}",
@@ -912,23 +1072,34 @@ impl<'a> Project<'a> {
                             .iter()
                             .position(|p| *p == decl.evidence)
                             .context("missing strategy position")?;
-                        claim.evidence = ClaimEvidence::Steps(vec![vec![ProofCall {
+                        let mut call = ProofCall {
                             action: airr_proof_ir::ProofPath {
                                 text: name.clone(),
                                 arity: 0,
                                 token,
                             },
                             arguments: vec![],
-                            kind,
-                        }]]);
+                            kind: StepKind::Call,
+                        };
+                        let options = if uses.search && function.takes_proof_list() {
+                            let opts =
+                                self.search_options(m, id, &mut call, |n| parameters.contains(n))?;
+                            resolve(&mut call.arguments, &empty, Some(name), None)?;
+                            Some(opts)
+                        } else {
+                            None
+                        };
+                        call.kind = bind_context(owner, function, uses, options, false)?;
+                        claim.evidence = ClaimEvidence::Steps(vec![vec![call]]);
                         reusable = false;
                     }
                 }
                 ClaimEvidence::Steps(branches) => {
                     for branch in branches {
                         // Only the initial goal is known before running tactics.
-                        let mut initial = Some(claim.conclusion.as_slice());
-                        resolve_steps(branch, &mut HashSet::new(), &mut |call, extra| {
+                        let initial = Some(claim.conclusion.as_slice());
+                        let mut locals = HashSet::new();
+                        resolve_steps(branch, &mut locals, initial, &mut |call, extra, goal| {
                             // Validate Nat branches before resolving their bodies. A
                             // source predicate may also have a constructor called zero.
                             if let StepKind::Split(split) = &call.kind
@@ -939,8 +1110,8 @@ impl<'a> Project<'a> {
                             {
                                 split.nat_branches()?;
                             }
-                            let action = &call.action;
-                            if !matches!(call.kind, StepKind::Let(..)) {
+                            let action = call.action.clone();
+                            if !matches!(call.kind, StepKind::Let(..) | StepKind::LetBy { .. }) {
                                 let item = self
                                     .resolve_item(
                                         m,
@@ -962,10 +1133,25 @@ impl<'a> Project<'a> {
                                             function.parameters.len() - 1,
                                             action.text
                                         );
+                                        let uses = ContextUses::of(function);
+                                        let options = if uses.search && function.takes_proof_list()
+                                        {
+                                            Some(self.search_options(m, id, call, |n| {
+                                                parameters.contains(n) || extra.contains(n)
+                                            })?)
+                                        } else {
+                                            None
+                                        };
+                                        ensure!(
+                                            !matches!(call.kind, StepKind::Suggest)
+                                                || options.is_some(),
+                                            "expected a search strategy before '?'"
+                                        );
                                         call.kind = bind_context(
                                             owner,
                                             function,
-                                            ContextUses::of(function),
+                                            uses,
+                                            options,
                                             matches!(call.kind, StepKind::Try),
                                         )?;
                                     }
@@ -988,6 +1174,10 @@ impl<'a> Project<'a> {
                                     false
                                 };
                                 ensure!(
+                                    !matches!(call.kind, StepKind::Suggest),
+                                    "expected a search strategy before '?'"
+                                );
+                                ensure!(
                                     !claim.binders.iter().any(|(n, _)| *n == action.text)
                                         && !extra.contains(&action.text)
                                         && (item.is_none() || strategy),
@@ -1006,17 +1196,58 @@ impl<'a> Project<'a> {
                                     reusable = false;
                                 }
                             }
-                            let expected = if let StepKind::Let(_, ty) = &mut call.kind {
+                            if action.text == "simp" && matches!(call.kind, StepKind::Call) {
+                                let mut registered = vec![];
+                                for (name, direction) in self.step_simp_rules(m, id, call, |n| {
+                                    parameters.contains(n) || extra.contains(n)
+                                })? {
+                                    let mut rule = vec![];
+                                    if direction == -3 {
+                                        rule.push(ProofPath {
+                                            text: ".symm".into(),
+                                            token: action.token,
+                                            arity: 1,
+                                        });
+                                    }
+                                    rule.push(ProofPath {
+                                        text: name,
+                                        token: action.token,
+                                        arity: 0,
+                                    });
+                                    resolve(&mut rule, extra, Some("simp"), None)?;
+                                    registered.push(rule);
+                                }
+                                if !registered.is_empty() {
+                                    call.kind = StepKind::Simp(registered);
+                                }
+                            }
+                            let expected = if let StepKind::Let(_, ty) | StepKind::LetBy { ty, .. } =
+                                &mut call.kind
+                            {
                                 resolve(ty, extra, None, None)?;
                                 Some(ty.as_slice())
                             } else {
-                                initial.take().filter(|_| matches!(call.action.text.as_str(), "exact" | "apply"))
+                                goal.filter(|_| matches!(call.action.text.as_str(), "exact" | "apply"))
                             };
                             resolve(&mut call.arguments, extra, Some(&call.action.text), expected)
                         })?;
                     }
                 }
                 _ => (),
+            }
+            #[cfg(feature = "compiler")]
+            if self.cfg.preview.active && m == 0 {
+                for &(target, dep, _) in deps.iter().chain(&strategy_deps) {
+                    if target == 0 {
+                        self.cfg.preview.record(decl.evidence, self.modules[0].file.proofs[dep].proof.name());
+                    }
+                }
+                // Only an actual, resolved dependency may be opened. Keep
+                // its full telescope, including all proposition arguments.
+                if self.cfg.preview.conditional && Some((m, id)) != source && self.cfg.preview.proof(m, decl) {
+                    claim.evidence = ClaimEvidence::Axiom;
+                    reusable = false;
+                }
             }
             claim.relations = relations;
             claim.functions = functions;
@@ -1030,7 +1261,8 @@ impl<'a> Project<'a> {
             reusable = false;
         }
         Ok(ResolvedClaim {
-            root,
+            root: root.to_owned(),
+            local: None,
             order,
             folds,
             #[cfg(feature = "compiler")]
@@ -1038,6 +1270,15 @@ impl<'a> Project<'a> {
             owners,
             reusable,
         })
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(crate) fn conditional_hypotheses(&self, claim: &ResolvedClaim<'_>) -> Vec<String> {
+        claim.order.iter().filter_map(|(name, c)| {
+            let (m, i) = claim.owners[name];
+            (name != &claim.root && matches!(c.evidence, ClaimEvidence::Axiom)
+                && self.cfg.preview.proof(m, &self.modules[m].file.proofs[i])).then(|| name.clone())
+        }).collect()
     }
 
     pub(crate) fn build_claim(&self, claim: &ResolvedClaim<'_>) -> Result<Pending> {
@@ -1111,9 +1352,20 @@ impl<'a> Project<'a> {
                 self.select_hypothesis(owner, goal, &action.text, decl.positions[action.token])
             },
             |path, call, context| {
+                if path == claim.root
+                    && let Some((owner, at)) = claim.local
+                {
+                    return self.execute_context_step(owner, call, at, context, None);
+                }
                 let &(owner, id) = owners.get(path).context("unknown tactic scope")?;
                 let decl = &self.modules[owner].file.proofs[id];
-                self.execute_context_step(owner, call, decl.positions[call.action.token], context)
+                self.execute_context_step(
+                    owner,
+                    call,
+                    decl.positions[call.action.token],
+                    context,
+                    (!probe && path == claim.root).then_some(path),
+                )
             },
             |_path, _action, _state| {
                 #[cfg(feature = "query")]
@@ -1135,7 +1387,7 @@ impl<'a> Project<'a> {
     ) -> Result<airr_proof_ir::Solution> {
         let build = || self.build_claim(claim);
         #[cfg(feature = "compiler")]
-        if let Some(inputs) = self.workspace {
+        if !self.cfg.preview.active && let Some(inputs) = self.workspace {
             return self.solve_cached_claim(inputs, claim, options);
         }
         build()?.solve_claim(&claim.root, options)

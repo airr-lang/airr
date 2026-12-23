@@ -3,8 +3,10 @@ pub(crate) use arguments::DirectCall;
 mod attributes;
 mod constants;
 mod contracts;
-pub(crate) use contracts::{Clause, Contract};
 pub(crate) use constants::{ConstLiteral, ConstParameter};
+pub(crate) use contracts::{
+    Application, Clause, Contract, ContractSearch, ContractStep, ContractTactic, Exact, ExactArg,
+};
 mod enums;
 mod list_predicate;
 mod format;
@@ -14,6 +16,7 @@ mod plugin_items;
 mod lexer;
 mod markers;
 mod query;
+pub(crate) mod samples;
 pub(crate) mod resources;
 mod refinements;
 pub(crate) use refinements::Refinement;
@@ -184,6 +187,11 @@ pub enum Expr<'a> {
     // use its premise to justify reads such as xs[i].
     Implies(Vec<(Expr<'a>, Position)>),
     Iff,
+    Exists {
+        var: &'a str,
+        domain: Vec<(Expr<'a>, Position)>,
+        goal: Vec<(Expr<'a>, Position)>,
+    },
     Range,
     Field(&'a str),
     QuerySource(usize),
@@ -380,6 +388,8 @@ pub struct Function<'a> {
     pub contract: Contract<'a>,
     pub is_async: bool,
     pub const_only: bool,
+    #[cfg(feature = "cpp-codegen")]
+    pub extern_c: bool,
     pub allow_panic: bool,
     pub no_alloc: bool,
     pub pure: bool,
@@ -731,6 +741,9 @@ impl<'a> Struct<'a> {
 }
 
 pub struct Struct<'a> {
+    pub(crate) invariants: Vec<Clause<'a>>,
+    // A logical view computed from the fields. It adds no runtime storage.
+    pub(crate) sequence_model: Option<contracts::Nodes<'a>>,
     // A refinement has one private payload. Tests are declaration
     // metadata and never become fields in the runtime layout.
     pub refinement: Option<Refinement>,
@@ -769,6 +782,10 @@ pub struct Associated<'a> {
 }
 
 impl Trait<'_> {
+    pub(crate) fn has_single_item(&self) -> bool {
+        matches!(&self.associated[..], [a] if a.name == "Item" && !self.is_effect(a))
+    }
+
     pub fn is_effect(&self, item: &Associated<'_>) -> bool {
         let mut effects: HashSet<&str> = self
             .methods
@@ -891,7 +908,22 @@ pub struct ProofImpl<'a> {
     pub laws: Vec<(&'a str, String)>,
 }
 
+pub struct SearchRule<'a> {
+    pub simp_priority: Option<u16>,
+    pub set: Option<&'a str>,
+    pub penalty: i64,
+}
+
 pub struct ProofDecl<'a> {
+    #[cfg(feature = "compiler")]
+    pub(crate) work: Option<u32>,
+    #[cfg(feature = "compiler")]
+    pub(crate) progress: Vec<samples::Progress>,
+    #[cfg(feature = "compiler")]
+    pub(crate) body_span: Option<std::ops::Range<usize>>,
+    #[cfg(feature = "compiler")]
+    pub(crate) planned: bool,
+    pub search_rules: Vec<SearchRule<'a>>,
     pub proof: airr_proof_ir::ProofSource<'a>,
     pub positions: Vec<Position>,
     pub public: bool,
@@ -911,8 +943,14 @@ pub struct SourceFile<'a> {
     pub constants: Vec<Constant<'a>>,
     pub assertions: Vec<(Statement<'a>, Position)>,
     pub functions: Vec<Function<'a>>,
+    // Sample constructors may refer to a type declared later in this module.
+    sample_tokens: Vec<(usize, Vec<Token<'a>>)>,
     pub proofs: Vec<ProofDecl<'a>>,
+    // Rewrite proofs may refer to a preceding pair in this module.
+    proof_duals: std::collections::BTreeMap<&'a str, &'a str>,
     pub proof_impls: Vec<ProofImpl<'a>>,
+    // Resolve the inherited logical operation after imports are known.
+    pub theorem_impls: Vec<TraitImpl<'a>>,
     pub predicates: Vec<Predicate<'a>>,
     // Named contract formulas have no executable body or constructor.
     pub relations: Vec<(Function<'a>, Clause<'a>)>,
@@ -942,6 +980,7 @@ pub struct ParseError {
 
 struct Grammar<'t, 'a> {
     contract: Option<Contract<'a>>,
+    forward_structs: Option<HashSet<&'a str>>,
     in_clause: bool,
     rest: &'t [Token<'a>],
     parentheses: usize,
@@ -1235,6 +1274,7 @@ pub(crate) fn target_condition(input: &str) -> Option<bool> {
     let cfg = crate::cfg::Cfg::default();
     let mut grammar = Grammar {
         contract: None,
+        forward_structs: None,
         in_clause: false,
         rest: &tokens,
         parentheses: 0,
@@ -1256,19 +1296,42 @@ pub(crate) fn parse_tokens<'a>(
     cfg: &crate::cfg::Cfg,
     testing: bool,
 ) -> Result<SourceFile<'a>, ParseError> {
+    parse_in_scope(input, spans, first_line, cfg, testing, None)
+}
+
+impl<'t, 'a> Grammar<'t, 'a> {
+    fn new(
+        input: &'a str,
+        stream: &'t [Token<'a>],
+        cfg: &'t crate::cfg::Cfg,
+        testing: bool,
+    ) -> Self {
+        Self {
+            contract: None,
+            forward_structs: None,
+            in_clause: false,
+            rest: stream,
+            parentheses: 0,
+            body_depth: 0,
+            source: input,
+            cfg,
+            testing,
+            excluded_lines: Vec::new(),
+            remainder_chains: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn parse_in_scope<'a>(
+    input: &'a str,
+    spans: impl IntoIterator<Item = TokenSpan>,
+    first_line: usize,
+    cfg: &crate::cfg::Cfg,
+    testing: bool,
+    shared: Option<&SourceFile<'_>>,
+) -> Result<SourceFile<'a>, ParseError> {
     let stream = borrow_tokens(input, spans, first_line)?;
-    let mut grammar = Grammar {
-        contract: None,
-        in_clause: false,
-        rest: &stream,
-        parentheses: 0,
-        body_depth: 0,
-        source: input,
-        cfg,
-        testing,
-        excluded_lines: Vec::new(),
-        remainder_chains: Vec::new(),
-    };
+    let mut grammar = Grammar::new(input, &stream, cfg, testing);
     let mut file = SourceFile::default();
     let mut names = HashSet::new();
     grammar.newlines();
@@ -1300,6 +1363,7 @@ pub(crate) fn parse_tokens<'a>(
         }
         grammar.newlines();
     }
+    samples::resolve(input, &mut file, shared, cfg)?;
     file.excluded_lines = grammar.excluded_lines;
     file.remainder_chains = grammar.remainder_chains;
     Ok(file)
@@ -1717,6 +1781,98 @@ impl<'a> Grammar<'_, 'a> {
         self.program_expression(out, precedence, depth)
     }
 
+    fn else_body(&mut self, constant: bool) -> Result<Option<Vec<Statement<'a>>>, ParseError> {
+        let rest = self.rest;
+        self.newlines();
+        if !self.eat("else") {
+            self.rest = rest;
+            return Ok(None);
+        }
+        self.newlines();
+        if self.current().text != "if" {
+            return self.body().map(Some);
+        }
+        // Consume only the nested conditional. Any trailing operator belongs
+        // to the entire chain, just as in `if ... else { if ... }`.
+        self.nested_body(|g| {
+            let mut out = vec![];
+            if constant {
+                let pos = g.current().pos;
+                out.push((g.const_select(0)?, pos));
+            } else {
+                g.conditional(&mut out, 0)?;
+            }
+            Ok(vec![Statement::from_expression(out)])
+        })
+        .map(Some)
+    }
+
+    fn conditional(
+        &mut self,
+        out: &mut Vec<(Expr<'a>, Position)>,
+        depth: usize,
+    ) -> Result<(), ParseError> {
+        let t = self.current();
+        self.advance();
+        if self.eat("let") {
+            let mut arm = self.match_pattern()?;
+            self.require("=", "expected '=' after conditional pattern")?;
+            let mut subject = vec![];
+            self.expression(&mut subject, 0, depth + 1)?;
+            arm.body = self.body()?;
+            let looping = t.text == "while";
+            let other = if looping {
+                vec![Statement::from_expression(vec![(Expr::Break, t.pos)])]
+            } else if let Some(body) = self.else_body(false)? {
+                body
+            } else {
+                arm.body.push(Statement::from_expression(vec![(
+                    Expr::Name("NULL".into()),
+                    t.pos,
+                )]));
+                vec![]
+            };
+            let fallback = MatchArm {
+                implicit_fallback: true,
+                null_fields: vec![],
+                variant: "_".into(),
+                bindings: vec![],
+                references: vec![],
+                pos: t.pos,
+                body: other,
+            };
+            subject.push((Expr::Match(vec![arm, fallback]), t.pos));
+            if looping {
+                out.push((
+                    Expr::While {
+                        condition: vec![(Expr::Name("true".into()), t.pos)],
+                        body: vec![Statement::from_expression(subject)],
+                    },
+                    t.pos,
+                ));
+            } else {
+                out.extend(subject);
+            }
+        } else {
+            // The opening brace ends the condition. Parenthesized
+            // conditions use the ordinary grouping expression.
+            let mut condition = vec![];
+            self.expression(&mut condition, 0, depth + 1)?;
+            if t.text == "while" {
+                self.loop_contract(t.pos)?;
+            }
+            let body = self.body()?;
+            if t.text == "while" {
+                out.push((Expr::While { condition, body }, t.pos));
+            } else {
+                let no = self.else_body(false)?;
+                out.extend(condition);
+                out.push((Expr::If { yes: body, no }, t.pos));
+            }
+        }
+        Ok(())
+    }
+
     fn program_expression(
         &mut self,
         out: &mut Vec<(Expr<'a>, Position)>,
@@ -1731,6 +1887,22 @@ impl<'a> Grammar<'_, 'a> {
         let start = out.len();
         let t = self.current();
         match (t.kind, t.text) {
+            (Kind::Name, "exists")
+                if self.in_clause
+                    && self.rest[1].text == "("
+                    && self.rest[2..]
+                        .iter()
+                        .skip_while(|tok| tok.kind == Kind::Newline)
+                        .nth(1)
+                        .is_some_and(|tok| tok.text == "in") =>
+            {
+                self.advance();
+                let (var, domain) = self.index_domain(depth + 1)?;
+                let mut goal = vec![];
+                self.proposition(&mut goal, depth + 1)?;
+                self.close()?;
+                out.push((Expr::Exists { var, domain, goal }, t.pos));
+            }
             (Kind::Name, "comptime")
                 if self.rest[1].text == "{" || self.rest[1].kind == Kind::Name =>
             {
@@ -2007,77 +2179,7 @@ impl<'a> Grammar<'_, 'a> {
                     t.pos,
                 ));
             }
-            (Kind::Name, "if" | "while") => {
-                self.advance();
-                if self.eat("let") {
-                    let mut arm = self.match_pattern()?;
-                    self.require("=", "expected '=' after conditional pattern")?;
-                    let mut subject = vec![];
-                    self.expression(&mut subject, 0, depth + 1)?;
-                    arm.body = self.body()?;
-                    let looping = t.text == "while";
-                    let other = if looping {
-                        vec![Statement::from_expression(vec![(Expr::Break, t.pos)])]
-                    } else {
-                        let rest = self.rest;
-                        self.newlines();
-                        if self.eat("else") {
-                            self.body()?
-                        } else {
-                            self.rest = rest;
-                            arm.body.push(Statement::from_expression(vec![(
-                                Expr::Name("NULL".into()),
-                                t.pos,
-                            )]));
-                            vec![]
-                        }
-                    };
-                    let fallback = MatchArm {
-                        implicit_fallback: true,
-                        null_fields: vec![],
-                        variant: "_".into(),
-                        bindings: vec![],
-                        references: vec![],
-                        pos: t.pos,
-                        body: other,
-                    };
-                    subject.push((Expr::Match(vec![arm, fallback]), t.pos));
-                    if looping {
-                        out.push((
-                            Expr::While {
-                                condition: vec![(Expr::Name("true".into()), t.pos)],
-                                body: vec![Statement::from_expression(subject)],
-                            },
-                            t.pos,
-                        ));
-                    } else {
-                        out.extend(subject);
-                    }
-                } else {
-                    // The opening brace ends the condition. Parenthesized
-                    // conditions use the ordinary grouping expression.
-                    let mut condition = vec![];
-                    self.expression(&mut condition, 0, depth + 1)?;
-                    if t.text == "while" {
-                        self.loop_contract(t.pos)?;
-                    }
-                    let body = self.body()?;
-                    if t.text == "while" {
-                        out.push((Expr::While { condition, body }, t.pos));
-                    } else {
-                        let rest = self.rest;
-                        self.newlines();
-                        let no = if self.eat("else") {
-                            Some(self.body()?)
-                        } else {
-                            self.rest = rest;
-                            None
-                        };
-                        out.extend(condition);
-                        out.push((Expr::If { yes: body, no }, t.pos));
-                    }
-                }
-            }
+            (Kind::Name, "if" | "while") => self.conditional(out, depth)?,
             (Kind::Name, _) => {
                 let dotted = t.text != "self" && self.rest.get(1).is_some_and(|t| t.text == ".")
                     && !self.rest.get(2).is_some_and(|t| t.text == "await");
@@ -2754,6 +2856,10 @@ fn binary(text: &str) -> Option<(Operator, u8)> {
 }
 
 fn unescape(raw: &str) -> Result<String, &'static str> {
+    unescape_text(raw, false)
+}
+
+fn unescape_text(raw: &str, diagnostic: bool) -> Result<String, &'static str> {
     let mut text = String::new();
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
@@ -2762,6 +2868,20 @@ fn unescape(raw: &str) -> Result<String, &'static str> {
                 Some('n') => '\n',
                 Some('t') => '\t',
                 Some('r') => '\r',
+                // Rust's Debug escapes control characters and combining marks
+                // in diagnostic strings. Keep the source language unchanged.
+                Some('0') if diagnostic => '\0',
+                Some('u') if diagnostic && chars.next() == Some('{') => {
+                    let (hex, rest) = chars
+                        .as_str()
+                        .split_once('}')
+                        .ok_or("invalid Unicode escape")?;
+                    chars = rest.chars();
+                    u32::from_str_radix(hex, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                        .ok_or("invalid Unicode escape")?
+                }
                 Some(c @ ('\\' | '"' | '\'')) => c,
                 _ => return Err("unknown string escape"),
             }

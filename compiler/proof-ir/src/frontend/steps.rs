@@ -1,14 +1,32 @@
 use super::*;
 
+/// Call-local inputs for a strategy opting into rule registration. Indices
+/// of solver functions are meaningful only in the current source project.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct SearchOptions {
+    pub penalties: Vec<i64>,
+    pub config: Vec<(String, i64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub induction: Option<String>,
+    pub suggest: bool,
+    #[serde(skip)]
+    pub aliases: Vec<(String, String)>,
+    #[serde(skip)]
+    pub solvers: Vec<(usize, usize)>,
+}
+
 #[derive(Clone, serde::Serialize)]
 pub enum StepKind {
     /// Editor-only stop point. Never parsed or accepted as evidence.
     Inspect,
     Call,
+    Suggest,
     Try,
     /// Assigned by the host after resolving a writable strategy signature.
     Context {
         optional: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search: Option<Box<SearchOptions>>,
         /// Defining module, literal lookup key and fully resolved lemma.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         lemmas: Vec<(String, String, String)>,
@@ -20,11 +38,25 @@ pub enum StepKind {
         #[serde(skip)]
         polynomial: bool,
     },
+    /// Oriented module rules in priority order, separate from explicit arguments.
+    Simp(Vec<Vec<ProofPath>>),
+    /// Named options belong to the step, never to the equality's arguments.
+    Rewrite {
+        at: Option<String>,
+        occ: Option<usize>,
+    },
     Refl,
     Split(Box<ProofSplit>),
     /// One source step, with a diagnostic location for each binder.
     Intro(Vec<(String, usize)>),
     Let(String, Vec<ProofPath>),
+    LetBy {
+        name: String,
+        ty: Vec<ProofPath>,
+        steps: Vec<ProofCall>,
+        #[serde(skip)]
+        end: usize,
+    },
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -73,7 +105,10 @@ impl ProofCall {
     pub fn standalone_strategy(&self) -> Option<&str> {
         (matches!(self.kind, StepKind::Call)
             && self.arguments.is_empty()
-            && !matches!(self.action.text.as_str(), "rw" | "simp" | "simp_only"))
+            && !matches!(
+                self.action.text.as_str(),
+                "rw" | "simp" | "simp_only" | "lattice"
+            ))
         .then_some(self.action.text.as_str())
     }
 
@@ -117,7 +152,7 @@ impl Tokens<'_, '_> {
         let mut steps = vec![];
         while !matches!(self.text, "}" | "|") {
             let call = self.proof_step(depth, size)?;
-            if let StepKind::Let(_, ty) = &call.kind {
+            if let StepKind::Let(_, ty) | StepKind::LetBy { ty, .. } = &call.kind {
                 *size += ty.len();
             }
             *size += call.arguments.len() + 1;
@@ -126,6 +161,7 @@ impl Tokens<'_, '_> {
                 "proof term limit exceeded"
             );
             steps.push(call);
+            self.take(";");
         }
         self.bound.truncate(locals);
         Ok(steps)
@@ -208,12 +244,52 @@ impl Tokens<'_, '_> {
             let name = std::mem::replace(&mut action.text, "have".into());
             let annotation = self.proposition(None)?;
             self.expect(":=")?;
+            if !self.bound.contains("by") && self.take("by") {
+                self.expect("{")?;
+                let steps = self.proof_steps(depth + 1, size)?;
+                let end = self.next - 1;
+                self.expect("}")?;
+                self.bound.insert(first);
+                return Ok(ProofCall {
+                    action,
+                    arguments: vec![],
+                    kind: StepKind::LetBy {
+                        name,
+                        ty: annotation,
+                        steps,
+                        end,
+                    },
+                });
+            }
             let arguments = self.expression()?;
             self.bound.insert(first);
             return Ok(ProofCall {
                 action,
                 arguments,
                 kind: StepKind::Let(name, annotation),
+            });
+        }
+        let suggest = self.take("?");
+        if !suggest && action.text == "lattice" && self.text != "(" {
+            return Ok(ProofCall {
+                action,
+                arguments: vec![],
+                kind: StepKind::Call,
+            });
+        }
+        ensure!(
+            !suggest
+                || !matches!(
+                    action.text.as_str(),
+                    "try" | "intro" | "cases" | "induction"
+                ),
+            "expected a search strategy before '?'"
+        );
+        if suggest && (self.kind == Kind::End || matches!(self.text, "}" | "|")) {
+            return Ok(ProofCall {
+                action,
+                arguments: vec![],
+                kind: StepKind::Suggest,
             });
         }
         self.expect("(")?;
@@ -240,6 +316,7 @@ impl Tokens<'_, '_> {
             StepKind::Intro(names)
         } else {
             let optional = action.text == "try";
+            let (mut at, mut occ) = (None, None);
             if optional {
                 action.text = self.path()?.text;
                 ensure!(
@@ -262,6 +339,28 @@ impl Tokens<'_, '_> {
             if !self.take(")") {
                 loop {
                     let term = self.expression()?;
+                    if action.text == "rw" && self.take("=") {
+                        match term.as_slice() {
+                            [p] if p.text == "at" => {
+                                ensure!(at.is_none(), "duplicate rw option at");
+                                let name = self.name()?;
+                                ensure!(self.bound.contains(name), "unknown hypothesis {name}");
+                                at = Some(name.to_owned());
+                            }
+                            [p] if p.text == "occ" => {
+                                ensure!(occ.is_none(), "duplicate rw option occ");
+                                self.marked = self.next - 1;
+                                occ = self.text.parse::<usize>().ok().filter(|&n| n > 0);
+                                ensure!(occ.is_some(), "rw occurrence must be a positive integer");
+                                self.advance();
+                            }
+                            _ => anyhow::bail!("expected rw option at or occ"),
+                        }
+                        if !self.take(",") {
+                            break;
+                        }
+                        continue;
+                    }
                     if self.take(".") {
                         let token = self.next - 1;
                         self.expect("symm")?;
@@ -291,6 +390,11 @@ impl Tokens<'_, '_> {
             if optional {
                 self.expect(")")?;
                 StepKind::Try
+            } else if suggest {
+                StepKind::Suggest
+            } else if at.is_some() || occ.is_some() {
+                ensure!(action.arity > 0, "rw expects an equality");
+                StepKind::Rewrite { at, occ }
             } else {
                 StepKind::Call
             }

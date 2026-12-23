@@ -38,6 +38,9 @@ pub(crate) fn record(error: &Diagnostic, entry: &str, text: Option<&str>) -> ser
         record["proof_worker"] = json!(hint);
         record["proof_worker"]["option"] = json!(hint.option());
     }
+    if let Some(search) = details.and_then(|d| d.proof_search.as_ref()) {
+        record["proof_search"] = json!(search);
+    }
     if let Some(state) = details.and_then(|d| d.proof_state.as_ref()) {
         record["proof_state"] = json!(state);
         if insertion {

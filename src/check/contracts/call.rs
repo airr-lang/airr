@@ -15,6 +15,11 @@ pub(super) struct Direct<'a> {
 // Peel off complete postfix arguments from right to left, so nested calls
 // cannot change the place marked as modified by a loop.
 pub(super) fn direct<'a>(nodes: &'a Nodes<'a>) -> Option<Direct<'a>> {
+    let (call, types) = typed_direct(nodes)?;
+    types.is_empty().then_some(call)
+}
+
+pub(super) fn typed_direct<'a>(nodes: &'a Nodes<'a>) -> Option<(Direct<'a>, &'a [TypeName])> {
     let [
         (
             Expr::Callee {
@@ -38,10 +43,25 @@ pub(super) fn direct<'a>(nodes: &'a Nodes<'a>) -> Option<Direct<'a>> {
     else {
         return None;
     };
-    if target != name || !types.is_empty() {
+    if target != name {
         return None;
     }
-    let mut rest = rest;
+    Some((
+        Direct {
+            name,
+            at: *at,
+            args: arguments_of(rest, arguments)?,
+        },
+        types,
+    ))
+}
+
+type Arguments<'a> = Vec<(&'a Argument<'a>, &'a Nodes<'a>)>;
+
+pub(super) fn arguments_of<'a>(
+    mut rest: &'a Nodes<'a>,
+    arguments: &'a [Argument<'a>],
+) -> Option<Arguments<'a>> {
     let mut args = vec![];
     for arg in arguments.iter().rev() {
         let [before @ .., (Expr::ArgumentValue(n), _)] = rest else {
@@ -52,11 +72,7 @@ pub(super) fn direct<'a>(nodes: &'a Nodes<'a>) -> Option<Direct<'a>> {
         rest = prefix;
     }
     args.reverse();
-    rest.is_empty().then_some(Direct {
-        name,
-        at: *at,
-        args,
-    })
+    rest.is_empty().then_some(args)
 }
 
 #[derive(serde::Serialize)]
@@ -161,19 +177,65 @@ impl Verifier<'_, '_> {
                 }
                 writes.push((p.name, place.as_str()));
             }
-            let term = self.eval(s, nodes, false)?;
+            let mut term = self.eval_as(s, nodes, false, None, Some(ty))?;
+            let element_parameter = matches!(ty, TypeName::Named(n)
+                if bound::element_parameter(self.project, owner, f, n)?);
+            if element_parameter {
+                term = term.into_element();
+            } else {
+                self.project_record_argument(owner, f, ty, &mut term, at)?;
+            }
             match (ty, &term) {
-                (TypeName::Named(t), Term::Int(_)) if t == "i64" => (),
-                (TypeName::Named(t), Term::Word(ty, _))
-                    if machine::unsigned(t).as_ref() == Some(ty) =>
+                // Growable mutable vectors need the place and effect checks below.
+                (_, arg)
+                    if (!p.mutable || record::vector_item(ty).is_none())
+                        && arg.matches_type(ty) =>
                 {
                     ()
                 }
-                (TypeName::Named(t), Term::Bool(_)) if t == "bool" => (),
-                (_, Term::CheckedInt { .. } | Term::Outcome { .. })
-                    if self.choice_type(owner, ty, at)? == term.choice() =>
+                (TypeName::Named(t), arg)
+                    if (f.generics.contains(&t.as_str())
+                        && (!p.mutable || !f.bounds.iter().any(|(param, _)| param == t))
+                        || !p.mutable && element_parameter)
+                        && let Some(actual) = arg.element_type() =>
                 {
-                    ()
+                    if !scope.bind_element(t, &actual) {
+                        return Err(problem("requires matching generic element types"));
+                    }
+                }
+                (TypeName::Named(t), Term::Abstract(receiver))
+                    if (p.reference || p.mutable) && f.generics.contains(&t.as_str()) =>
+                {
+                    if !scope.bind_element(t, &receiver.ty) || p.mutable && self.loop_depth != 0 {
+                        return Err(problem("requires a matching trait receiver outside a loop"));
+                    }
+                }
+                (TypeName::Named(t), Term::Record(_) | Term::Enum(_))
+                    if f.generics.contains(&t.as_str()) =>
+                {
+                    let actual = term.nominal_type(self.project, at)?;
+                    if !scope.bind_element(t, &record::element_key(self.project, &actual, at)?) {
+                        return Err(problem("requires matching generic element types"));
+                    }
+                    scope.concrete.insert(t.clone(), actual);
+                }
+                (_, Term::Record(record)) if !element_parameter => {
+                    if record::declaration(self.project, owner, ty, at)? != Some(record.decl)
+                        || !record.matches(self.project, owner, ty, f, scope)?
+                    {
+                        return Err(problem("requires a matching borrowed struct"));
+                    }
+                    // This includes receivers selected inside a match, where
+                    // the outer argument has no simple place name.
+                    if s.dirty.is_some() || record.identity.is_some() {
+                        self.invariants(scope, &term, Some(at))?;
+                    }
+                }
+                (_, Term::Enum(_)) => {
+                    let actual = term.nominal_type(self.project, at)?;
+                    if !record::match_parameters(self.project, owner, f, scope, [(ty, &actual)])? {
+                        return Err(problem("requires a matching enum"));
+                    }
                 }
                 (
                     TypeName::Applied {
@@ -181,25 +243,39 @@ impl Verifier<'_, '_> {
                         arguments,
                     },
                     Term::Seq(seq),
-                ) if constructor == "Vec" && (p.reference || p.mutable) => {
-                    let (Some(place), [TypeName::Named(t)]) = (place, arguments.as_slice()) else {
-                        return Err(problem(
-                            "requires a sequence binding with a named element type",
-                        ));
-                    };
-                    if f.generics.contains(&t.as_str()) {
-                        if !scope.bind_element(t, &seq.element)
-                            || (f.bounds.iter().any(|(n, _)| n == t)
-                                && seq.element != "i64"
-                                && !self.solver.orders.contains_key(&seq.element))
-                        {
-                            return Err(problem(
-                                "has an incompatible generic element type or order",
-                            ));
-                        }
-                    } else if t != &seq.element
-                        || (!matches!(t.as_str(), "i64" | "bool") && machine::unsigned(t).is_none())
+                ) if constructor == "Array"
+                    && let [item, TypeName::Named(n)] = arguments.as_slice()
+                    && let Some(Term::Word(Ty::Usize, len)) = scope.vars.get(n) =>
+                {
+                    if len != &seq.len
+                        || !self.match_sequence_item(owner, f, scope, item, &seq.element)?
                     {
+                        return Err(problem("requires a matching array element and length"));
+                    }
+                }
+                (
+                    _,
+                    Term::CheckedInt { .. } | Term::ElementOption { .. } | Term::Outcome { .. },
+                ) if self.choice_type(owner, ty, at)? == term.choice() => (),
+                (
+                    TypeName::Applied {
+                        constructor,
+                        arguments,
+                    },
+                    Term::Seq(seq),
+                ) if constructor == "Vec" && (p.reference || p.mutable) => {
+                    let (Some(place), [item]) = (place, arguments.as_slice()) else {
+                        return Err(problem("requires a sequence binding with one element type"));
+                    };
+                    if !self.match_sequence_item(owner, f, scope, item, &seq.element)? {
+                        if let TypeName::Named(t) = item
+                            && f.generics.contains(&t.as_str())
+                        {
+                            return Err(problem("has an incompatible generic element type"));
+                        }
+                        if self.solver.views.layout(&seq.element).is_some() {
+                            return Err(problem("requires matching record element types"));
+                        }
                         return Err(problem(&format!(
                             "cannot accept sequence elements of type {}",
                             seq.element
@@ -259,6 +335,7 @@ impl Verifier<'_, '_> {
         caller: &Function<'_>,
         s: &mut State,
         call: Direct<'_>,
+        types: &[TypeName],
     ) -> Result<Option<Term>, Diagnostic> {
         let at = call.at;
         let name = call.name;
@@ -271,6 +348,18 @@ impl Verifier<'_, '_> {
         let (_, f) = self.project.function(id);
         if !f.contract.active() {
             return Ok(None);
+        }
+        // A pure helper on unrelated arguments cannot see a half-updated
+        // receiver. Passing self (or a projection) across the call can.
+        if s.dirty.is_some()
+            && call.args.iter().any(|(_, nodes)| {
+                nodes.iter().any(|(node, _)|
+            matches!(node, Expr::Name(n) if n == "self")
+            || matches!(node, Expr::DottedName { name, .. } if name.starts_with("self::"))
+        )
+            })
+        {
+            self.restore_receiver(s)?;
         }
         let unsupported = |what: &str| {
             error(
@@ -287,8 +376,8 @@ impl Verifier<'_, '_> {
         if !f.return_origins.parameters().is_empty() {
             return Err(unsupported("borrowed results"));
         }
-        if !f.const_parameters.is_empty() {
-            return Err(unsupported("const parameters"));
+        if types.is_empty() && !f.const_parameters.is_empty() {
+            return Err(unsupported("inferred const parameters"));
         }
         if f.parameters.len() != call.args.len() {
             return Err(error(
@@ -300,21 +389,74 @@ impl Verifier<'_, '_> {
                 ),
             ));
         }
-        if f.bounds
-            .iter()
-            .any(|(_, bound)| !order::is_preorder(self.project, owner, bound, f.pos))
-        {
-            return Err(unsupported("trait bounds other than TotalPreorder"));
-        }
         let module = &self.project.modules[owner];
+        #[cfg(feature = "compiler")]
+        if self.owner == 0 && owner == 0 {
+            self.project.cfg.preview.record(at, f.name);
+        }
         verify(self.project, owner, f).map_err(|e| e.in_file(&module.source))?;
         let first = self.solver.mark();
         let mut scope = s.scope();
+        if !types.is_empty() {
+            self.bind_types(&mut scope, f, types, &s.type_bindings(), at)?;
+        }
         let writes = self.bind_call(caller, s, call, owner, f, &mut scope)?;
-        if scope.elements.len() != f.generics.len() {
+        // Check the bound on the actual item, whether supplied by a
+        // Vec<T>, a single T, or both. An order alone gives no identity.
+        for constraint @ (t, bound) in &f.bounds {
+            let id = self.project.trait_id(owner, bound, f.pos)?;
+            let actual = scope.elements.get(*t);
+            if order::is_preorder(self.project, owner, bound, f.pos)
+                && actual.is_some_and(|ty| ty == "i64" || self.solver.orders.contains_key(ty))
+            {
+                continue;
+            }
+            if self.project.contracts.borrow().equality_trait == Some(id)
+                && actual.is_some_and(|ty| self.equality_types.contains(ty))
+            {
+                continue;
+            }
+            let receiver = f.parameters.iter().find_map(|p| {
+                if matches!(&p.ty, Some(TypeName::Named(n)) if n == t)
+                    && let Term::Abstract(r) = &scope.vars[p.name]
+                {
+                    Some(r.clone())
+                } else {
+                    None
+                }
+            });
+            let Some(receiver) = receiver else {
+                return Err(unsupported("a trait bound not supplied by the caller"));
+            };
+            if bound.call_signature
+                || !receiver.supplies(self.project, owner, f, &mut scope, id, constraint)?
+            {
+                return Err(unsupported("a trait bound not supplied by the caller"));
+            }
+        }
+        if f.generics
+            .iter()
+            .any(|name| !scope.elements.contains_key(*name))
+        {
             return Err(unsupported("unresolved generic parameters"));
         }
 
+        self.apply_summary(s, scope, id, first, at, writes, caller)
+            .map(Some)
+    }
+
+    pub(super) fn apply_summary(
+        &mut self,
+        s: &mut State,
+        mut scope: State,
+        id: FunctionId,
+        first: usize,
+        at: Position,
+        writes: Vec<(&str, &str)>,
+        caller: &Function<'_>,
+    ) -> Result<Term, Diagnostic> {
+        let (owner, f) = self.project.function(id);
+        let name = f.name;
         let caller_owner = std::mem::replace(&mut self.owner, owner);
         let old = std::mem::take(&mut self.old);
         let implicit = self.implicit.take();
@@ -323,15 +465,30 @@ impl Verifier<'_, '_> {
         // A by-value parameter can be reassigned in the procedure. Its
         // final value is private, while old(p) still denotes the actual.
         // Allocate these symbols in declaration order for stable replay.
+        if matches!(id, FunctionId::Free(..) | FunctionId::Override(..))
+            && !self.project.cfg.planned(owner, f)
         {
             let session = self.project.contracts.borrow();
             let summary = session.verified(owner, f).unwrap();
-            if f.returns.is_some() && !summary.scalar_result {
-                return Err(unsupported("this result type"));
+            if f.returns.is_some()
+                && !summary.typed_result
+                && !matches!(&f.returns, Some(TypeName::Named(name))
+                    if bound::element_parameter(self.project, owner, f, name)? && scope.elements.contains_key(name))
+            {
+                return Err(error(
+                    at,
+                    format!("verified call to {name} does not support this result type"),
+                ));
             }
             for p in &f.parameters {
                 if !p.mutable && summary.reassigned.contains(p.name) {
-                    let t = self.input(&mut scope, p.ty.as_ref().unwrap(), at)?;
+                    // A generic callee can name its item differently from
+                    // the caller. Keep the actual type of the input.
+                    let t = if let Term::Element(ty, _) = &scope.vars[p.name] {
+                        Term::Element(ty.clone(), self.solver.fresh(Sort::Int))
+                    } else {
+                        self.result_input(&mut scope, f, p.ty.as_ref().unwrap(), at)?
+                    };
                     scope.vars.insert(p.name.into(), t);
                 }
             }
@@ -340,46 +497,61 @@ impl Verifier<'_, '_> {
         for (param, place) in writes {
             let mut output = scope.vars[param].clone();
             let first_fact = s.facts.len();
-            if self
-                .project
-                .contracts
-                .borrow()
-                .verified(owner, f)
-                .unwrap()
-                .resized
-                .contains(param)
-            {
-                if self.loop_depth != 0
-                    || caller.contract.slices.contains_key(place)
-                    || caller
-                        .contract
-                        .implicit
-                        .is_some_and(|(_, src)| src == place)
-                {
-                    return Err(error(
-                        at,
-                        "resizing call requires a growable Vec outside a loop",
-                    ));
+            if let Term::Abstract(receiver) = &output {
+                output = self.fresh_receiver(s, receiver, at)?;
+            } else if output.nominal().is_some() {
+                // A whole-value replacement can change every field, including
+                // vector lengths and the active variant. Preserve only its type.
+                let ty = output.nominal_type(self.project, at)?;
+                output = self.data_input(s, &ty, at)?;
+            } else {
+                let resized = if self.project.cfg.planned(owner, f) {
+                    // A placeholder promises no length preservation. Never
+                    // infer it from the particular write-backs in the table.
+                    f.parameters.iter().any(|p| {
+                        p.name == param && p.ty.as_ref().and_then(record::vector_item).is_some()
+                    })
+                } else {
+                    self.project
+                        .contracts
+                        .borrow()
+                        .verified(owner, f)
+                        .unwrap()
+                        .resized
+                        .contains(param)
+                };
+                if resized {
+                    if self.loop_depth != 0
+                        || caller.contract.slices.contains_key(place)
+                        || caller
+                            .contract
+                            .implicit
+                            .is_some_and(|(_, src)| src == place)
+                    {
+                        return Err(error(
+                            at,
+                            "resizing call requires a growable Vec outside a loop",
+                        ));
+                    }
+                    self.checked.resized.insert(place.into());
+                    self.solver.fresh_length(&mut output, &mut s.facts, at)?;
                 }
-                self.checked.resized.insert(place.into());
-                self.solver.fresh_length(&mut output, &mut s.facts, at)?;
+                self.solver
+                    .fresh_version(place, &mut output, &mut s.facts, at)?;
             }
-            self.solver
-                .fresh_version(place, &mut output, &mut s.facts, at)?;
             scope.facts.extend_from_slice(&s.facts[first_fact..]);
             outputs.push((param.into(), place.into(), output.clone()));
             scope.vars.insert(param.into(), output.clone());
             s.vars.insert(place.into(), output);
         }
-        // The result is a fresh value, even on successive calls with
-        // identical arguments. Only the checked postconditions relate it
-        // to the entry snapshot and the new versions of mutable arguments.
+        // A pure indexed query reads the receiver's current snapshot.
+        // Other results are fresh values constrained by the postconditions.
         let result = if let Some(ty) = &f.returns {
-            let first_fact = s.facts.len();
-            let term = self.input(s, ty, at)?;
+            let first_fact = scope.facts.len();
+            let term = self.call_result(&mut scope, id, f, ty, at)?;
             // The postcondition itself can index with result. Its bounds
             // must be checked with the same type facts as the caller gets.
-            scope.facts.extend_from_slice(&s.facts[first_fact..]);
+            s.facts.extend_from_slice(&scope.facts[first_fact..]);
             scope.vars.insert("result".into(), term.clone());
             Some(term)
         } else {
@@ -418,6 +590,6 @@ impl Verifier<'_, '_> {
             ensures,
         });
         self.checked.calls.insert(at, id);
-        Ok(Some(result.unwrap_or(Term::Unit)))
+        Ok(result.unwrap_or(Term::Unit))
     }
 }

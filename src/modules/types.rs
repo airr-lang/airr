@@ -107,7 +107,7 @@ impl<'a> Project<'a> {
 
     pub(super) fn validate_types(&self) -> Result<(), Diagnostic> {
         for (owner, module) in self.modules.iter().enumerate() {
-            for rule in &module.file.proof_impls {
+            for rule in module.proof_impls() {
                 self.validate_proof_impl(owner, rule).map_err(|e| {
                     Diagnostic::new("ProofError", rule.pos, format!("invalid proof impl: {e:#}"))
                         .in_file(&module.source)

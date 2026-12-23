@@ -74,6 +74,26 @@ pub(super) fn build(m: &mut Terms) -> Result<()> {
             ("Eq.symm" [1] int ("Int.sub" v2 v3) (pos v1) v0)));
     m.signature("AirR.Init.Int.extract", 0, &["?a", "?b", "h", "n"])?;
     m.signature("AirR.Init.Int.give", 0, &["?a", "?b", "n", "h"])?;
+    // For d = k + 1 and x = p - n, p + k*n = x + d*n is nonnegative.
+    // Divide that natural number, then subtract n from the quotient.
+    // The pair is Euclidean, even for a negative divisor. At zero the
+    // total mathematical operations return 0 and x respectively.
+    let zero = m.node(Expr::Nat("0".into()));
+    decl!(m, def "AirR.Int.shifted" [] [int nat] nat =>
+        ("Nat.add" ("AirR.Int.toNat" v1) ("Nat.mul" v0 ("AirR.Int.toNat" ("Int.neg" v1)))));
+    decl!(m, def "AirR.Int.quotSucc" [] [int nat] int =>
+        ("Int.sub" (pos ("Nat.div" ("AirR.Int.shifted" v1 v0) ("Nat.succ" v0)))
+            (pos ("AirR.Int.toNat" ("Int.neg" v1)))));
+    decl!(m, def "AirR.Int.remSucc" [] [int nat] int =>
+        (pos ("Nat.mod" ("AirR.Int.shifted" v1 v0) ("Nat.succ" v0))));
+    decl!(m, def "AirR.Int.ediv" [] [int int] int =>
+        ("Int.casesOn" [1] (fun [int] int) v0
+            (fun [nat] ("Nat.casesOn" [1] (fun [nat] int) v0 (pos zero) ("AirR.Int.quotSucc" v2)))
+            (fun [nat] ("Int.neg" ("AirR.Int.quotSucc" v2 v0)))));
+    decl!(m, def "AirR.Int.emod" [] [int int] int =>
+        ("Int.casesOn" [1] (fun [int] int) v0
+            (fun [nat] ("Nat.casesOn" [1] (fun [nat] int) v0 v2 ("AirR.Int.remSucc" v2)))
+            ("AirR.Int.remSucc" v1)));
     let minus = term!(m,("Neg.neg" [0] int "Int.instNegInt"));
     decl!(m, thm "Int.nonneg_or_nonneg_neg" [] [int] ("Or" (nn v0) (nn (minus v0))) =>
         ("Int.rec" [0] (fun [int] ("Or" (nn v0) (nn (minus v0))))

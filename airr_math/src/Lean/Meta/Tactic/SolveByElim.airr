@@ -1,26 +1,4 @@
-# Close the current goal by a local hypothesis, True.intro or reflexivity.
-pub const fn trivial(mut ctx: ProofContext) -> Result<Null, ProofError> {
-    target := ctx.get_main_target()?
-    match ctx.find_local_decl_with_type(target)? {
-        Some(h) => return ctx.close_main_goal(h.term()),
-        None => NULL,
-    }
-    let (a, b) = match target.as_eq() {
-        Ok(sides) => sides,
-        Err(_) => {
-            proof := ctx.mk_const("True::intro")?
-            if ctx.is_def_eq(target, ctx.infer_type(proof)?)? {
-                return ctx.close_main_goal(proof)
-            }
-            return ctx.fail("no matching local hypothesis")
-        },
-    }
-    if !ctx.is_def_eq(a, b)? {
-        return ctx.fail("no local proof and the sides are not definitionally equal")
-    }
-    proof := ctx.mk_eq_refl(a)?
-    ctx.close_main_goal(proof)
-}
+pub use std::proof::tactic::trivial
 
 const fn apply_and_solve(mut ctx: ProofContext, rule: Expr) -> Result<Null, ProofError> {
     ctx.apply(rule)?

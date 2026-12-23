@@ -4,7 +4,7 @@
 use super::*;
 use crate::check::{EntryGuards, GuardField};
 use crate::parser::{ConstLiteral, TypeName};
-use airr_proof_ir::vc::{Node, Sort, V};
+use airr_proof_ir::vc::{Node, Sort, V, float::Format};
 
 pub(super) fn entry(project: &Project<'_>, owner: usize, f: &Function<'_>) -> Option<String> {
     let c = &f.contract;
@@ -88,10 +88,20 @@ fn scalar(f: &Function<'_>, name: &str) -> Option<String> {
         name.into()
     };
     match p.ty.as_ref()? {
-        TypeName::Named(t) if matches!(t.as_str(), "i64" | "u8" | "usize" | "u64" | "u32") => {
+        TypeName::Named(t)
+            if matches!(t.as_str(), "i64" | "u8" | "u16" | "usize" | "u64" | "u32") =>
+        {
             Some(format!("({value} as i128)"))
         }
         TypeName::Named(t) if t == "bool" => Some(value),
+        TypeName::Named(t) if matches!(t.as_str(), "f32" | "f64") => {
+            let fmt = if t == "f32" { Format::F32 } else { Format::F64 };
+            let nan = fmt.infinity() + 1;
+            let mask = fmt.sign() - 1;
+            Some(format!(
+                "(if {value}.is_nan() {{ {nan}_i128 }} else if {value}.is_sign_negative() {{ {mask}_i128 - {value}.to_bits() as i128 }} else {{ {value}.to_bits() as i128 }})"
+            ))
+        }
         _ => None,
     }
 }
@@ -132,14 +142,26 @@ fn expression(
                 return None;
             };
             let p = f.parameters.get(arg)?;
-            if !matches!(&p.ty, Some(TypeName::Applied {constructor, arguments})
-                if constructor == "Vec" && matches!(&arguments[..], [TypeName::Named(n)]
-                    if matches!(n.as_str(), "i64" | "u8" | "u64" | "usize")))
-            {
+            let Some(TypeName::Applied {
+                constructor,
+                arguments,
+            }) = &p.ty
+            else {
+                return None;
+            };
+            let [TypeName::Named(n)] = arguments.as_slice() else {
+                return None;
+            };
+            if constructor != "Vec" {
                 return None;
             }
             let name = parameter_name(p.name)?;
-            format!("(*{name}.get({i}).expect(\"ContractError\") as i128)")
+            let cell = format!("{name}.get({i}).expect(\"ContractError\")");
+            match n.as_str() {
+                "i64" | "u8" | "u64" | "usize" => format!("(*{cell} as i128)"),
+                "f32" | "f64" => format!("({cell}.to_bits() as i128)"),
+                _ => return None,
+            }
         }
         Node::Var(_, Sort::Int | Sort::Bool) => {
             let (arg, field) = inputs.parameter(x)?;
@@ -164,6 +186,9 @@ fn expression(
                 }
             } else if matches!(field, GuardField::Scalar) {
                 scalar(f, p.name)?
+            } else if matches!(field, GuardField::FloatBits) {
+                let name = parameter_name(p.name)?;
+                format!("({name}.to_bits() as i128)")
             } else {
                 return None;
             }

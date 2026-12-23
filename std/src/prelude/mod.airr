@@ -25,6 +25,7 @@ pub use crate::list::List
 pub use crate::num::OverflowError
 pub use crate::num::I64Arithmetic
 pub use crate::num::UsizeArithmetic
+pub use crate::proof::aesop
 pub use crate::process::CommandExt
 pub use crate::process::ExitStatusExt
 pub use crate::thread::ThreadExt

@@ -142,10 +142,16 @@ impl Profiles {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Cfg {
     pub(crate) runtime: Runtime,
+    #[cfg(feature = "cpp-codegen")]
+    pub(crate) cpp: bool,
+    #[cfg(feature = "cpp-codegen")]
+    pub(crate) cpp_debug: bool,
     build_release: Option<bool>,
     debug_assertions: Option<bool>,
     #[cfg(feature = "compiler")]
     pub(crate) server: crate::server::Mode,
+    #[cfg(feature = "compiler")]
+    pub(crate) preview: crate::plan::Preview,
     pub(crate) single_file: bool,
     pub(crate) resident: bool,
     pub(crate) offline: bool,
@@ -186,6 +192,16 @@ pub struct Cfg {
 }
 
 impl Cfg {
+    pub(crate) fn planned(&self, owner: usize, f: &crate::parser::Function<'_>) -> bool {
+        #[cfg(feature = "compiler")]
+        return self.preview.planned(owner, f);
+        #[cfg(not(feature = "compiler"))]
+        {
+            let _ = (owner, f);
+            false
+        }
+    }
+
     pub(crate) fn single_file() -> Self {
         Self {
             single_file: true,
@@ -212,6 +228,15 @@ impl Cfg {
         self.runtime != Runtime::Native
     }
 
+    #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
+    pub(crate) fn keep_binding_names(&self) -> bool {
+        #[cfg(feature = "cpp-codegen")]
+        if self.cpp_debug {
+            return true;
+        }
+        self.is_ts()
+    }
+
     pub(crate) fn debug_assertions(&self) -> bool {
         self.debug_assertions.unwrap_or(cfg!(debug_assertions))
     }
@@ -220,6 +245,8 @@ impl Cfg {
         match (key, value) {
             ("test", None) => testing,
             ("debug_assertions", None) => self.debug_assertions(),
+            #[cfg(feature = "cpp-codegen")]
+            ("target_backend", Some(v)) if self.cpp => v == "cpp",
             ("target_backend", Some(v)) => v == if self.is_ts() { "ts" } else { "rust" },
             ("target_runtime", Some(v)) => v == self.runtime.name(),
             ("target_pointer_width", Some(v)) if self.is_ts() => v == "64",
@@ -449,6 +476,10 @@ impl Cfg {
     // cannot be supplied on the command line when replaying user flags.
     pub(crate) fn cache_flags(&self) -> Vec<String> {
         let mut flags = self.flags();
+        #[cfg(feature = "cpp-codegen")]
+        if self.cpp {
+            flags.push("target_backend=\"cpp\"".into());
+        }
         if self.is_ts() {
             flags.push(format!("target_runtime=\"{}\"", self.runtime.name()));
         }

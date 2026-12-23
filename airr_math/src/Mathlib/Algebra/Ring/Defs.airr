@@ -21,3 +21,71 @@ pub trait NonAssocSemiring: MulZeroOneClass + AddCommMonoidWithOne + NonUnitalNo
 pub trait Semiring: MonoidWithZero + NonAssocSemiring {}
 
 pub trait CommSemiring: Semiring + CommMonoid {}
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_distrib<R: Type(_)>(instance inst: std::proof::Mul<R>, instance inst1: std::proof::Add<R>, instance inst2: RightDistribClass<R>, a: R, b: R, c: R)
+    ensures (a + b) * c == a * c + b * c
+by {
+    exact(RightDistribClass::right_distrib(inst2, a, b, c))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_mul<R: Type(_)>(instance inst: std::proof::Mul<R>, instance inst1: std::proof::Add<R>, instance inst2: RightDistribClass<R>, a: R, b: R, c: R)
+    ensures (a + b) * c == a * c + b * c
+by {
+    exact(RightDistribClass::right_distrib(inst2, a, b, c))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_one_mul<α: Type(_)>(instance inst: std::proof::Add<α>, instance inst1: std::proof::MulOneClass<α>, instance inst2: RightDistribClass<α>, a: α, b: α)
+    ensures (a + 1) * b == a * b + b
+by {
+    rw(RightDistribClass::right_distrib(inst2, a, 1, b),
+        std::proof::MulOneClass::one_mul(inst1, b))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn distrib_three_right<R: Type(_)>(instance inst: std::proof::Mul<R>, instance inst1: std::proof::Add<R>, instance inst2: RightDistribClass<R>, a: R, b: R, c: R, d: R)
+    ensures (a + b + c) * d == a * d + b * d + c * d
+by {
+    rw(RightDistribClass::right_distrib(inst2, a + b, c, d),
+        RightDistribClass::right_distrib(inst2, a, b, d))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_distrib<R: Type(_)>(instance inst: std::proof::Mul<R>, instance inst1: std::proof::Add<R>, instance inst2: LeftDistribClass<R>, a: R, b: R, c: R)
+    ensures a * (b + c) == a * b + a * c
+by {
+    exact(LeftDistribClass::left_distrib(inst2, a, b, c))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_add<R: Type(_)>(instance inst: std::proof::Mul<R>, instance inst1: std::proof::Add<R>, instance inst2: LeftDistribClass<R>, a: R, b: R, c: R)
+    ensures a * (b + c) == a * b + a * c
+by {
+    exact(LeftDistribClass::left_distrib(inst2, a, b, c))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_add_one<α: Type(_)>(instance inst: std::proof::Add<α>, instance inst1: std::proof::MulOneClass<α>, instance inst2: LeftDistribClass<α>, a: α, b: α)
+    ensures a * (b + 1) == a * b + a
+by {
+    rw(LeftDistribClass::left_distrib(inst2, a, b, 1),
+        std::proof::MulOneClass::mul_one(inst1, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_one_add<α: Type(_)>(instance inst: std::proof::Add<α>, instance inst1: std::proof::MulOneClass<α>, instance inst2: LeftDistribClass<α>, a: α, b: α)
+    ensures a * (1 + b) == a + a * b
+by {
+    rw(LeftDistribClass::left_distrib(inst2, a, 1, b),
+        std::proof::MulOneClass::mul_one(inst1, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_add_mul<α: Type(_)>(instance inst: std::proof::Add<α>, instance inst1: std::proof::MulOneClass<α>, instance inst2: RightDistribClass<α>, a: α, b: α)
+    ensures (1 + a) * b == b + a * b
+by {
+    rw(RightDistribClass::right_distrib(inst2, 1, a, b),
+        std::proof::MulOneClass::one_mul(inst1, b))
+}

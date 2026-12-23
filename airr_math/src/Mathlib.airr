@@ -19,9 +19,21 @@ pub mod Algebra {
         pub mod Commute {
             pub mod Defs
         }
+        #[cfg(feature = "mathlib")]
+        pub mod Defs
         pub mod DivInvMonoid
         pub mod Monoid
         pub mod Nat {
+            pub mod Defs
+        }
+        #[cfg(feature = "mathlib")]
+        pub mod Semigroup
+        #[cfg(feature = "mathlib")]
+        pub mod Action {
+            pub mod Defs
+        }
+        #[cfg(feature = "mathlib")]
+        pub mod Semiconj {
             pub mod Defs
         }
     }
@@ -83,7 +95,11 @@ pub mod Data {
         pub mod Prod
         #[cfg(feature = "mathlib")]
         pub mod SymmDiff
+        #[cfg(feature = "mathlib")]
+        pub mod Function
     }
+    #[cfg(feature = "mathlib")]
+    pub mod Subtype
 }
 #[cfg(feature = "mathlib")]
 pub mod Logic {
@@ -93,6 +109,20 @@ pub mod Logic {
     }
 }
 pub mod Order {
+    #[cfg(feature = "mathlib")]
+    pub mod Lattice
+    #[cfg(feature = "mathlib")]
+    pub mod BoundedOrder {
+        pub mod Basic
+        pub mod Lattice
+    }
+    #[cfg(feature = "mathlib")]
+    pub mod Basic
+    #[cfg(feature = "mathlib")]
+    pub mod Defs {
+        pub mod PartialOrder
+        pub mod Lattice
+    }
     pub mod Monotone {
         pub mod Defs
     }

@@ -1,0 +1,17 @@
+use std::proof::rfl
+
+pub proof fn smul_eq_mul<α: Type(_)>(instance inst: std::proof::Mul<α>, a: α, b: α)
+    ensures std::proof::Mul::mul(inst, a, b) == a * b
+by { rfl() }
+
+pub proof fn vadd_eq_add<α: Type(_)>(instance inst: std::proof::Add<α>, a: α, b: α)
+    ensures std::proof::Add::add(inst, a, b) == a + b
+by { rfl() }
+
+pub proof fn one_smul(M: Type(_), implicit α: Type(_), instance inst: std::proof::Monoid<M>, instance action: MulAction<M, α>, b: α)
+    ensures smul(1, b) == b
+by { exact(MulAction::one_smul(action, b)) }
+
+pub proof fn smul_smul<M: Type(_), α: Type(_)>(instance inst: std::proof::Monoid<M>, instance action: MulAction<M, α>, a₁: M, a₂: M, b: α)
+    ensures smul(a₁, smul(a₂, b)) == smul(a₁ * a₂, b)
+by { exact(Eq::symm(SemigroupAction::mul_smul(MulAction::toSemigroupAction(action), a₁, a₂, b))) }

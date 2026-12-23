@@ -9,6 +9,30 @@ pub trait PartialEq {
 }
 pub trait Eq {}
 
+# A successful comparison must identify the whole value. In particular,
+# two records matching on a sort key alone need not be equal.
+pub trait LawfulEq {
+    fn beq(ref self, ref other: Self) -> bool
+
+    proof fn eq_iff(a: Self, b: Self)
+        ensures a.beq(b) <-> a == b
+}
+
+impl LawfulEq for i64 {
+    fn beq(ref self, ref other: i64) -> bool { self == other }
+    proof fn eq_iff(a: Self, b: Self) by { auto() }
+}
+
+impl LawfulEq for bool {
+    fn beq(ref self, ref other: bool) -> bool { self == other }
+    proof fn eq_iff(a: Self, b: Self) by { auto() }
+}
+
+impl LawfulEq for u8 {
+    fn beq(ref self, ref other: u8) -> bool { self == other }
+    proof fn eq_iff(a: Self, b: Self) by { auto() }
+}
+
 #[derive(PartialEq, Eq, Hash)]
 pub enum Ordering { Less, Equal, Greater }
 pub use self::Ordering::Less

@@ -6,3 +6,1498 @@ by {
     rw(assoc(a, b, add(c, d)), assoc(b, c, d).symm(), comm(b, c),
         assoc(c, b, d), assoc(a, c, add(b, d)))
 }
+
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Semigroup::{
+    add_left_cancel_iff, add_right_cancel_iff, mul_left_cancel_iff, mul_right_cancel_iff
+}
+
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Monoid::{left_inv_eq_right_inv, left_neg_eq_right_neg}
+
+#[cfg(feature = "mathlib")]
+use crate::Init::Core::eq_comm
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Basic::Logic::Basic::Iff
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Defs::{
+    add_neg_cancel, add_neg_cancel_comm_assoc, add_neg_cancel_left, add_neg_cancel_right,
+    add_sub_cancel_right, div_mul_cancel, div_self_prime, inv_mul_cancel, inv_mul_cancel_left,
+    inv_mul_cancel_right, mul_div_cancel_right, mul_inv_cancel, mul_inv_cancel_comm_assoc,
+    mul_inv_cancel_left, mul_inv_cancel_right, neg_add_cancel, neg_add_cancel_left,
+    neg_add_cancel_right, sub_add_cancel, sub_self
+}
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::DivInvMonoid::{
+    add_sub_assoc, div_eq_mul_inv, eq_inv_of_mul_eq_one_left, eq_neg_of_add_eq_zero_left,
+    inv_eq_of_mul_eq_one_right, inv_inv, inv_one, mul_div_assoc, mul_inv_rev, neg_add_rev,
+    neg_eq_of_add_eq_zero_right, neg_neg, neg_zero, one_div, sub_eq_add_neg
+}
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Monoid::{add_zero, mul_one, one_mul, zero_add}
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Semigroup::{add_assoc, add_comm, mul_assoc, mul_comm}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_left_comm<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G)
+    ensures a * (b * c) == b * (a * c)
+by { rw(mul_assoc.symm(), mul_comm(a), mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_left_comm<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G)
+    ensures a + (b + c) == b + (a + c)
+by { rw(add_assoc.symm(), add_comm(a), add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_right_comm<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G)
+    ensures a + b + c == a + c + b
+by { rw(add_assoc, add_comm(b), add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_add_add_comm_prime<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G, d: G)
+    ensures a + b + c + d == a + c + b + d
+by { rw(add_right_comm(a, b, c)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_rotate<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G)
+    ensures a + b + c == b + c + a
+by { simp_only(add_left_comm, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_rotate_prime<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G)
+    ensures a + (b + c) == b + (c + a)
+by { simp_only(add_left_comm, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_one_iff_eq_one_of_mul_eq_one<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, implicit a: M, implicit b: M)
+    requires h: a * b == 1
+    ensures (a == 1) <-> (b == 1)
+by {
+    apply(Iff::intro)
+    intro(eq)
+    rw(eq, std::proof::MulOneClass::one_mul(inst, b), at = h)
+    exact(h)
+    intro(eq1)
+    rw(eq1, std::proof::MulOneClass::mul_one(inst, a), at = h)
+    exact(h)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_zero_iff_eq_zero_of_add_eq_zero<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, implicit a: M, implicit b: M)
+    requires h: a + b == 0
+    ensures (a == 0) <-> (b == 0)
+by {
+    apply(Iff::intro)
+    intro(eq)
+    rw(eq, std::proof::AddZeroClass::zero_add(inst, b), at = h)
+    exact(h)
+    intro(eq1)
+    rw(eq1, std::proof::AddZeroClass::add_zero(inst, a), at = h)
+    exact(h)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_mul_comm<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G, d: G)
+    ensures a * b * (c * d) == a * c * (b * d)
+by { simp_only(mul_left_comm, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_right_comm<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G)
+    ensures a * b * c == a * c * b
+by { rw(mul_assoc, mul_comm(b), mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_mul_comm_prime<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G, d: G)
+    ensures a * b * c * d == a * c * b * d
+by { rw(mul_right_comm(a, b, c)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_rotate<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G)
+    ensures a * b * c == b * c * a
+by { simp_only(mul_left_comm, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_rotate_prime<G: Type(_)>(instance inst: CommSemigroup<G>, a: G, b: G, c: G)
+    ensures a * (b * c) == b * (c * a)
+by { simp_only(mul_left_comm, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_zero<G: Type(_)>(instance inst: SubNegZeroMonoid<G>, a: G)
+    ensures a - 0 == a
+by { rw(sub_eq_add_neg, neg_zero, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a b: G)
+    ensures (a - b == 0) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(sub_add_cancel(a, b).symm(), h, zero_add)
+    intro(e)
+    rw(e, sub_self)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_zero_of_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a b: G)
+    requires h: a == b
+    ensures a - b == 0
+by { exact(Iff::mpr(sub_eq_zero, h)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_ne_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a b: G)
+    ensures !(a - b == 0) <-> !(a == b)
+by {
+    apply(Iff::intro)
+    intro(h, f)
+    exact(h(Iff::mpr(sub_eq_zero, f)))
+    intro(e, g)
+    exact(e(Iff::mp(sub_eq_zero, g)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_iff_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    ensures (a - b == c) <-> (a == c + b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(sub_add_cancel(a, b).symm(), h)
+    intro(e)
+    rw(e, add_sub_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_inj<G: Type(_)>(instance inst: InvolutiveNeg<G>, implicit a b: G)
+    ensures (-a == -b) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(a).symm(), h, neg_neg)
+    intro(e)
+    rw(e)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_iff_eq_neg<G: Type(_)>(instance inst: InvolutiveNeg<G>, implicit a b: G)
+    ensures (-a == b) <-> (a == -b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(a).symm(), h)
+    intro(e)
+    rw(e, neg_neg)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_neg_of_add_eq_zero_right<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: a + b == 0
+    ensures b == -a
+by { exact(Eq::symm(neg_eq_of_add_eq_zero_right(h))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_neg_eq_add<α: Type(_)>(instance inst: SubtractionMonoid<α>, a b: α)
+    ensures a - -b == a + b
+by { rw(sub_eq_add_neg, neg_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_sub<α: Type(_)>(instance inst: SubtractionMonoid<α>, a b: α)
+    ensures -(a - b) == b - a
+by { rw(sub_eq_add_neg, neg_add_rev, neg_neg, sub_eq_add_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_zero<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α)
+    ensures (-a == 0) <-> (a == 0)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(neg_neg(a).symm(), h)
+    apply(neg_eq_of_add_eq_zero_right)
+    rw(add_zero)
+    intro(e)
+    rw(e)
+    apply(neg_eq_of_add_eq_zero_right)
+    rw(add_zero)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_ne_zero<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α)
+    ensures !(-a == 0) <-> !(a == 0)
+by {
+    apply(Iff::intro)
+    intro(h, f)
+    exact(h(Iff::mpr(neg_eq_zero, f)))
+    intro(e, g)
+    exact(e(Iff::mp(neg_eq_zero, g)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_of_sub_eq_zero<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: a - b == 0
+    ensures a == b
+by {
+    rw(sub_eq_add_neg, at = h)
+    rw(neg_neg(a).symm(), neg_eq_of_add_eq_zero_right(h), neg_neg)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_ne_zero_of_ne<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: !(a == b)
+    ensures !(a - b == 0)
+by { intro(hx) exact(h(eq_of_sub_eq_zero(hx))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_sub_iff_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    ensures (a == b - c) <-> (a + c == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, sub_add_cancel)
+    intro(e)
+    rw(e.symm(), add_sub_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_sub_of_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    requires h: a + c == b
+    ensures a == b - c
+by { rw(h.symm(), add_sub_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_of_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    requires h: a == c + b
+    ensures a - b == c
+by { rw(h, add_sub_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_of_sub_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    requires h: a - c == b
+    ensures a == b + c
+by { rw(h.symm(), sub_add_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_of_eq_sub<G: Type(_)>(instance inst: AddGroup<G>, implicit a b c: G)
+    requires h: a == c - b
+    ensures a + b == c
+by { rw(h, sub_add_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_neg_add<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures a - b == -b + a
+by { rw(sub_eq_add_neg, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_cancel_left<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a + b - a == b
+by { rw(sub_eq_neg_add, neg_add_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_cancel<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a + (b - a) == b
+by { rw(add_sub_assoc.symm(), add_sub_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_add_sub_cancel<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures a + c + (b - c) == a + b
+by { rw(add_assoc, add_sub_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_comm_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b + c == a + (c - b)
+by { simp_only(sub_eq_add_neg, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_of_eq_sub_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == c - a
+    ensures a + b == c
+by { rw(h, sub_eq_add_neg, add_comm(c), add_neg_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_zero_iff_eq_neg<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a + b == 0) <-> (a == -b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(eq_neg_of_add_eq_zero_left(h))
+    intro(e)
+    rw(e, neg_add_cancel)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_zero_iff_neg_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a + b == 0) <-> (-a == b)
+by { rw(add_eq_zero_iff_eq_neg, neg_eq_iff_eq_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_neg_eq_iff_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a + -b == c) <-> (a == c + b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm(), neg_add_cancel_right)
+    intro(e)
+    rw(e, add_neg_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_neg_eq_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a + -b == 0) <-> (a == b)
+by { rw(add_eq_zero_iff_eq_neg, neg_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub<G: Type(_)>(instance inst: SubNegMonoid<G>, a: G, b: G, c: G)
+    ensures a + (b - c) == a + b - c
+by { rw(sub_eq_add_neg, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_add_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a + b - (c + d) == a - c + (b - d)
+by { simp_only(sub_eq_add_neg, neg_add_rev, add_assoc, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_add_left_eq_sub<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures c + a - (c + b) == a - b
+by { simp_only(sub_eq_add_neg, neg_add_rev, add_assoc, add_neg_cancel_comm_assoc, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_eq_sub_sub_swap<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α, c: α)
+    ensures a - (b + c) == a - c - b
+by { rw(sub_eq_add_neg, neg_add_rev, sub_eq_add_neg, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_add_right_eq_sub<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G, c: G)
+    ensures a + c - (b + c) == a - b
+by { rw(sub_add_eq_sub_sub_swap, add_sub_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_right_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a + b - c == a - c + b
+by { simp_only(sub_eq_add_neg, add_assoc, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b + c == a - (b - c)
+by { simp_only(sub_eq_add_neg, neg_add_rev, neg_neg, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_sub_cancel<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures a + b - (a - c) == b + c
+by { rw(sub_add.symm(), add_sub_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_neg_iff_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == b + -c) <-> (a + c == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, neg_add_cancel_right)
+    intro(e)
+    rw(e.symm(), add_neg_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_of_sub_eq_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a - b == c
+    ensures a == b + c
+by { rw(h.symm(), sub_eq_add_neg, add_left_comm, add_neg_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_neg_add_iff_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == -b + c) <-> (b + a == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, add_neg_cancel_left)
+    intro(e)
+    rw(e.symm(), neg_add_cancel_left)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_neg_iff_add_eq_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a == -b) <-> (a + b == 0)
+by { exact(Iff::symm(add_eq_zero_iff_eq_neg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_sub_iff_add_eq_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == b - c) <-> (c + a == b)
+by { rw(eq_sub_iff_add_eq, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_sub_of_add_eq_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: c + a == b
+    ensures a == b - c
+by { rw(h.symm(), add_comm(c), sub_eq_add_neg, add_assoc, add_neg_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -(a + b) == -a + -b
+by { rw(neg_add_rev, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_prime<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -(a + b) == -a - b
+by { rw(neg_add_rev, add_comm, sub_eq_add_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_eq_iff_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (-a + b == c) <-> (b == a + c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm(), add_neg_cancel_left)
+    intro(e)
+    rw(e, neg_add_cancel_left)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_eq_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -a + b == b - a
+by { rw(add_comm, sub_eq_add_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_eq_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (-a + b == 0) <-> (a == b)
+by { rw(add_eq_zero_iff_eq_neg, neg_inj) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_iff_add_eq_zero<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (-a == b) <-> (a + b == 0)
+by { exact(Iff::symm(add_eq_zero_iff_neg_eq)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_sub_prime<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -(a - b) == -a - -b
+by { simp_only(sub_eq_add_neg, neg_add_rev, neg_neg, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_sub_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -a - b == -b - a
+by { rw(sub_eq_add_neg, sub_eq_add_neg, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_sub_left<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α)
+    ensures -a - b == -(b + a)
+by { rw(sub_eq_add_neg, neg_add_rev) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_sub_neg<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -a - -b == b - a
+by { simp_only(sub_eq_add_neg, neg_neg, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_add_cancel<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures a - c + (b + c) == a + b
+by { rw(add_left_comm, sub_add_cancel, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_cancel_left<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a - (a + b) == -b
+by { rw(neg_sub(a + b, a).symm(), add_sub_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_cancel_right<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G)
+    ensures a - (b + a) == -b
+by { rw(neg_sub(b + a, a).symm(), add_sub_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b + c == c - b + a
+by { simp_only(sub_eq_add_neg, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_eq_add_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b + c == a + c - b
+by { rw(sub_eq_add_neg, add_comm, add_left_comm, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_eq_sub_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - (b + c) == a - b - c
+by { rw(sub_eq_add_neg, neg_add_rev, add_comm(-c), sub_eq_add_neg, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_sub_cancel<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G, c: G)
+    ensures a - b + (b - c) == a - c
+by { rw(add_sub_assoc.symm(), sub_add_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_sub_cancel_prime<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures a - b + (c - a) == c - b
+by {
+    rw(add_comm)
+    exact(sub_add_sub_cancel(c, a, b))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_sub_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a - b + (c - d) == a + c - (b + d)
+by { simp_only(sub_eq_add_neg, add_assoc, neg_add_rev, add_left_comm, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_iff_eq_add_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a - b == c) <-> (a == b + c)
+by { rw(sub_eq_iff_eq_add, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_iff_comm<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a - b == c) <-> (a - c == b)
+by { rw(sub_eq_iff_eq_add_prime, sub_eq_iff_eq_add) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_sub_iff_sub_eq_sub<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G, implicit d: G)
+    ensures (a - b == c - d) <-> (a - c == b - d)
+by { rw(sub_eq_iff_eq_add, sub_add_eq_add_sub, sub_eq_iff_eq_add_prime, add_sub_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_right_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b - c == a - c - b
+by { simp_only(sub_eq_add_neg, add_assoc, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - b - c == a - (b + c)
+by { simp_only(sub_eq_add_neg, add_assoc, neg_add_rev, add_comm(-c)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_self<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a - (a - b) == b
+by { rw(sub_eq_add_neg, sub_eq_add_neg, neg_add_rev, neg_neg, add_neg_cancel_comm_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_cancel<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a - (a - b) == b
+by { exact(sub_sub_self(a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_cancel_left<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a - b - a == -b
+by { simp_only(sub_eq_add_neg, add_neg_cancel_left, add_comm, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_eq_add_sub<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α, c: α)
+    ensures a - (b - c) == a + c - b
+by { rw(sub_eq_add_neg, sub_eq_add_neg, neg_add_rev, neg_neg, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_sub_cancel_left<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G, c: G)
+    ensures c - a - (c - b) == b - a
+by { rw(neg_sub(b, c).symm(), sub_neg_eq_add, add_comm, sub_add_sub_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_sub_cancel_right<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G, c: G)
+    ensures a - c - (b - c) == a - b
+by { rw(neg_sub(c, b).symm(), sub_neg_eq_add, sub_add_sub_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_sub_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a - b - (c - d) == a - c - (b - d)
+by { simp_only(sub_eq_add_neg, neg_add_rev, neg_neg, add_assoc, add_left_comm, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_sub_sub_eq<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a - b - (c - d) == a + d - (b + c)
+by { simp_only(sub_eq_add_neg, neg_add_rev, neg_neg, add_assoc, add_left_comm, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_div<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α)
+    ensures inv(a / b) == b / a
+by { rw(div_eq_mul_inv, mul_inv_rev, inv_inv, div_eq_mul_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b / c == a / (b * c)
+by { simp_only(div_eq_mul_inv, mul_assoc, mul_inv_rev, mul_comm(inv(c))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_div_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a / b / (c / d) == a / c / (b / d)
+by { simp_only(div_eq_mul_inv, mul_inv_rev, inv_inv, mul_assoc, mul_left_comm, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_div_eq<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a / b / (c / d) == a * d / (b * c)
+by { simp_only(div_eq_mul_inv, mul_inv_rev, inv_inv, mul_assoc, mul_left_comm, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_eq_mul_div<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α, c: α)
+    ensures a / (b / c) == a * c / b
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_inv_rev, inv_inv, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_inj<G: Type(_)>(instance inst: InvolutiveInv<G>, implicit a: G, implicit b: G)
+    ensures (inv(a) == inv(b)) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(inv_inv(a).symm(), h, inv_inv)
+    intro(e)
+    rw(e)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_div_iff_comm<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α, c: α, implicit d: α)
+    ensures (a / b == c / d) <-> (b / a == d / c)
+by { rw(inv_inj.symm(), inv_div, inv_div) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_inv_mul<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures a / b == inv(b) * a
+by { rw(div_eq_mul_inv, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_mul_one_div<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G)
+    ensures a / b == a * (1 / b)
+by { rw(div_eq_mul_inv, one_div) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_inv_eq_mul<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α)
+    ensures a / inv(b) == a * b
+by { rw(div_eq_mul_inv, inv_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b * c == a / (b / c)
+by { simp_only(div_eq_mul_inv, mul_inv_rev, inv_inv, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b * c == c / b * a
+by { simp_only(div_eq_mul_inv, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_div_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a / b * (c / d) == a * c / (b * d)
+by { simp_only(div_eq_mul_inv, mul_assoc, mul_inv_rev, mul_left_comm, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_eq_div_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / (b * c) == a / b / c
+by { rw(div_eq_mul_inv, mul_inv_rev, mul_comm(inv(c)), div_eq_mul_inv, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_eq_div_div_swap<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α, c: α)
+    ensures a / (b * c) == a / c / b
+by { rw(div_eq_mul_inv, mul_inv_rev, div_eq_mul_inv, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_eq_div_mul_one_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / (b * c) == a / b * (1 / c)
+by { rw(div_eq_mul_inv, mul_inv_rev, mul_comm(inv(c)), div_eq_mul_inv, div_eq_mul_inv, one_mul, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_eq_mul_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b * c == a * c / b
+by { rw(div_eq_mul_inv, mul_comm, mul_left_comm, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_of_div_eq_one<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: a / b == 1
+    ensures a == b
+by {
+    rw(div_eq_mul_inv, at = h)
+    rw(inv_inv(a).symm(), inv_eq_of_mul_eq_one_right(h), inv_inv)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_ne_one_of_ne<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires arg: !(a == b)
+    ensures !(a / b == 1)
+by { intro(hx) exact(arg(eq_of_div_eq_one(hx))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_one<G: Type(_)>(instance inst: DivInvOneMonoid<G>, a: G)
+    ensures a / 1 == a
+by { rw(div_eq_mul_inv, inv_one, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_right_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b / c == a / c / b
+by { simp_only(div_eq_mul_inv, mul_assoc, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_inv_of_mul_eq_one_right<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: a * b == 1
+    ensures b == inv(a)
+by { exact(Eq::symm(inv_eq_of_mul_eq_one_right(h))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_one_div_of_mul_eq_one_left<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: b * a == 1
+    ensures b == 1 / a
+by { rw(eq_inv_of_mul_eq_one_left(h), one_div) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_one_div_of_mul_eq_one_right<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: a * b == 1
+    ensures b == 1 / a
+by { rw(eq_inv_of_mul_eq_one_right(h), one_div) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_div_prime<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a / b) == inv(a) / inv(b)
+by { simp_only(div_eq_mul_inv, mul_inv_rev, inv_inv, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_div_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a) / b == inv(b) / a
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_div_inv<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a) / inv(b) == b / a
+by { simp_only(div_eq_mul_inv, inv_inv, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_div_left<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α)
+    ensures inv(a) / b == inv(b * a)
+by { rw(div_eq_mul_inv, mul_inv_rev) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_iff_eq_inv<G: Type(_)>(instance inst: InvolutiveInv<G>, implicit a: G, implicit b: G)
+    ensures (inv(a) == b) <-> (a == inv(b))
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(inv_inv(a).symm(), h)
+    intro(e)
+    rw(e, inv_inv)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_one<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α)
+    ensures (inv(a) == 1) <-> (a == 1)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(inv_inv(a).symm(), h)
+    apply(inv_eq_of_mul_eq_one_right)
+    rw(mul_one)
+    intro(e)
+    rw(e)
+    apply(inv_eq_of_mul_eq_one_right)
+    rw(mul_one)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_inv_div_inv<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(inv(a) / inv(b)) == a / b
+by { simp_only(div_eq_mul_inv, inv_inv, mul_inv_rev, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_mul_prime<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a * b) == inv(a) / b
+by { rw(mul_inv_rev, mul_comm, div_eq_mul_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_mul_eq_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a) * b == b / a
+by { rw(mul_comm, div_eq_mul_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_ne_one<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α)
+    ensures !(inv(a) == 1) <-> !(a == 1)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(f)
+    exact(h(Iff::mpr(inv_eq_one, f)))
+    intro(e)
+    intro(g)
+    exact(e(Iff::mp(inv_eq_one, g)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_comm_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a / b * c == a * (c / b)
+by { simp_only(div_eq_mul_inv, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G, c: G)
+    ensures a * (b / c) == a * b / c
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_assoc_prime<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G, c: G)
+    ensures a * (b / c) == a * b / c
+by { exact(Eq::symm(mul_div_assoc(a, b, c))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_left_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a * (b / c) == b * (a / c)
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_mul_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α, d: α)
+    ensures a * b / (c * d) == a / c * (b / d)
+by { simp_only(div_eq_mul_inv, mul_inv_rev, mul_assoc, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_right_comm<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a * b / c == a / c * b
+by { simp_only(div_eq_mul_inv, mul_assoc, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures inv(a * b) == inv(a) * inv(b)
+by { rw(mul_inv_rev, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_one_div<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, x: G, y: G)
+    ensures x * (1 / y) == x / y
+by { rw(div_eq_mul_inv, one_mul, div_eq_mul_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_div<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α)
+    ensures 1 / (a / b) == b / a
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_inv_rev, inv_inv, one_mul, div_eq_mul_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_mul_eq_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures 1 / a * b == b / a
+by { simp_only(div_eq_mul_inv, one_mul, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_mul_one_div<α: Type(_)>(instance inst: DivisionCommMonoid<α>, a: α, b: α)
+    ensures 1 / a * (1 / b) == 1 / (a * b)
+by { simp_only(div_eq_mul_inv, one_mul, mul_inv_rev, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_mul_one_div_rev<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α, b: α)
+    ensures 1 / a * (1 / b) == 1 / (b * a)
+by { simp_only(div_eq_mul_inv, one_mul, mul_inv_rev) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_one<G: Type(_)>(instance inst: DivInvOneMonoid<G>)
+    ensures 1 / 1 == 1
+by { exact(div_one(1)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div_one_div<α: Type(_)>(instance inst: DivisionMonoid<α>, a: α)
+    ensures 1 / (1 / a) == a
+by { simp_only(div_eq_mul_inv, one_mul, inv_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_self_prime<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a / (a / b) == b
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_inv_rev, inv_inv, mul_inv_cancel_comm_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_cancel<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a / (a / b) == b
+by { exact(div_div_self_prime(a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_cancel_left<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a / b / a == inv(b)
+by { simp_only(div_eq_mul_inv, mul_inv_cancel_left, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_div_cancel<G: Type(_)>(instance inst: Group<G>, a: G, b: G, c: G)
+    ensures a / b * (b / c) == a / c
+by { rw(mul_div_assoc.symm(), div_mul_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_div_cancel_left<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures c / a / (c / b) == b / a
+by { rw(inv_div(b, c).symm(), div_inv_eq_mul, mul_comm, div_mul_div_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_div_div_cancel_right<G: Type(_)>(instance inst: Group<G>, a: G, b: G, c: G)
+    ensures a / c / (b / c) == a / b
+by { rw(inv_div(c, b).symm(), div_inv_eq_mul, div_mul_div_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv_eq_iff_eq_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a * inv(b) == c) <-> (a == c * b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm(), inv_mul_cancel_right)
+    intro(e)
+    rw(e, mul_inv_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_iff_eq_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a / b == c) <-> (a == c * b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(div_mul_cancel(a, b).symm(), h)
+    intro(e)
+    rw(e, mul_div_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_iff_eq_mul_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a / b == c) <-> (a == b * c)
+by { rw(div_eq_iff_eq_mul, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_div_iff_div_eq_div<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G, implicit d: G)
+    ensures (a / b == c / d) <-> (a / c == b / d)
+by { rw(div_eq_iff_eq_mul, div_mul_eq_mul_div, div_eq_iff_eq_mul_prime, mul_div_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_iff_comm<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a / b == c) <-> (a / c == b)
+by { rw(div_eq_iff_eq_mul_prime, div_eq_iff_eq_mul) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_of_eq_mul_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == b * c
+    ensures a / b == c
+by { rw(h, div_eq_mul_inv, mul_comm(b * c), inv_mul_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_of_eq_mul_prime_prime<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c * b
+    ensures a / b == c
+by { rw(h, mul_div_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a / b == 1) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(div_mul_cancel(a, b).symm(), h, one_mul)
+    intro(e)
+    rw(e, div_self_prime)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_cancel_left<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a * b / a == b
+by { rw(div_eq_inv_mul, inv_mul_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_cancel_left<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a / (a * b) == inv(b)
+by { rw(inv_div(a * b, a).symm(), mul_div_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_cancel_right<G: Type(_)>(instance inst: Group<G>, a: G, b: G)
+    ensures a / (b * a) == inv(b)
+by { rw(inv_div(b * a, a).symm(), mul_div_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_div_cancel_prime<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures a / b * (c / a) == c / b
+by {
+    rw(mul_comm)
+    exact(div_mul_div_cancel(c, a, b))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_mul_mul_cancel<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures a / c * (b * c) == a * b
+by { rw(mul_left_comm, div_mul_cancel, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_ne_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures !(a / b == 1) <-> !(a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(f)
+    exact(h(Iff::mpr(div_eq_one, f)))
+    intro(e)
+    intro(g)
+    exact(e(Iff::mp(div_eq_one, g)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_inv_iff_mul_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == b * inv(c)) <-> (a * c == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, inv_mul_cancel_right)
+    intro(e)
+    rw(e.symm(), mul_inv_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_div_iff_mul_eq_prime<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == b / c) <-> (a * c == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, div_mul_cancel)
+    intro(e)
+    rw(e.symm(), mul_div_cancel_right)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_div_iff_mul_eq_prime_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == b / c) <-> (c * a == b)
+by { rw(eq_div_iff_mul_eq_prime, mul_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_div_of_mul_eq_prime<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a * c == b
+    ensures a == b / c
+by { rw(h.symm(), mul_div_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_div_of_mul_eq_prime_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: c * a == b
+    ensures a == b / c
+by { rw(h.symm(), mul_comm(c), div_eq_mul_inv, mul_assoc, mul_inv_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_one_iff_eq_inv<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a * b == 1) <-> (a == inv(b))
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(eq_inv_of_mul_eq_one_left(h))
+    intro(e)
+    rw(e, inv_mul_cancel)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_inv_iff_mul_eq_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a == inv(b)) <-> (a * b == 1)
+by { exact(Iff::symm(mul_eq_one_iff_eq_inv)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_inv_mul_iff_mul_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a == inv(b) * c) <-> (b * a == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h, mul_inv_cancel_left)
+    intro(e)
+    rw(e.symm(), inv_mul_cancel_left)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_inv_mul_of_mul_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b * a == c
+    ensures a == inv(b) * c
+by { rw(h.symm(), inv_mul_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_inv_of_mul_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a * c == b
+    ensures a == b * inv(c)
+by { rw(h.symm(), mul_assoc, mul_inv_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_of_div_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a / c == b
+    ensures a == b * c
+by { rw(h.symm(), div_mul_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_of_div_eq_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a / b == c
+    ensures a == b * c
+by { rw(h.symm(), div_eq_mul_inv, mul_left_comm, mul_inv_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_of_inv_mul_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: inv(b) * a == c
+    ensures a == b * c
+by { rw(h.symm(), mul_inv_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_mul_of_mul_inv_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a * inv(c) == b
+    ensures a == b * c
+by { rw(h.symm(), mul_assoc, inv_mul_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_one_iff_inv_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a * b == 1) <-> (inv(a) == b)
+by { rw(mul_eq_one_iff_eq_inv, inv_eq_iff_eq_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_iff_mul_eq_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (inv(a) == b) <-> (a * b == 1)
+by { exact(Iff::symm(mul_eq_one_iff_inv_eq)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_mul_eq_iff_eq_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (inv(a) * b == c) <-> (b == a * c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm(), mul_inv_cancel_left)
+    intro(e)
+    rw(e, inv_mul_cancel_left)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_mul_eq_of_eq_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == a * c
+    ensures inv(a) * b == c
+by { rw(h, inv_mul_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_mul_eq_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (inv(a) * b == 1) <-> (a == b)
+by { rw(mul_eq_one_iff_eq_inv, inv_inj) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_cancel<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a * (b / a) == b
+by { rw(mul_div_assoc.symm(), mul_div_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_div_cancel<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures a * b / (a / c) == b * c
+by { rw(div_mul.symm(), mul_div_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_mul_left_eq_div<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures c * a / (c * b) == a / b
+by { simp_only(div_eq_mul_inv, mul_inv_rev, mul_assoc, mul_inv_cancel_comm_assoc, mul_comm, mul_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_mul_right_eq_div<G: Type(_)>(instance inst: Group<G>, a: G, b: G, c: G)
+    ensures a * c / (b * c) == a / b
+by { rw(div_mul_eq_div_div_swap, mul_div_cancel_right) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_of_eq_div<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c / b
+    ensures a * b == c
+by { rw(h, div_mul_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_of_eq_div_prime<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == c / a
+    ensures a * b == c
+by { rw(h, div_eq_mul_inv, mul_comm(c), mul_inv_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_of_eq_inv_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == inv(a) * c
+    ensures a * b == c
+by { rw(h, mul_inv_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_of_eq_mul_inv<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c * inv(b)
+    ensures a * b == c
+by { rw(h, mul_assoc, inv_mul_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv_eq_of_eq_mul<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c * b
+    ensures a * inv(b) == c
+by { rw(h, mul_assoc, mul_inv_cancel, mul_one) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv_eq_one<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a * inv(b) == 1) <-> (a == b)
+by { rw(mul_eq_one_iff_eq_inv, inv_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv_mul_mul_cancel<G: Type(_)>(instance inst: Group<G>, a: G, b: G, c: G)
+    ensures a * inv(b) * (b * c) == a * c
+by { rw(mul_assoc, mul_assoc(inv(b)).symm(), inv_mul_cancel, one_mul) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_div_cancel<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G, c: G)
+    ensures a * c * (b / c) == a * b
+by { rw(mul_assoc, mul_div_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_inv_cancel_prime_right<G: Type(_)>(instance inst: CommGroup<G>, a: G, b: G)
+    ensures a * (b * inv(a)) == b
+by { rw(div_eq_mul_inv.symm(), mul_div_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_inv_mul_cancel<G: Type(_)>(instance inst: Group<G>, a: G, b: G, c: G)
+    ensures a * b * (inv(b) * c) == a * c
+by { rw(mul_assoc, mul_assoc(b).symm(), mul_inv_cancel, one_mul) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_zero_iff_eq_neg_prime<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a + b == 0) <-> (b == -a)
+by { rw(add_eq_zero_iff_neg_eq, eq_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_zero_iff_neg_eq_prime<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G)
+    ensures (a + b == 0) <-> (-b == a)
+by { rw(add_eq_zero_iff_eq_neg, eq_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_div_iff_mul_eq_mul<G: Type(_)>(instance inst: CommGroup<G>, implicit a: G, implicit b: G, implicit c: G, implicit d: G)
+    ensures (a / b == c / d) <-> (a * d == c * b)
+by {
+    rw(div_eq_iff_eq_mul, div_mul_eq_mul_div, eq_comm, div_eq_iff_eq_mul_prime)
+    rw(mul_comm(d), eq_comm)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_one_iff_eq_inv_prime<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a * b == 1) <-> (b == inv(a))
+by { rw(mul_eq_one_iff_inv_eq, eq_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_one_iff_inv_eq_prime<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    ensures (a * b == 1) <-> (inv(b) == a)
+by { rw(mul_eq_one_iff_eq_inv, eq_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_eq_inv<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α)
+    ensures (1 == inv(a)) <-> (a == 1)
+by { exact(Iff::trans(eq_comm, inv_eq_one)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_sub_iff_add_eq_add<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G, implicit d: G)
+    ensures (a - b == c - d) <-> (a + d == c + b)
+by {
+    rw(sub_eq_iff_eq_add, sub_add_eq_add_sub, eq_comm, sub_eq_iff_eq_add_prime)
+    rw(add_comm(d), eq_comm)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_eq_neg<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α)
+    ensures (0 == -a) <-> (a == 0)
+by { exact(Iff::trans(eq_comm, neg_eq_zero)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_add_neg_add_cancel<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G, c: G)
+    ensures a + b + (-b + c) == a + c
+by { rw(add_assoc, add_assoc(b).symm(), add_neg_cancel, zero_add) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_add_neg_cancel_prime_right<G: Type(_)>(instance inst: AddCommGroup<G>, a: G, b: G)
+    ensures a + (b + -a) == b
+by { rw(sub_eq_add_neg.symm(), add_sub_cancel) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_of_eq_add_neg<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c + -b
+    ensures a + b == c
+by { rw(h, add_assoc, neg_add_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_of_eq_neg_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == -a + c
+    ensures a + b == c
+by { rw(h, add_neg_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_neg_add_add_cancel<G: Type(_)>(instance inst: AddGroup<G>, a: G, b: G, c: G)
+    ensures a + -b + (b + c) == a + c
+by { rw(add_assoc, add_assoc(-b).symm(), neg_add_cancel, zero_add) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_neg_eq_of_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == c + b
+    ensures a + -b == c
+by { rw(h, add_assoc, add_neg_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_assoc_prime<G: Type(_)>(instance inst: SubNegMonoid<G>, a: G, b: G, c: G)
+    ensures a + (b - c) == a + b - c
+by { exact(Eq::symm(add_sub_assoc(a, b, c))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_left_comm<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a + (b - c) == b + (a - c)
+by { rw(sub_eq_add_neg, sub_eq_add_neg, add_left_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_zero_sub<G: Type(_)>(instance inst: SubNegMonoid<G>, x: G, y: G)
+    ensures x + (0 - y) == x - y
+by { rw(sub_eq_add_neg, zero_add, sub_eq_add_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_one_of_eq<G: Type(_)>(instance inst: Group<G>, implicit a: G, implicit b: G)
+    requires arg: a == b
+    ensures a / b == 1
+by { exact(Iff::mpr(div_eq_one, arg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_neg_of_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a + c == b
+    ensures a == b + -c
+by { rw(h.symm(), add_assoc, add_neg_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_of_add_neg_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a + -c == b
+    ensures a == b + c
+by { rw(h.symm(), add_assoc, neg_add_cancel, add_zero) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_add_of_neg_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: -b + a == c
+    ensures a == b + c
+by { rw(h.symm(), add_neg_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_neg_add_of_add_eq<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b + a == c
+    ensures a == -b + c
+by { rw(h.symm(), neg_add_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_of_one_div_eq_one_div<α: Type(_)>(instance inst: DivisionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: 1 / a == 1 / b
+    ensures a == b
+by { rw(one_div_one_div(a).symm(), h, one_div_one_div) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub_zero_sub<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α)
+    ensures 0 - (0 - a) == a
+by { simp_only(sub_eq_add_neg, zero_add, neg_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_of_zero_sub_eq_zero_sub<α: Type(_)>(instance inst: SubtractionMonoid<α>, implicit a: α, implicit b: α)
+    requires h: 0 - a == 0 - b
+    ensures a == b
+by { rw(zero_sub_zero_sub(a).symm(), h, zero_sub_zero_sub) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_unique<M: Type(_)>(instance inst: std::proof::CommMonoid<M>, implicit x: M, implicit y: M, implicit z: M)
+    requires hy: x * y == 1
+    requires hz: x * z == 1
+    ensures y == z
+by { exact(left_inv_eq_right_inv(Eq::trans(mul_comm(y, x), hy), hz)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_eq_of_eq_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: b == a + c
+    ensures -a + b == c
+by { rw(h, neg_add_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_neg_sub_neg<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures -(-a - -b) == a - b
+by { simp_only(sub_eq_add_neg, neg_neg, neg_add_rev, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_unique<M: Type(_)>(instance inst: std::proof::AddCommMonoid<M>, implicit x: M, implicit y: M, implicit z: M)
+    requires hy: x + y == 0
+    requires hz: x + z == 0
+    ensures y == z
+by { exact(left_neg_eq_right_neg(Eq::trans(add_comm(y, x), hy), hz)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_add_eq_sub_add_zero_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α, c: α)
+    ensures a - (b + c) == a - b + (0 - c)
+by { rw(sub_eq_add_neg, neg_add_rev, add_comm(-c), sub_eq_add_neg, sub_eq_add_neg, zero_add, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_of_eq_add_prime<G: Type(_)>(instance inst: AddCommGroup<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires h: a == b + c
+    ensures a - b == c
+by { rw(h, sub_eq_add_neg, add_comm(b + c), neg_add_cancel_left) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_sub_iff_comm<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α, c: α, implicit d: α)
+    ensures (a - b == c - d) <-> (b - a == d - c)
+by { rw(neg_inj.symm(), neg_sub, neg_sub) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub_add_eq_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures 0 - a + b == b - a
+by { simp_only(sub_eq_add_neg, zero_add, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub_add_zero_sub<α: Type(_)>(instance inst: SubtractionCommMonoid<α>, a: α, b: α)
+    ensures 0 - a + (0 - b) == 0 - (a + b)
+by { simp_only(sub_eq_add_neg, zero_add, neg_add_rev, add_comm) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub_add_zero_sub_rev<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α)
+    ensures 0 - a + (0 - b) == 0 - (b + a)
+by { simp_only(sub_eq_add_neg, zero_add, neg_add_rev) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub_sub<α: Type(_)>(instance inst: SubtractionMonoid<α>, a: α, b: α)
+    ensures 0 - (a - b) == b - a
+by { rw(sub_eq_add_neg, sub_eq_add_neg, neg_add_rev, neg_neg, zero_add, sub_eq_add_neg) }
+
+#[cfg(feature = "mathlib")]
+pub mod Commutative {
+    pub proof fn add_add_add_comm<G: Type(_)>(instance inst: AddCommSemigroup<G>, a: G, b: G, c: G, d: G)
+        ensures a + b + (c + d) == a + c + (b + d)
+    by { simp_only(super::add_left_comm, crate::Mathlib::Algebra::Group::Semigroup::add_assoc) }
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_left<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsLeftCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures (a + b == a) <-> (b == 0)
+by { rw(add_zero(a).symm(), occ = 2) exact(add_left_cancel_iff) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_eq_right<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsRightCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures (a + b == b) <-> (a == 0)
+by { rw(zero_add(b).symm(), occ = 2) exact(add_right_cancel_iff) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_ne_left<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsLeftCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures !(a + b == a) <-> !(b == 0)
+by { exact(Iff::not(add_eq_left)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_ne_right<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsRightCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures !(a + b == b) <-> !(a == 0)
+by { exact(Iff::not(add_eq_right)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_eq_add<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsLeftCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures (a == a + b) <-> (b == 0)
+by { exact(Iff::trans(eq_comm, add_eq_left)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_left<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsLeftCancelMul<M>, implicit a: M, implicit b: M)
+    ensures (a * b == a) <-> (b == 1)
+by { rw(mul_one(a).symm(), occ = 2) exact(mul_left_cancel_iff) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_eq_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsLeftCancelMul<M>, implicit a: M, implicit b: M)
+    ensures (a == a * b) <-> (b == 1)
+by { exact(Iff::trans(eq_comm, mul_eq_left)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_ne_add<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsLeftCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures !(a == a + b) <-> !(b == 0)
+by { exact(Iff::not(left_eq_add)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_ne_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsLeftCancelMul<M>, implicit a: M, implicit b: M)
+    ensures !(a == a * b) <-> !(b == 1)
+by { exact(Iff::not(left_eq_mul)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_eq_right<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsRightCancelMul<M>, implicit a: M, implicit b: M)
+    ensures (a * b == b) <-> (a == 1)
+by { rw(one_mul(b).symm(), occ = 2) exact(mul_right_cancel_iff) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_ne_left<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsLeftCancelMul<M>, implicit a: M, implicit b: M)
+    ensures !(a * b == a) <-> !(b == 1)
+by { exact(Iff::not(mul_eq_left)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_ne_right<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsRightCancelMul<M>, implicit a: M, implicit b: M)
+    ensures !(a * b == b) <-> !(a == 1)
+by { exact(Iff::not(mul_eq_right)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_eq_add<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsRightCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures (b == a + b) <-> (a == 0)
+by { exact(Iff::trans(eq_comm, add_eq_right)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_eq_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsRightCancelMul<M>, implicit a: M, implicit b: M)
+    ensures (b == a * b) <-> (a == 1)
+by { exact(Iff::trans(eq_comm, mul_eq_right)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_ne_add<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, instance inst1: IsRightCancelAdd<M>, implicit a: M, implicit b: M)
+    ensures !(b == a + b) <-> !(a == 0)
+by { exact(Iff::not(right_eq_add)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_ne_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, instance inst1: IsRightCancelMul<M>, implicit a: M, implicit b: M)
+    ensures !(b == a * b) <-> !(a == 1)
+by { exact(Iff::not(right_eq_mul)) }

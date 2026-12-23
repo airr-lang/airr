@@ -177,23 +177,30 @@ impl Request {
         line: usize,
         column: usize,
     ) -> Value {
-        let inputs = self.proof_inputs(cache, line, column);
-        let cfg = Cfg::editor();
+        let mut cfg = Cfg::editor();
         let arena = typed_arena::Arena::new();
         let mut out = Results::default();
-        let project = match Project::prepare_sources(
-            &doc.path,
-            Some(doc.text.clone()),
-            doc.path.display().to_string(),
-            &arena,
-            false,
-            &cfg,
-            RustInputs::Workspace {
-                inputs: &inputs,
-                module: false,
-            },
-            false,
-        ) {
+        let source = self.goal_source(doc, &mut cfg);
+        let at = cfg
+            .preview
+            .columns
+            .generated(crate::diagnostic::Position { line, column });
+        let inputs = self.proof_inputs(cache, at.line, at.column);
+        let project = match source.and_then(|source| {
+            Project::prepare_sources(
+                &doc.path,
+                Some(source),
+                doc.path.display().to_string(),
+                &arena,
+                false,
+                &cfg,
+                RustInputs::Workspace {
+                    inputs: &inputs,
+                    module: false,
+                },
+                false,
+            )
+        }) {
             Ok(project) => project,
             Err(e) => {
                 out.incomplete = true;
@@ -207,6 +214,7 @@ impl Request {
         let Some((pos, _)) = steps.site else {
             return out.finish(self.action);
         };
+        let pos = cfg.preview.columns.original(pos);
         let Some(index) = project.modules[0]
             .file
             .proofs
@@ -244,6 +252,45 @@ impl Request {
                 }
             }
             Self::suggestions(candidates, &mut replay, &mut seen, &mut out);
+            // A chain of local implications may have no single matching
+            // lemma. Ask the standard strategy, then retry its short script
+            // with ordinary source resolution at the exact cursor position.
+            if !out.rows.iter().any(|r| r["outcome"] == "closed") && !state.truncated {
+                let mut searches = vec!["std::proof::aesop?()"];
+                if state
+                    .locals
+                    .iter()
+                    .any(|l| l.ty == "Nat" || l.ty.starts_with("List<"))
+                {
+                    searches.push("std::proof::aesop?(config(induction = true))");
+                }
+                for step in searches {
+                    if seen.len() >= MAX_REPLAYS {
+                        out.truncated = true;
+                        break;
+                    }
+                    seen.insert(step.into());
+                    let mut trial = replay(step.into());
+                    if trial["incomplete"] == true {
+                        continue;
+                    }
+                    let Some(row) = trial["results"].get_mut(0) else {
+                        continue;
+                    };
+                    if row["outcome"] != "closed" {
+                        continue;
+                    }
+                    if let Some(script) = row["proof_search"]["suggestion"].as_str() {
+                        Self::suggestions([script.to_owned()], &mut replay, &mut seen, &mut out);
+                    }
+                    // A multi-step script cannot replace a single trial
+                    // step. Keep the successful call and its checked script.
+                    if !out.rows.iter().any(|r| r["outcome"] == "closed") {
+                        out.rows.push(row.take());
+                    }
+                    break;
+                }
+            }
         }
         let Some(goal) = &goal else {
             if self.action == Action::Lemma {

@@ -5,25 +5,11 @@ use super::{
     Operator, Position, Step, Terminator, Ty, Value, containers, equal, index_steps,
     scalar_operator,
 };
-use std::fmt::{self, Write};
+use crate::value::LimitedText;
+use std::fmt::Write;
 
 const MAX_STEPS: usize = 1_000_000;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
-
-struct LimitedText<'a> {
-    text: &'a mut String,
-    limit: usize,
-}
-
-impl Write for LimitedText<'_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        if self.text.len().saturating_add(s.len()) > self.limit {
-            return Err(fmt::Error);
-        }
-        self.text.push_str(s);
-        Ok(())
-    }
-}
 
 fn validate_step(step: &Step, steps: &[Step]) -> Result<(), Diagnostic> {
     use Operator::*;
@@ -77,7 +63,11 @@ fn validate_step(step: &Step, steps: &[Step]) -> Result<(), Diagnostic> {
                 | Nat(_),
                 _,
             ) => return Ok(()),
-            Instruction::Apply(Print | Assert | AssertEq | AssertNe | Nchar | StringLen, _) => {
+            Instruction::Apply(
+                Print | Assert | AssertEq | AssertNe | AssertAbsDiffEq | AssertRelativeEq
+                | AssertUlpsEq | Nchar | StringLen,
+                _,
+            ) => {
                 return Ok(());
             }
             Instruction::Apply(Call(_), _) => "Recursive calls require the native compiler.".into(),
@@ -158,6 +148,42 @@ pub(super) fn step_limit(step: Option<&Step>) -> Diagnostic {
     match step {
         Some(step) => error.in_file(&step.source),
         None => error,
+    }
+}
+
+impl Operator {
+    // The single-file interpreter and constant TS assertions use the same
+    // checked values, including the integer limit for an ULP comparison.
+    pub(crate) fn check_tolerance(&self, args: &[&Value], pos: Position) -> Result<(), Diagnostic> {
+        use crate::host_std::tolerance;
+        let float = |i: usize| match args[i] {
+            Value::F64(bits) => Ok(f64::from_bits(*bits)),
+            Value::I64(n) => crate::host_std::exact_f64(*n).ok_or_else(|| {
+                Diagnostic::new(
+                    "PrecisionLossError",
+                    pos,
+                    "i64 cannot be represented exactly as f64",
+                )
+            }),
+            _ => unreachable!("checked numeric argument"),
+        };
+        let (actual, expected) = (float(0)?, float(1)?);
+        match self {
+            Self::AssertAbsDiffEq => tolerance::check_close(actual, expected, float(2)?, 0.0),
+            Self::AssertRelativeEq => {
+                let relative = float(2)?;
+                let epsilon = if args.len() == 4 { float(3)? } else { 0.0 };
+                tolerance::check_close(actual, expected, epsilon, relative)
+            }
+            Self::AssertUlpsEq => {
+                let Value::I64(limit) = args[2] else {
+                    unreachable!("checked ULP limit")
+                };
+                tolerance::check_ulps(actual, expected, *limit)
+            }
+            _ => unreachable!("checked floating assertion"),
+        }
+        .map_err(|detail| Diagnostic::new("AssertionError", pos, detail))
     }
 }
 
@@ -256,6 +282,12 @@ impl Interpreter {
                         let why = format!("expected {prefix}{expected}, actual {actual}");
                         return Err(error("AssertionError", why));
                     }
+                    return Ok(Value::Null);
+                }
+                (AssertAbsDiffEq | AssertRelativeEq | AssertUlpsEq, _) => {
+                    let values = args.iter().map(|&id| &self.values[id]).collect::<Vec<_>>();
+                    op.check_tolerance(&values, step.pos)
+                        .map_err(|e| e.in_file(&step.source))?;
                     return Ok(Value::Null);
                 }
                 _ => {}

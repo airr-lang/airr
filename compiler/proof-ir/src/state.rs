@@ -5,6 +5,68 @@ use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+/// One explored alternative. The premise belongs to that branch, not to
+/// the surrounding proof state after rollback.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchPremise {
+    pub rule: String,
+    pub premise: String,
+    pub depth: i64,
+    pub cost: i64,
+}
+
+/// Read-only data for a single search call. Keep snapshots, expression IDs
+/// and solver replies private to the refiner.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SearchReport {
+    pub nodes: usize,
+    pub attempts: usize,
+    pub cache_hits: usize,
+    pub peak_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_cache_hit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub induction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<SearchPremise>,
+    pub remaining_goals: Vec<String>,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tactic_ns: Option<u64>,
+}
+
+impl fmt::Display for SearchReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(step) = &self.blocked {
+            write!(f, "\n  trying {} left ⊢ {}", step.rule, step.premise)?;
+        }
+        for goal in &self.remaining_goals {
+            write!(f, "\n  search: ⊢ {goal}")?;
+        }
+        if self.truncated {
+            write!(f, "\n  search: …")?;
+        }
+        if let Some(key) = &self.limit {
+            write!(
+                f,
+                "\n  search stopped at {key} ({} nodes, {} attempts)",
+                self.nodes, self.attempts
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// An optional search binding suggested by a failed strategy. Only the
 /// invoking process can replace the PATH placeholder with an executable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,7 +180,9 @@ pub(crate) fn existential<'a>(
     let Expr::Const(name, levels) = &exprs[op.0] else {
         return None;
     };
-    let [level] = levels.as_ref() else { return None };
+    let [level] = levels.as_ref() else {
+        return None;
+    };
     let kind = Quantifier::ExistsAt(*level);
     matches!(&names[name.0], Name::Str(NameId(0), s) if s.as_ref() == "Exists")
         .then_some((kind, binder))
@@ -368,7 +432,8 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                         let x = render(args[0], view, depth + 1, scope, TIGHT, fuel);
                         return format!("-{x}");
                     }
-                    if s == "AirRReal::sum_from_zero" && args.len() == 2
+                    if s == "AirRReal::sum_from_zero"
+                        && args.len() == 2
                         && let View::Lambda(_, body) = view(args[1], scope.len())
                     {
                         let name = format!("#{}", scope.len());
@@ -538,9 +603,28 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                     }
                     // Infix notation would hide which of two local order
                     // instances is responsible for a failed application.
+                    if matches!(
+                        s.as_str(),
+                        "Preorder::toLE"
+                            | "Preorder::toLT"
+                            | "PartialOrder::toPreorder"
+                            | "SemilatticeSup::toPartialOrder"
+                            | "SemilatticeInf::toPartialOrder"
+                            | "Lattice::toSemilatticeSup"
+                    ) && args.len() == 2
+                    {
+                        args.pop();
+                        break s;
+                    }
                     if matches!(s.as_str(), "LT::lt" | "LE::le" | "GT::gt" | "GE::ge")
                         && let [.., witness, _] = args.as_slice()
-                        && matches!(view(*witness, scope.len()), View::Atom(_) | View::Bound(_))
+                        && match view(*witness, scope.len()) {
+                            View::Atom(_) | View::Bound(_) => true,
+                            View::App(f, _) => matches!(view(f, scope.len()), View::App(head, _)
+                                if matches!(view(head, scope.len()), View::Const(name)
+                                    if matches!(name.as_str(), "Preorder::toLE" | "Preorder::toLT"))),
+                            _ => false,
+                        }
                     {
                         args.pop(); // implicit carrier
                         break s;
@@ -552,8 +636,8 @@ pub(crate) fn show<T: Copy>(root: T, view: impl Fn(T, usize) -> View<T>) -> Stri
                         ("Nat::add" | "Int::add" | "AirRReal::add", 2) => Some("+"),
                         ("Nat::mul" | "Int::mul" | "AirRReal::mul", 2) => Some("*"),
                         ("Nat::sub" | "Int::sub" | "AirRReal::sub", 2) => Some("-"),
-                        ("Nat::div" | "AirRReal::div", 2) => Some("/"),
-                        ("Nat::mod", 2) => Some("%"),
+                        ("Nat::div" | "AirR::Int::ediv" | "AirRReal::div", 2) => Some("/"),
+                        ("Nat::mod" | "AirR::Int::emod", 2) => Some("%"),
                         ("AirRReal::lt", 2) => Some("<"),
                         ("AirRReal::le", 2) => Some("<="),
                         _ => None,

@@ -139,8 +139,8 @@ fn emit_program<'p, 'a>(
     program.checks.emit(&mut rust, &project.modules[0].artifact_source);
     Some(super::Source {
         name: "main".into(),
+        mixed: false,
         rust,
-        #[cfg(feature = "compiler")]
         standalone: false,
         shared_impls: vec![],
         fallible: fails,

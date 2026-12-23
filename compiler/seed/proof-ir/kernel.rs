@@ -61,14 +61,7 @@ pub fn definition(ty: i64, body: i64, rank: i64) -> Term {
 }
 // airr 155:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_6 {
-use super::*;
-// airr 152:8
-pub(super) fn definition(ty: i64, body: i64, rank: i64) -> Term {
-    // airr 153:5
-    Term { r#kind: { const DEFINITION: i64 = 18; DEFINITION }, r#a: ty, r#b: body, r#label: rank, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn global(ty: i64, body: i64) -> Term {
+pub fn global(ty: i64, body: i64) -> Term {
     // airr 156:5
     if (body >= 0_i64) {
         // airr 156:20
@@ -77,9 +70,6 @@ pub(super) fn global(ty: i64, body: i64) -> Term {
     // airr 157:5
     Term { r#kind: { const GLOBAL: i64 = 5; GLOBAL }, r#a: ty, r#b: body, r#label: -1_i64, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
 }
-
-}
-pub fn r#global(arg0: i64, arg1: i64) -> Term { __airr_entry_6::global(arg0, arg1) }
 // airr 159:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
 pub fn nat_op(ty: i64, body: i64, info: i64) -> Term {
@@ -94,116 +84,46 @@ pub fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
 }
 // airr 165:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_9 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn addition_info(zero: i64, step: i64) -> Term {
+pub fn addition_info(zero: i64, step: i64) -> Term {
     // airr 165:54
     nat_info(zero, step, { const ADD_DIGITS: i64 = -2; ADD_DIGITS })
 }
-
-}
-pub fn r#addition_info(arg0: i64, arg1: i64) -> Term { __airr_entry_9::addition_info(arg0, arg1) }
 // airr 166:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_10 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn subtraction_info(zero: i64, step: i64) -> Term {
+pub fn subtraction_info(zero: i64, step: i64) -> Term {
     // airr 166:57
     nat_info(zero, step, { const SUB_DIGITS: i64 = -3; SUB_DIGITS })
 }
-
-}
-pub fn r#subtraction_info(arg0: i64, arg1: i64) -> Term { __airr_entry_10::subtraction_info(arg0, arg1) }
 // airr 167:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_11 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn multiplication_info(zero: i64, step: i64) -> Term {
+pub fn multiplication_info(zero: i64, step: i64) -> Term {
     // airr 167:60
     nat_info(zero, step, { const MUL_DIGITS: i64 = -4; MUL_DIGITS })
 }
-
-}
-pub fn r#multiplication_info(arg0: i64, arg1: i64) -> Term { __airr_entry_11::multiplication_info(arg0, arg1) }
 // airr 168:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_12 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn division_info(zero: i64, step: i64) -> Term {
+pub fn division_info(zero: i64, step: i64) -> Term {
     // airr 168:54
     nat_info(zero, step, { const DIV_DIGITS: i64 = -5; DIV_DIGITS })
 }
-
-}
-pub fn r#division_info(arg0: i64, arg1: i64) -> Term { __airr_entry_12::division_info(arg0, arg1) }
 // airr 169:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_13 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn remainder_info(zero: i64, step: i64) -> Term {
+pub fn remainder_info(zero: i64, step: i64) -> Term {
     // airr 169:55
     nat_info(zero, step, { const MOD_DIGITS: i64 = -6; MOD_DIGITS })
 }
-
-}
-pub fn r#remainder_info(arg0: i64, arg1: i64) -> Term { __airr_entry_13::remainder_info(arg0, arg1) }
 // airr 170:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_14 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn shift_info(zero: i64, step: i64) -> Term {
+pub fn shift_info(zero: i64, step: i64) -> Term {
     // airr 170:51
     nat_info(zero, step, { const SHIFT_DIGITS: i64 = -8; SHIFT_DIGITS })
 }
-
-}
-pub fn r#shift_info(arg0: i64, arg1: i64) -> Term { __airr_entry_14::shift_info(arg0, arg1) }
 // airr 171:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
-mod __airr_entry_15 {
-use super::*;
-// airr 162:8
-pub(super) fn nat_info(zero: i64, step: i64, answers: i64) -> Term {
-    // airr 163:5
-    Term { r#kind: { const NAT_INFO: i64 = 17; NAT_INFO }, r#a: zero, r#b: step, r#label: answers, r#loose: -1_i64, r#latest: -1_i64, r#size: 1_i64 }
-}
-pub(super) fn gcd_info(zero: i64, step: i64) -> Term {
+pub fn gcd_info(zero: i64, step: i64) -> Term {
     // airr 171:49
     nat_info(zero, step, { const GCD_DIGITS: i64 = -7; GCD_DIGITS })
 }
-
-}
-pub fn r#gcd_info(arg0: i64, arg1: i64) -> Term { __airr_entry_15::gcd_info(arg0, arg1) }
 // airr 175:8
 #[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]
 pub fn literal(zero: i64, step: i64, digits: i64) -> Term {
@@ -1051,11 +971,11 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                             // airr 4595:29
                             let updated: i64 = intern_term(&mut (*terms), &mut (*work), let_expr(binding.r#a, prepared))?;
                             // airr 4596:29
-                            save_term({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4596, 54) })? }, updated);
+                            save_term(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(4596, 54) })?, updated);
                         };
                     };
                     // airr 4599:21
-                    save_term({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4599, 46) })? }, prepared);
+                    save_term(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(4599, 46) })?, prepared);
                     // airr 4600:21
                     frame = airr_host_std::vector_storage::at(&(*work).r#frames, slot, &const { __airr_source_files::file_0(4600, 40) })?;
                 };
@@ -1262,7 +1182,12 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                     // airr 4723:21
                     if (meter.r#aux == { const PRIOR_INDEX: i64 = -3; PRIOR_INDEX }) {
                         // airr 4726:25
-                        size = match check_applications(&(*terms), &mut (*work), airr_host_std::vector_storage::at(&(*terms), meter.r#term, &const { __airr_source_files::file_0(4726, 73) })?.r#b, size, meter.r#term)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
+                        size = match {
+                            let __airr_arg2 = airr_host_std::vector_storage::at(&(*terms), meter.r#term, &const { __airr_source_files::file_0(4726, 73) })?.r#b;
+                            let __airr_arg3 = size;
+                            let __airr_arg4 = meter.r#term;
+                            check_applications(&(*terms), &mut (*work), __airr_arg2, __airr_arg3, __airr_arg4)?
+                        } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
                     };
                     // airr 4732:21
                     let mut mode: i64 = { const COUNTED: i64 = -1; COUNTED };
@@ -1283,7 +1208,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                         };
                     };
                     // airr 4744:21
-                    start_count({ let (index, values) = (frame.r#local, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4744, 48) })? }, size, mode);
+                    start_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, frame.r#local, &const { __airr_source_files::file_0(4744, 48) })?, size, mode);
                 };
             };
             // airr 4747:13
@@ -1316,7 +1241,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                             // airr 4769:29
                             let size: i64 = match count_applications(&(*terms), &mut (*work), t.r#b, meter.r#local, meter.r#term, indices)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
                             // airr 4770:29
-                            save_count({ let (index, values) = (frame.r#local, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4770, 55) })? }, size);
+                            save_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, frame.r#local, &const { __airr_source_files::file_0(4770, 55) })?, size);
                             // airr 4771:29
                             child = 0;
                         };
@@ -1338,7 +1263,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                             // airr 4782:29
                             if ((((((last.r#a == frame.r#term) && (last.r#b < t.r#b)) && (tail.r#kind == { const APP: i64 = 4; APP })) && (tail.r#loose >= 0_i64)) && needs_measurement(tail.r#size, (*work).r#expansion_limit)) && (!match contains_open(&(*terms), &mut (*work), frame.r#term, last.r#b)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) })) {
                                 // airr 4785:33
-                                start_count({ let (index, values) = (frame.r#local, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4785, 60) })? }, meter.r#local, { const DISJOINT_TAIL: i64 = -5; DISJOINT_TAIL });
+                                start_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, frame.r#local, &const { __airr_source_files::file_0(4785, 60) })?, meter.r#local, { const DISJOINT_TAIL: i64 = -5; DISJOINT_TAIL });
                             };
                         };
                     };
@@ -1353,7 +1278,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                     // airr 4794:21
                     let size: i64 = match check_applications(&(*terms), &mut (*work), t.r#b, meter.r#local, meter.r#term)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
                     // airr 4795:21
-                    save_count({ let (index, values) = (frame.r#local, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4795, 47) })? }, size);
+                    save_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, frame.r#local, &const { __airr_source_files::file_0(4795, 47) })?, size);
                 };
             };
             // airr 4800:13
@@ -1533,7 +1458,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
             // airr 4905:13
             if ((t.r#kind == { const APP: i64 = 4; APP }) && (*work).r#shared) {
                 // airr 4906:17
-                resume_application({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4906, 51) })? }, 1_i64, 0_i64);
+                resume_application(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(4906, 51) })?, 1_i64, 0_i64);
                 // airr 4907:17
                 top = slot;
             } else {
@@ -1594,7 +1519,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                     // airr 4938:21
                     if (*work).r#shared {
                         // airr 4939:25
-                        resume_application({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4939, 59) })? }, 2_i64, pi);
+                        resume_application(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(4939, 59) })?, 2_i64, pi);
                         // airr 4940:25
                         top = slot;
                     } else {
@@ -1742,7 +1667,7 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                 // airr 5018:17
                 if ((t.r#kind == { const APP: i64 = 4; APP }) && (*work).r#shared) {
                     // airr 5019:21
-                    resume_application({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(5019, 55) })? }, 3_i64, binding_id);
+                    resume_application(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(5019, 55) })?, 3_i64, binding_id);
                     // airr 5020:21
                     top = slot;
                 } else {
@@ -1777,11 +1702,11 @@ pub(super) fn advance(levels: &mut Levels, terms: &mut Vec<Term>, work: &mut Wor
                 // airr 5044:17
                 let count: i64 = frame.r#local.wrapping_add(1_i64);
                 // airr 5048:17
-                save_term({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(5048, 42) })? }, t.r#b);
+                save_term(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(5048, 42) })?, t.r#b);
                 // airr 5049:17
                 if more {
                     // airr 5050:21
-                    save_count({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(5050, 47) })? }, count);
+                    save_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(5050, 47) })?, count);
                     // airr 5051:21
                     if (!known) {
                         // airr 5051:33
@@ -2135,7 +2060,7 @@ pub(super) fn apply_lift(terms: &mut Vec<Term>, work: &mut Work, slot: i64, shif
     // airr 3782:5
     if (shift < 0_i64) {
         // airr 3782:20
-        save_rebuild({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(3782, 48) })? }, result, saved.r#stage);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(3782, 48) })?, result, saved.r#stage);
     };
     // airr 3783:5
     Ok(Ok(result))
@@ -2285,7 +2210,7 @@ pub(super) fn apply_selectors(terms: &mut Vec<Term>, work: &mut Work, root: i64,
             return Ok(<Result<i64, String>>::Ok(result))
         };
         // airr 5516:9
-        save_rebuild({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(5516, 37) })? }, result, 0_i64);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(5516, 37) })?, result, 0_i64);
         // airr 5517:9
         id = airr_host_std::vector_storage::at(&(*terms), airr_host_std::vector_storage::at(&(*work).r#frames, top, &const { __airr_source_files::file_0(5517, 31) })?.r#term, &const { __airr_source_files::file_0(5517, 19) })?.r#b;
     };
@@ -2366,7 +2291,7 @@ pub(super) fn beta_spine(terms: &mut Vec<Term>, work: &mut Work, body: i64, star
                 }
                 None => {
                     // airr 1220:21
-                    save_rebuild({ let (index, values) = (pos, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(1220, 49) })? }, -1_i64, 1_i64);
+                    save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, pos, &const { __airr_source_files::file_0(1220, 49) })?, -1_i64, 1_i64);
                     // airr 1221:21
                     (*work).r#beta.insert(key, pos);
                     // airr 1222:21
@@ -2434,7 +2359,7 @@ pub(super) fn beta_spine(terms: &mut Vec<Term>, work: &mut Work, body: i64, star
             match substitute(&mut (*terms), &mut (*work), partial, -1_i64, false, pos, left, inner_first, -1_i64)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) }
         };
         // airr 1258:9
-        save_rebuild({ let (index, values) = (token, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(1258, 37) })? }, applied, 1_i64);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, token, &const { __airr_source_files::file_0(1258, 37) })?, applied, 1_i64);
         // airr 1259:9
         return Ok(<Result<i64, String>>::Ok(applied))
     };
@@ -2443,7 +2368,7 @@ pub(super) fn beta_spine(terms: &mut Vec<Term>, work: &mut Work, body: i64, star
     // airr 1262:5
     if (*work).r#shared {
         // airr 1262:22
-        save_rebuild({ let (index, values) = (token, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(1262, 50) })? }, result, 1_i64);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, token, &const { __airr_source_files::file_0(1262, 50) })?, result, 1_i64);
     };
     // airr 1263:5
     Ok(Ok(result))
@@ -3588,7 +3513,7 @@ pub(super) fn compare_terms(levels: &mut Levels, terms: &mut Vec<Term>, work: &m
             // airr 3438:13
             if (y.r#a == 0_i64) {
                 // airr 3439:17
-                let wanted: String = airr_host_std::vector_storage::at(labels, x.r#label, &const { __airr_source_files::file_0(3439, 33) })?;
+                let wanted: String = airr_host_std::vector_storage::at(&(*labels), x.r#label, &const { __airr_source_files::file_0(3439, 33) })?;
                 // airr 3440:17
                 return Ok(<Result<Option<String>, String>>::Ok(<Option<String>>::Some(format!("type mismatch, expected {}, got Prop", wanted))))
             };
@@ -3652,9 +3577,9 @@ pub(super) fn compare_terms(levels: &mut Levels, terms: &mut Vec<Term>, work: &m
         // airr 3468:9
         if (x.r#kind == { const LOCAL: i64 = 6; LOCAL }) {
             // airr 3469:13
-            let wanted: String = airr_host_std::vector_storage::at(labels, x.r#label, &const { __airr_source_files::file_0(3469, 29) })?;
+            let wanted: String = airr_host_std::vector_storage::at(&(*labels), x.r#label, &const { __airr_source_files::file_0(3469, 29) })?;
             // airr 3470:13
-            let got: String = airr_host_std::vector_storage::at(labels, y.r#label, &const { __airr_source_files::file_0(3470, 26) })?;
+            let got: String = airr_host_std::vector_storage::at(&(*labels), y.r#label, &const { __airr_source_files::file_0(3470, 26) })?;
             // airr 3471:13
             return Ok(<Result<Option<String>, String>>::Ok(<Option<String>>::Some(format!("type mismatch, expected {}, got {}", wanted, got))))
         };
@@ -3857,7 +3782,7 @@ pub(super) fn contains_open(terms: &[Term], work: &mut Work, root: i64, needle: 
             // airr 4110:13
             if ((frame.r#local < 0_i64) && (parent.r#kind != { const PROJ: i64 = 11; PROJ })) {
                 // airr 4111:17
-                save_rebuild({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4111, 45) })? }, 0_i64, 0_i64);
+                save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(4111, 45) })?, 0_i64, 0_i64);
                 // airr 4112:17
                 id = parent.r#b;
                 // airr 4113:17
@@ -3996,7 +3921,7 @@ pub(super) fn count_applications(terms: &[Term], work: &mut Work, root: i64, off
             // airr 4196:13
             if (frame.r#local < 0_i64) {
                 // airr 4197:17
-                save_rebuild({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4197, 45) })? }, size, 0_i64);
+                save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(4197, 45) })?, size, 0_i64);
                 // airr 4198:17
                 id = terms[airr_host_std::vector_storage::index(terms, frame.r#term, &const { __airr_source_files::file_0(4198, 27) })?].r#b;
                 // airr 4199:17
@@ -5398,7 +5323,7 @@ pub(super) fn lift_let_proof(terms: &mut Vec<Term>, work: &mut Work, root: i64, 
         // airr 5352:9
         let updated: i64 = intern_term(&mut (*terms), &mut (*work), let_expr(binding.r#a, value))?;
         // airr 5353:9
-        save_term({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(5353, 34) })? }, updated);
+        save_term(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(5353, 34) })?, updated);
     };
     // airr 5355:5
     Ok(Ok(()))
@@ -5651,7 +5576,7 @@ pub(super) fn lift_projections(terms: &mut Vec<Term>, work: &mut Work, root: i64
             break;
         };
         // airr 4072:9
-        save_rebuild({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4072, 37) })? }, result, 1_i64);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(4072, 37) })?, result, 1_i64);
         // airr 4073:9
         id = airr_host_std::vector_storage::at(&(*terms), airr_host_std::vector_storage::at(&(*work).r#frames, top, &const { __airr_source_files::file_0(4073, 31) })?.r#term, &const { __airr_source_files::file_0(4073, 19) })?.r#b;
     };
@@ -6148,7 +6073,7 @@ pub(super) fn open_for_inference(terms: &mut Vec<Term>, work: &mut Work, root: i
             under = under.wrapping_add(1_i64);
         };
         // airr 3953:9
-        save_rebuild({ let (index, values) = (top, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(3953, 37) })? }, result, 1_i64);
+        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, top, &const { __airr_source_files::file_0(3953, 37) })?, result, 1_i64);
         // airr 3954:9
         id = parent.r#b;
     };
@@ -6820,7 +6745,11 @@ pub(super) fn projected_function(terms: &[Term], work: &mut Work, root: i64, sma
         // airr 4001:9
         if ((((t.r#kind == { const APP: i64 = 4; APP }) && (t.r#loose >= 0_i64)) && (small || (t.r#size.wrapping_mul(8_i64) > { const MAX_WORK: i64 = 200000; MAX_WORK }))) && record_parameter(terms, arg)?) {
             // airr 4002:13
-            let field: i64 = match projected_field(terms, &mut (*work), value, terms[airr_host_std::vector_storage::index(terms, body, &const { __airr_source_files::file_0(4002, 67) })?])? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
+            let field: i64 = match {
+                let __airr_arg2 = value;
+                let __airr_arg3 = terms[airr_host_std::vector_storage::index(terms, body, &const { __airr_source_files::file_0(4002, 67) })?];
+                projected_field(terms, &mut (*work), __airr_arg2, __airr_arg3)?
+            } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
             // airr 4003:13
             return Ok(<Result<bool, String>>::Ok(((field >= 0_i64) && (terms[airr_host_std::vector_storage::index(terms, field, &const { __airr_source_files::file_0(4003, 42) })?].r#kind == { const LAM: i64 = 3; LAM }))))
         };
@@ -7105,7 +7034,11 @@ pub(super) fn proof_suffix(terms: &[Term], work: &mut Work, frame: Frame, slot: 
         // airr 4324:9
         while (prior != prefix) {
             // airr 4325:13
-            if match contains_open(terms, &mut (*work), arg, terms[airr_host_std::vector_storage::index(terms, prior, &const { __airr_source_files::file_0(4325, 57) })?].r#b)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) } {
+            if match {
+                let __airr_arg2 = arg;
+                let __airr_arg3 = terms[airr_host_std::vector_storage::index(terms, prior, &const { __airr_source_files::file_0(4325, 57) })?].r#b;
+                contains_open(terms, &mut (*work), __airr_arg2, __airr_arg3)?
+            } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) } {
                 // airr 4325:71
                 return Ok(<Result<i64, String>>::Ok(-1_i64))
             };
@@ -7121,7 +7054,7 @@ pub(super) fn proof_suffix(terms: &[Term], work: &mut Work, frame: Frame, slot: 
         cursor = terms[airr_host_std::vector_storage::index(terms, cursor, &const { __airr_source_files::file_0(4331, 23) })?].r#a;
     };
     // airr 4333:5
-    start_count({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4333, 32) })? }, size, { const PROOF_SUFFIX: i64 = -4; PROOF_SUFFIX });
+    start_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(4333, 32) })?, size, { const PROOF_SUFFIX: i64 = -4; PROOF_SUFFIX });
     // airr 4334:5
     cursor = frame.r#term;
     // airr 4335:5
@@ -7317,12 +7250,12 @@ pub(super) fn recall(memo: &[i64], id: i64, scope: i64, depth: i64) -> Result<i6
     // airr 79:5
     let i: i64 = slot.wrapping_mul(4_i64);
     // airr 80:5
-    if ((((i >= (memo.len() as i64)) || (airr_host_std::vector_storage::at(memo, i, &const { __airr_source_files::file_0(80, 31) })? != scope)) || (airr_host_std::vector_storage::at(memo, i.wrapping_add(1_i64), &const { __airr_source_files::file_0(80, 51) })? != depth)) || (airr_host_std::vector_storage::at(memo, i.wrapping_add(3_i64), &const { __airr_source_files::file_0(80, 87) })? != id)) {
+    if ((((i >= (memo.len() as i64)) || (airr_host_std::vector_storage::at(&(*memo), i, &const { __airr_source_files::file_0(80, 31) })? != scope)) || (airr_host_std::vector_storage::at(&(*memo), i.wrapping_add(1_i64), &const { __airr_source_files::file_0(80, 51) })? != depth)) || (airr_host_std::vector_storage::at(&(*memo), i.wrapping_add(3_i64), &const { __airr_source_files::file_0(80, 87) })? != id)) {
         // airr 80:115
         return Ok(-1_i64)
     };
     // airr 81:5
-    Ok(airr_host_std::vector_storage::at(memo, i.wrapping_add(2_i64), &const { __airr_source_files::file_0(81, 9) })?)
+    Ok(airr_host_std::vector_storage::at(&(*memo), i.wrapping_add(2_i64), &const { __airr_source_files::file_0(81, 9) })?)
 }
 // airr 2666:4
 pub(super) fn record_arity(terms: &[Term], root: i64, head: i64) -> Result<i64, airr_host_std::runtime_error::RuntimeError> {
@@ -7822,7 +7755,11 @@ pub(super) fn reduce_part(terms: &mut Vec<Term>, work: &mut Work, state: &mut Re
                 // airr 1889:17
                 let rec: Frame = airr_host_std::vector_storage::at(&(*work).r#frames, pending, &const { __airr_source_files::file_0(1889, 35) })?;
                 // airr 1890:17
-                let field: i64 = match projected_field(&(*terms), &mut (*work), value, airr_host_std::vector_storage::at(&(*terms), rec.r#term, &const { __airr_source_files::file_0(1890, 71) })?)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
+                let field: i64 = match {
+                    let __airr_arg2 = value;
+                    let __airr_arg3 = airr_host_std::vector_storage::at(&(*terms), rec.r#term, &const { __airr_source_files::file_0(1890, 71) })?;
+                    projected_field(&(*terms), &mut (*work), __airr_arg2, __airr_arg3)?
+                } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
                 // airr 1891:17
                 if (field >= 0_i64) {
                     // airr 1892:21
@@ -7996,7 +7933,11 @@ pub(super) fn reduce_part(terms: &mut Vec<Term>, work: &mut Work, state: &mut Re
                             // airr 1994:29
                             let rec: Frame = airr_host_std::vector_storage::at(&(*work).r#frames, pending, &const { __airr_source_files::file_0(1994, 47) })?;
                             // airr 1995:29
-                            let field: i64 = match projected_field(&(*terms), &mut (*work), body, airr_host_std::vector_storage::at(&(*terms), rec.r#term, &const { __airr_source_files::file_0(1995, 82) })?)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
+                            let field: i64 = match {
+                                let __airr_arg2 = body;
+                                let __airr_arg3 = airr_host_std::vector_storage::at(&(*terms), rec.r#term, &const { __airr_source_files::file_0(1995, 82) })?;
+                                projected_field(&(*terms), &mut (*work), __airr_arg2, __airr_arg3)?
+                            } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
                             // airr 1996:29
                             if (field >= 0_i64) {
                                 // airr 2000:33
@@ -9246,7 +9187,11 @@ pub(super) fn scoped_application(terms: &[Term], work: &mut Work, frame: Frame, 
                     tail = false;
                 };
                 // airr 4409:17
-                if (((tail && (terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4409, 33) })?].r#kind == { const APP: i64 = 4; APP })) && needs_measurement(terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4409, 81) })?].r#size, (*work).r#expansion_limit)) && match contains_open(terms, &mut (*work), terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4410, 61) })?].r#b, older)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) }) {
+                if (((tail && (terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4409, 33) })?].r#kind == { const APP: i64 = 4; APP })) && needs_measurement(terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4409, 81) })?].r#size, (*work).r#expansion_limit)) && match {
+                    let __airr_arg2 = terms[airr_host_std::vector_storage::index(terms, proof.r#a, &const { __airr_source_files::file_0(4410, 61) })?].r#b;
+                    let __airr_arg3 = older;
+                    contains_open(terms, &mut (*work), __airr_arg2, __airr_arg3)?
+                } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) }) {
                     // airr 4411:21
                     tail = false;
                 };
@@ -9305,7 +9250,7 @@ pub(super) fn scoped_application(terms: &[Term], work: &mut Work, frame: Frame, 
                 child = { const PRIOR_INDEX: i64 = -3; PRIOR_INDEX };
             };
             // airr 4448:13
-            start_count({ let (index, values) = (meter, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(4448, 40) })? }, size, child);
+            start_count(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, meter, &const { __airr_source_files::file_0(4448, 40) })?, size, child);
         } else {
             // airr 4450:13
             let ignored: i64 = match check_applications(terms, &mut (*work), frame.r#term, frame.r#local, frame.r#term)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) };
@@ -9320,7 +9265,11 @@ pub(super) fn scoped_application(terms: &[Term], work: &mut Work, frame: Frame, 
         // airr 4459:9
         let prev: Term = terms[airr_host_std::vector_storage::index(terms, prefix, &const { __airr_source_files::file_0(4459, 22) })?];
         // airr 4460:9
-        if ((((prev.r#kind == { const APP: i64 = 4; APP }) && (terms[airr_host_std::vector_storage::index(terms, prev.r#b, &const { __airr_source_files::file_0(4460, 37) })?].r#kind == { const APP: i64 = 4; APP })) && (terms[airr_host_std::vector_storage::index(terms, prev.r#b, &const { __airr_source_files::file_0(4460, 66) })?].r#loose >= 0_i64)) && match contains_open(terms, &mut (*work), terms[airr_host_std::vector_storage::index(terms, t.r#a, &const { __airr_source_files::file_0(4461, 53) })?].r#b, prev.r#b)? { Ok(v) => v, Err(e) => return Ok(Err(e.into())) }) {
+        if ((((prev.r#kind == { const APP: i64 = 4; APP }) && (terms[airr_host_std::vector_storage::index(terms, prev.r#b, &const { __airr_source_files::file_0(4460, 37) })?].r#kind == { const APP: i64 = 4; APP })) && (terms[airr_host_std::vector_storage::index(terms, prev.r#b, &const { __airr_source_files::file_0(4460, 66) })?].r#loose >= 0_i64)) && match {
+            let __airr_arg2 = terms[airr_host_std::vector_storage::index(terms, t.r#a, &const { __airr_source_files::file_0(4461, 53) })?].r#b;
+            let __airr_arg3 = prev.r#b;
+            contains_open(terms, &mut (*work), __airr_arg2, __airr_arg3)?
+        } { Ok(v) => v, Err(e) => return Ok(Err(e.into())) }) {
             // airr 4462:13
             top = push(&mut (*work), { const INFER: i64 = 0; INFER }, top, prefix, { const PRIOR_ARGUMENT: i64 = 13; PRIOR_ARGUMENT }, frame.r#aux, meter);
             // airr 4463:13
@@ -10084,7 +10033,7 @@ pub(super) fn substitute_at(terms: &mut Vec<Term>, work: &mut Work, root: i64, r
                 // airr 819:17
                 id = spine_argument(&(*terms), frame.r#term, left.wrapping_sub(1_i64))?;
                 // airr 820:17
-                save_rebuild({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(820, 45) })? }, result, left);
+                save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(820, 45) })?, result, left);
                 // airr 821:17
                 top = slot;
                 // airr 822:17
@@ -10132,7 +10081,7 @@ pub(super) fn substitute_at(terms: &mut Vec<Term>, work: &mut Work, root: i64, r
                     // airr 845:21
                     if ((airr_host_std::vector_storage::at(&(*terms), id, &const { __airr_source_files::file_0(845, 29) })?.r#loose >= depth) || (closing && (airr_host_std::vector_storage::at(&(*terms), id, &const { __airr_source_files::file_0(845, 69) })?.r#latest >= replacement))) {
                         // airr 846:25
-                        save_rebuild({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(846, 53) })? }, left, frame.r#stage);
+                        save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(846, 53) })?, left, frame.r#stage);
                         // airr 847:25
                         top = slot;
                         // airr 848:25
@@ -10165,7 +10114,7 @@ pub(super) fn substitute_at(terms: &mut Vec<Term>, work: &mut Work, root: i64, r
                 // airr 865:17
                 let children: i64 = expanded.wrapping_sub(frame.r#stage);
                 // airr 866:17
-                save_rebuild({ let (index, values) = (slot, &mut (*work).r#frames); airr_host_std::vector_storage::at_mut(values, index, &const { __airr_source_files::file_0(866, 45) })? }, result, children);
+                save_rebuild(airr_host_std::vector_storage::at_mut(&mut (*work).r#frames, slot, &const { __airr_source_files::file_0(866, 45) })?, result, children);
                 // airr 867:17
                 entry = slot;
             };

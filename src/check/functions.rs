@@ -250,8 +250,8 @@ impl Compiler<'_, '_> {
             .iter()
             .map(|ty| self.parameter(owner, ty.clone(), pos))
             .collect();
-        #[cfg(feature = "ts")]
-        if self.project.cfg.is_ts() {
+        #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
+        if self.project.cfg.keep_binding_names() {
             for (p, &id) in function.parameters.iter().zip(&ids) {
                 self.steps[id].binding_name = Some(p.name.into());
             }
@@ -362,6 +362,23 @@ pub(crate) fn validate_declarations(
             .flat_map(|t| &t.methods)
             .map(|m| &m.function);
         for function in file.functions.iter().chain(methods).chain(defaults) {
+            // An unused generic body may never be instantiated. Catch a
+            // leftover preview hole even then, respecting real plan functions.
+            #[cfg(feature = "compiler")]
+            if function.is_generic()
+                && crate::plan::placeholder(function)
+                && !function.parameters.iter().any(|p| p.name == "plan")
+                && project
+                    .resolve_item(owner, "plan", function.pos, None)?
+                    .is_none()
+            {
+                return Err(Diagnostic::new(
+                    "NameError",
+                    function.pos,
+                    "replace plan() with an implementation or use 'airr plan' to preview",
+                )
+                .in_file(&module.source));
+            }
             super::bindings::Bindings::new(project, owner, &function.parameters)
                 .with_constants(&function.const_parameters)
                 .statements(&function.body)
@@ -598,6 +615,14 @@ pub(super) fn program<'p, 'a>(
         Ok(result)
     })?;
     if let Some(program) = &mut checked {
+        #[cfg(feature = "cpp-codegen")]
+        if project.cfg.cpp_debug
+            && bodies.is_empty()
+            && program.workers.is_empty()
+            && let Some(debug) = cpp_frames(project, program, &mut build)
+        {
+            return Ok(Some(debug));
+        }
         if bodies.is_empty()
             && program.workers.is_empty()
             && !program.is_async
@@ -609,4 +634,56 @@ pub(super) fn program<'p, 'a>(
         program.functions = bodies;
     }
     Ok(checked)
+}
+
+// Keep real call frames for ordinary by-value functions in a C++ debug
+// build. First check the original program with all caller facts, including
+// preconditions. Only use the separate bodies if they and their caller also
+// check independently. Generics, loans and writebacks stay specialized.
+#[cfg(feature = "cpp-codegen")]
+fn cpp_frames<'p, 'a>(
+    project: &'p Project<'a>,
+    program: &Checked,
+    build: &mut impl FnMut(&mut Compiler<'p, 'a>) -> Result<Option<Checked>, Diagnostic>,
+) -> Option<Checked> {
+    let mut functions = Functions::default();
+    for call in &program.native_calls {
+        let module = &project.modules[call.module];
+        let Some((index, f)) = module.file.functions.iter().enumerate()
+            .find(|(_, f)| f.pos == call.definition)
+        else {
+            continue;
+        };
+        let id = FunctionId::Free(call.module, index);
+        if program.frame_definition == Some(id)
+            || f.is_generic()
+            || f.is_async
+            || f.const_only
+            || f.tile
+            || f.returns.is_none()
+            || f.return_origins.is_reference()
+            || f.parameters.iter().any(|p| p.ty.is_none() || p.reference || p.mutable)
+        {
+            continue;
+        }
+        let inputs = call.inputs.iter()
+            .map(|&id| program.steps[id].ty.clone())
+            .collect::<Vec<_>>();
+        let output = &program.steps[call.output].ty;
+        if inputs.iter().all(frame_value) && frame_value(output) {
+            functions.register_call(id, false, inputs, output.clone());
+        }
+    }
+    if functions.0.is_empty() {
+        return None;
+    }
+    let bodies = functions.bodies(project).ok()?;
+    let mut compiler = Compiler::new(project);
+    compiler.functions = functions;
+    let mut debug = build(&mut compiler).ok()??;
+    if compiler.functions.0.len() != bodies.len() || !debug.workers.is_empty() {
+        return None;
+    }
+    debug.functions = bodies;
+    Some(debug)
 }

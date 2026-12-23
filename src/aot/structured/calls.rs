@@ -78,6 +78,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
         repeated: bool,
     ) -> Option<Operand<'p, 'a>> {
         let step = &frame.steps[site.value];
+        if args.is_empty() && let Some(op) = self.math_operator(site) {
+            return self.scalar_math(op, receiver.value()?, frame, site).map(Operand::Value);
+        }
         if let Instruction::Apply(op, inputs) = &step.instruction
             && op.integer_method() == Some(name)
         {
@@ -856,7 +859,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
         &self,
         at: Position,
         site: &SourceSite,
-        step: &'p Step,
+        frame: &'p Checked,
         args: Vec<Operand<'p, 'a>>,
         labels: &[Option<&str>],
         scope: &Scope,
@@ -864,6 +867,10 @@ impl<'p, 'a> Emitter<'p, 'a> {
         needed: bool,
     ) -> Option<Operand<'p, 'a>> {
         let mut args = args.into_iter();
+        let step = &frame.steps[site.value];
+        if args.len() == 1 && let Some(op) = self.math_operator(site) {
+            return self.scalar_math(op, args.next()?.value()?, frame, site).map(Operand::Value);
+        }
         let value = match site.target.as_ref()? {
             Target::Item(item @ Item::TraitMethod(..))
                 if matches!(&step.ty, Ty::Struct(s) if s.is_borrow())
@@ -1172,7 +1179,24 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     fallible,
                 }
             }
+            Target::Builtin(Operator::FormatFixed) => {
+                self.fixed(step, args.next()?.value()?, args.next()?.value()?, labels)?
+            }
             Target::Builtin(op) if labels.iter().all(Option::is_none) => match op {
+                Operator::IsNan | Operator::IsFinite => {
+                    let input = args.next()?.value()?;
+                    let code = match input.ty {
+                        ref ty if ty.is_float() => {
+                            let method = if *op == Operator::IsNan { "is_nan" } else { "is_finite" };
+                            format!("{}.{method}()", input.receiver())
+                        }
+                        // The answer is constant, but the argument may have effects.
+                        Ty::I64 if input.integer_literal().is_some() => (*op == Operator::IsFinite).to_string(),
+                        Ty::I64 => format!("{{ let _ = {}; {} }}", input.code, *op == Operator::IsFinite),
+                        _ => return None,
+                    };
+                    Value { code, ty: Ty::Bool, fallible: input.fallible, local: false }
+                }
                 Operator::Io(IoOp::Stdout | IoOp::Stderr, _) => Value::new("()", step.ty.clone()),
                 Operator::StringRange(_) => return self.string_range(args.next()?, args.next()?, args.next()?, step),
                 Operator::CopyBorrowed => {
@@ -1317,55 +1341,60 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         local: false,
                     }
                 }
+                Operator::AssertEq | Operator::AssertNe => {
+                    self.comparison_assertion(op, step, args.next()?, args.next()?)?
+                }
+                Operator::AssertAbsDiffEq | Operator::AssertRelativeEq | Operator::AssertUlpsEq => {
+                    if !matches!(&step.instruction, Instruction::Apply(checked, _) if checked == op) {
+                        return None;
+                    }
+                    let values = args.map(|arg| Some(arg.value()?.code)).collect::<Option<Vec<_>>>()?;
+                    let (file, pos) = self.diagnostics.location(&step.artifact_source, step.pos);
+                    let site = format!("{file}:{}:{}", pos.line, pos.column);
+                    Value {
+                        code: crate::aot::numeric::tolerance(op, &values, "airr_host_std", &site)?,
+                        ty: Ty::Null,
+                        local: false,
+                        fallible: true,
+                    }
+                }
                 Operator::Print => {
-                    let v = match args.next()? {
-                        Operand::Text(s) if !needed => Value::new(format!("{s:?}"), Ty::String),
-                        Operand::Alias(place, ty) if !needed => place.read(ty),
-                        Operand::BorrowedStr {
-                            value,
-                            stable: true,
-                        } if !needed => value,
-                        operand => operand.value()?,
-                    };
-                    let prefix = self.diagnostic(step, "IoError", "");
-                    let display = match &v.ty {
-                        Ty::I64 | Ty::Usize | Ty::U8 | Ty::RustNumber(_) | Ty::Bool | Ty::Nat => "value",
-                        ty if option_item(ty).is_some_and(|item|
-                            matches!(item, Ty::String | Ty::Char | Ty::I64 | Ty::Usize | Ty::U8 | Ty::Bool)
-                                || matches!(item, Ty::Vector(_)) && native_vector(item)) =>
-                            "format_args!(\"{:?}\", value)",
-                        Ty::Vector(Element::F64) =>
-                            "format!(\"[{}]\", value.iter().map(|x| airr_host_std::FloatText(*x).to_string()).collect::<Vec<_>>().join(\", \"))",
-                        Ty::Vector(Element::I64 | Element::U8 | Element::Usize | Element::String | Element::Char | Element::Bool) =>
-                            "format_args!(\"{:?}\", value)",
-                        Ty::Vector(Element::Struct(_)) if native_vector(&v.ty) =>
-                            "format_args!(\"{:?}\", value)",
-                        ty if ty.tuple_fields().is_some_and(|fields| (1..=12).contains(&fields.len())
-                            && fields.iter().all(|t| matches!(t, Ty::I64 | Ty::U8 | Ty::Usize))) =>
-                            "format_args!(\"{:?}\", value)",
-                        Ty::F64 => "airr_host_std::FloatText(value)",
-                        Ty::String | Ty::Char => "format_args!(\"{:?}\", value)",
-                        Ty::Struct(s) if s.is_borrow() && matches!(s.0.arguments[0], Ty::String | Ty::Char | Ty::I64 | Ty::Usize | Ty::U8 | Ty::Bool) =>
-                            "format_args!(\"ref {:?}\", value)",
-                        _ => return None,
-                    };
+                    let input = args.next()?;
+                    let v = if needed { input.value()? } else { input.display_input()? };
                     if needed && v.local && (v.ty == Ty::String || matches!(v.ty, Ty::Vector(_))) {
                         return None;
                     }
-                    let (arg, result) = if !needed && v.local {
-                        (String::new(), display.replace("value", &v.code))
-                    } else {
-                        (format!("let value = {}; ", v.code), display.into())
+                    // A statement borrows its operand directly through format_args!.
+                    // A print used as an expression must also return that same value.
+                    let value = if needed { "value" } else { &v.code };
+                    let prefix = self.diagnostics.at(
+                        Diagnostic::new("IoError", step.pos, ""), &step.artifact_source,
+                    );
+                    let line = |template: &str, arg: &str| format!(
+                        "airr_host_std::write_line(format_args!({template:?}, {arg}), {prefix:?})?"
+                    );
+                    let write = match &v.ty {
+                        Ty::I64 | Ty::Usize | Ty::U8 | Ty::RustNumber(_) | Ty::Bool | Ty::Nat => line("{}", value),
+                        ty if scalars::native_debug(ty) => line("{:?}", value),
+                        Ty::Vector(Element::Struct(_)) if native_vector(&v.ty) => line("{:?}", value),
+                        ty if option_item(ty).is_some_and(native_vector) => line("{:?}", value),
+                        ty if result_items(ty).is_some_and(|(ok, err)|
+                            *ok == Ty::I64 && self.project.is_overflow_error(err)) => {
+                            // Only a printed result needs the AirR field name.
+                            let ok = line("Ok({})", "n");
+                            let err = line("Err(OverflowError(message = {:?}))", "e.0");
+                            format!("match &({value}) {{ Ok(n) => {ok}, Err(e) => {err} }}")
+                        }
+                        Ty::Struct(s) if s.is_borrow() && matches!(s.0.arguments[0], Ty::String | Ty::Char | Ty::I64 | Ty::Usize | Ty::U8 | Ty::Bool) =>
+                            line("ref {:?}", value),
+                        _ => return None,
                     };
-                    let (returned, ty) = if needed { ("; value", v.ty) } else { ("", Ty::Null) };
-                    Value {
-                        code: format!(
-                            "{{ {arg}airr_host_std::write_line(format_args!(\"{{}}\", {result}), {prefix})?{returned} }}"
-                        ),
-                        ty,
-                        fallible: true,
-                        local: false,
-                    }
+                    let (code, ty) = if needed {
+                        (format!("{{ let value = {}; {write}; value }}", v.code), v.ty)
+                    } else {
+                        (write, Ty::Null)
+                    };
+                    Value { code, ty, fallible: true, local: false }
                 }
                 Operator::Nchar if args.len() == 1 => {
                     let text = args.next()?.length_input()?;

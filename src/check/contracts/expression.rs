@@ -2,17 +2,116 @@ use super::*;
 use crate::modules::Item;
 use crate::parser::MatchArm;
 
+impl Term {
+    pub(super) fn tuple(fields: Vec<Self>, pos: Position) -> Result<Self, Diagnostic> {
+        if fields.iter().all(|x| {
+            matches!(
+                x,
+                Self::Bool(_)
+                    | Self::Int(_)
+                    | Self::Word(..)
+                    | Self::Float(..)
+                    | Self::Unit
+                    | Self::Tuple(_)
+            )
+        }) {
+            Ok(Self::Tuple(fields))
+        } else {
+            Err(error(pos, "verified tuples require scalar fields"))
+        }
+    }
+}
+
 impl Verifier<'_, '_> {
+    // Use the ordinary comparison rules for each field, including the
+    // width of an unsuffixed integer in e.g. result == (0, false).
+    fn field_equality(
+        &mut self,
+        s: &State,
+        a: &Term,
+        b: &Term,
+        pos: Position,
+    ) -> Result<V, Diagnostic> {
+        match (a, b) {
+            (Term::Record(x), Term::Record(y)) => {
+                a.same_sort(b, pos)?;
+                x.fields
+                    .iter()
+                    .try_fold(V::boolean(true), |eq, (name, field)| {
+                        Ok(eq.and(self.field_equality(s, field, &y.fields[name], pos)?))
+                    })
+            }
+            (Term::Enum(x), Term::Enum(y)) => {
+                a.same_sort(b, pos)?;
+                let mut eq = x.tag.eqv(&y.tag);
+                for (tag, (xs, ys)) in x.variants.iter().zip(&y.variants).enumerate() {
+                    for (left, right) in xs.iter().zip(ys) {
+                        eq = eq.and(
+                            x.tag
+                                .eqv(tag)
+                                .implies(self.field_equality(s, left, right, pos)?),
+                        );
+                    }
+                }
+                Ok(eq)
+            }
+            (Term::Element(t, x), Term::Element(u, y)) if t == u => Ok(x.eqv(y)),
+            (Term::Seq(x), Term::Seq(y)) if x.element == y.element => {
+                let k = self.solver.fresh(Sort::Int);
+                Ok(x.len.eqv(&y.len).and(
+                    k.forall(
+                        k.index(&x.len)
+                            .implies(x.data.read(&k).eqv(y.data.read(&k))),
+                    ),
+                ))
+            }
+            _ if let Some(eq) = a.choice_equality(b) => {
+                a.same_sort(b, pos)?;
+                Ok(eq)
+            }
+            (Term::Tuple(xs), Term::Tuple(ys)) if xs.len() == ys.len() => {
+                xs.iter().zip(ys).try_fold(V::boolean(true), |eq, (x, y)| {
+                    Ok(eq.and(self.field_equality(s, x, y, pos)?))
+                })
+            }
+            (Term::Unit, Term::Unit) => Ok(V::boolean(true)),
+            (Term::Float(f, x, _), Term::Float(t, y, _)) if f == t => Ok(f.equal(x, y)),
+            (Term::Bool(x), Term::Bool(y)) | (Term::Int(x), Term::Int(y)) => Ok(x.eqv(y)),
+            (Term::Word(..), _) | (_, Term::Word(..)) => self
+                .machine_binary(s, &Operator::Eq, a, b, true, pos)?
+                .bool(pos)
+                .cloned(),
+            _ => Err(a.incompatible(b, pos)),
+        }
+    }
+
     pub(super) fn eval(
         &mut self,
         s: &State,
         nodes: &Nodes<'_>,
         logic: bool,
     ) -> Result<Term, Diagnostic> {
+        self.eval_as(s, nodes, logic, None, None)
+    }
+
+    pub(super) fn eval_as(
+        &mut self,
+        s: &State,
+        nodes: &Nodes<'_>,
+        logic: bool,
+        target: Option<&Term>,
+        result: Option<&TypeName>,
+    ) -> Result<Term, Diagnostic> {
+        if !logic && let Some(value) = self.reduction_value(s, nodes)? {
+            return Ok(value);
+        }
         let mut stack = Vec::<Term>::new();
         let mut indices = Vec::new();
         for (k, (node, at)) in nodes.iter().enumerate() {
             let pos = *at;
+            let sequence = result
+                .filter(|_| k + 1 == nodes.len())
+                .and_then(sequence::result_type);
             if !logic {
                 match node {
                     Expr::Name(n) if self.implicit.as_ref() == Some(n) => {
@@ -36,7 +135,7 @@ impl Verifier<'_, '_> {
             }
             let bad = || error(pos, "unsupported expression in verified code");
             let pop = |v: &mut Vec<Term>| v.pop().ok_or_else(bad);
-            let value = match node {
+            let mut value = match node {
                 Expr::Name(n) if n == "NULL" => Term::Unit,
                 Expr::Name(n) if matches!(n.as_str(), "true" | "false") => {
                     Term::Bool(V::boolean(n == "true"))
@@ -45,12 +144,21 @@ impl Verifier<'_, '_> {
                     Term::Int(V::from(x))
                 }
                 Expr::Name(n)
+                    if !s.vars.contains_key(n)
+                        && let Some(x) = crate::check::named_constant(n)
+                            .as_ref()
+                            .and_then(float::literal) =>
+                {
+                    x
+                }
+                Expr::Name(n)
                     if let Some(x) = crate::check::named_constant(n)
                         && let Some(k) = x.unsigned() =>
                 {
                     Term::Word(x.ty(), V::from(i128::from(k)))
                 }
                 Expr::TypedNumber(Value::I64(n)) => Term::Int(V::from(*n)),
+                Expr::TypedNumber(v) if let Some(x) = float::literal(v) => x,
                 Expr::TypedNumber(v) if let Some(n) = v.unsigned() => {
                     Term::Word(v.ty(), V::from(i128::from(n)))
                 }
@@ -63,8 +171,89 @@ impl Verifier<'_, '_> {
                 {
                     self.variant(n, None, pos)?
                 }
+                // Contracts are checked before the eager constant pass. Resolve
+                // the initializer in its declaring module, after local bindings.
+                Expr::Name(n)
+                    if !s.vars.contains_key(n)
+                        && let Some(Item::Constant(owner, index)) =
+                            self.project.resolve_item(self.owner, n, pos, None)? =>
+                {
+                    let value = crate::check::constants::named(self.project, owner, index)?;
+                    match value {
+                        Value::I64(x) => Term::Int(V::from(x)),
+                        Value::Bool(x) => Term::Bool(V::boolean(x)),
+                        v if let Some(x) = float::literal(&v) => x,
+                        v if let Some(x) = v.unsigned() => {
+                            Term::Word(v.ty(), V::from(i128::from(x)))
+                        }
+                        _ => return Err(error(pos, "expected a scalar contract constant")),
+                    }
+                }
+                Expr::Name(n) | Expr::Specialize { name: n, .. }
+                    if !s.vars.contains_key(n)
+                        && let Some(item @ Item::Variant(m, _, _)) =
+                            self.project.resolve_item(self.owner, n, pos, None)?
+                        && !self.project.is_standard(m) =>
+                {
+                    let types = match node {
+                        Expr::Specialize { types, .. } => types.as_slice(),
+                        _ => &[],
+                    };
+                    self.construct_data(s, item, types, &[], vec![], result, pos)?
+                }
                 Expr::Name(n) => s.get(n, pos)?,
                 Expr::DottedName { projection, .. } => self.eval(s, projection, logic)?,
+                Expr::Array {
+                    count,
+                    repeat: None,
+                } if let Some((element, Some(len))) = sequence
+                    && *count as i128 == len =>
+                {
+                    let start = stack.len().checked_sub(*count).ok_or_else(bad)?;
+                    self.sequence_literal(&stack.split_off(start), element, pos)?
+                }
+                Expr::Expand { name, input }
+                    if let Some((element, None)) = sequence
+                        && !input.repeat =>
+                {
+                    let (owner, template) = self
+                        .project
+                        .expression_template(self.owner, name, pos, None, false)?;
+                    if !self.project.is_standard(owner)
+                        || template.name != "vec"
+                        || template.callee != "c"
+                        || template.splices != [0]
+                    {
+                        return Err(bad());
+                    }
+                    let items = input
+                        .expressions
+                        .iter()
+                        .map(|expr| self.eval(s, expr, false))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.sequence_literal(&items, element, pos)?
+                }
+                Expr::Tuple(count) => {
+                    let start = stack.len().checked_sub(*count).ok_or_else(bad)?;
+                    Term::tuple(stack.split_off(start), pos)?
+                }
+                Expr::Field(field) if matches!(stack.last(), Some(Term::Tuple(_))) => {
+                    let Term::Tuple(fields) = pop(&mut stack)? else {
+                        unreachable!()
+                    };
+                    field
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| fields.get(i))
+                        .cloned()
+                        .ok_or_else(|| error(pos, format!("invalid tuple field .{field}")))?
+                }
+                Expr::Field(field) if matches!(stack.last(), Some(Term::Record(_))) => {
+                    let Term::Record(record) = pop(&mut stack)? else {
+                        unreachable!()
+                    };
+                    self.record_field(&record, field, pos)?
+                }
                 Expr::Field(field) if self.projection.as_deref() == Some(field) => {
                     // Inside a checked comparison the only observable part
                     // of either record is this one integer projection.
@@ -72,6 +261,12 @@ impl Verifier<'_, '_> {
                         return Err(bad());
                     };
                     Term::Int(key)
+                }
+                Expr::Field(field) if matches!(stack.last(), Some(Term::Element(..))) => {
+                    let Term::Element(ty, id) = pop(&mut stack)? else {
+                        unreachable!()
+                    };
+                    self.element_field(&ty, &id, field, pos)?
                 }
                 Expr::Field(field) if *field == "value" => {
                     let Term::Finite(v) = pop(&mut stack)? else {
@@ -83,11 +278,23 @@ impl Verifier<'_, '_> {
                         Term::Natural(v)
                     }
                 }
+                Expr::Number { digits, negative } if digits.contains(['.', 'e', 'E']) => {
+                    float::decimal(s, &stack, nodes, k, digits, *negative, pos)?
+                }
                 Expr::Number { digits, negative } => {
-                    let n = digits.replace('_', "").parse::<i128>().map_err(|_| bad())?;
+                    let out_of_range = || {
+                        error(
+                            pos,
+                            "integer literal outside i64 and u64 ranges in verified code",
+                        )
+                    };
+                    let n = digits
+                        .replace('_', "")
+                        .parse::<i128>()
+                        .map_err(|_| out_of_range())?;
                     let n = if *negative { -n } else { n };
                     if i64::try_from(n).is_err() && u64::try_from(n).is_err() {
-                        return Err(bad());
+                        return Err(out_of_range());
                     }
                     Term::Int(V::from(n))
                 }
@@ -100,7 +307,13 @@ impl Verifier<'_, '_> {
                 }
                 Expr::Unary(Operator::Neg) => {
                     let x = pop(&mut stack)?;
-                    self.arithmetic(s, V::from(0).minus(x.int(pos)?), logic, pos)
+                    if let Term::Real(_) = x {
+                        self.real_binary(s, &Operator::Sub, Term::Int(V::from(0)), x, pos)?
+                    } else if let Term::Float(fmt, rank, bits) = x {
+                        Term::Float(fmt, fmt.neg(&rank), fmt.flip_sign(&bits))
+                    } else {
+                        self.arithmetic(s, V::from(0).minus(x.int(pos)?), logic, pos)
+                    }
                 }
                 Expr::Unary(Operator::ScalarCast(t)) => {
                     if t.integer_bits().is_none() {
@@ -120,8 +333,56 @@ impl Verifier<'_, '_> {
                     }
                 }
                 Expr::Binary(op) => {
-                    let b = pop(&mut stack)?;
-                    let a = pop(&mut stack)?;
+                    let mut b = pop(&mut stack)?;
+                    let mut a = pop(&mut stack)?;
+                    if matches!(a, Term::Real(_)) || matches!(b, Term::Real(_)) {
+                        stack.push(self.real_binary(s, op, a, b, pos)?);
+                        continue;
+                    }
+                    if matches!(a, Term::Float(..)) || matches!(b, Term::Float(..)) {
+                        let result = self.float_binary(s, op, &a, &b, pos)?;
+                        #[cfg(feature = "compiler")]
+                        if !logic
+                            && self.project.cfg.rewrite_mode == crate::cfg::RewriteMode::Search
+                            && matches!(
+                                nodes[..k].last(),
+                                Some((Expr::Number { .. } | Expr::TypedNumber(_), _))
+                            )
+                        {
+                            self.note_float_identity(s, op, &a, &b, &result, pos);
+                        }
+                        stack.push(result);
+                        continue;
+                    }
+                    if logic && matches!(op, Operator::Eq | Operator::Ne) {
+                        a.resolve_constructor(Some(&b), &self.output, pos)?;
+                        b.resolve_constructor(Some(&a), &self.output, pos)?;
+                        match (&a, &b) {
+                            (Term::Tuple(_) | Term::Unit | Term::Enum(_), _)
+                            | (Term::Record(_), Term::Record(_)) => {
+                                let eq = self.field_equality(s, &a, &b, pos)?;
+                                stack.push(Term::Bool(if *op == Operator::Eq {
+                                    eq
+                                } else {
+                                    eq.not()
+                                }));
+                                continue;
+                            }
+                            (Term::Element(t, _), Term::Bool(x)) if t == "bool" => {
+                                b = Term::bool_element(x);
+                            }
+                            (Term::Bool(x), Term::Element(t, _)) if t == "bool" => {
+                                a = Term::bool_element(x);
+                            }
+                            (Term::Element(..), Term::Record(r)) => {
+                                b = r.element().ok_or_else(bad)?;
+                            }
+                            (Term::Record(r), Term::Element(..)) => {
+                                a = r.element().ok_or_else(bad)?;
+                            }
+                            _ => (),
+                        }
+                    }
                     // A vector-to-scalar comparison preserves the input
                     // length. Keep the exact SSA snapshot for later reads.
                     if let (Term::Seq(xs), Term::Int(rhs)) = (&a, &b)
@@ -166,14 +427,23 @@ impl Verifier<'_, '_> {
                     match op {
                         Operator::Eq | Operator::Ne => {
                             let eq = match (&a, &b) {
-                                (Term::Seq(x), Term::Seq(y)) if logic => {
-                                    let k = self.solver.fresh(Sort::Int);
-                                    x.len.eqv(&y.len).and(
-                                        k.forall(
-                                            k.index(&x.len)
-                                                .implies(x.data.read(&k).eqv(y.data.read(&k))),
-                                        ),
-                                    )
+                                _ if logic && let Some(equal) = a.choice_equality(&b) => equal,
+                                (Term::Seq(_), Term::Seq(_)) if logic => {
+                                    self.field_equality(s, &a, &b, pos)?
+                                }
+                                (Term::Record(_), _) if !logic => {
+                                    return Err(error(
+                                        pos,
+                                        "compare the fields of the record explicitly",
+                                    ));
+                                }
+                                (Term::Element(t, _), _)
+                                    if !logic && self.equality_types.contains(t) =>
+                                {
+                                    return Err(error(
+                                        pos,
+                                        "use beq for executable equality with a LawfulEq bound",
+                                    ));
                                 }
                                 (Term::Element(..), _) if !logic => return Err(bad()),
                                 (Term::Bool(x), Term::Bool(y))
@@ -199,6 +469,9 @@ impl Verifier<'_, '_> {
                             }
                         }
                     }
+                }
+                Expr::Exists { var, domain, goal } if logic => {
+                    Term::Bool(self.quantify(s, var, domain, goal, pos, true)?)
                 }
                 Expr::Implies(rhs) if logic => {
                     let premise = pop(&mut stack)?.bool(pos)?.clone();
@@ -293,6 +566,15 @@ impl Verifier<'_, '_> {
                         }
                         self.solver
                             .site(start, pos, if logic { "logical read" } else { "read" });
+                        #[cfg(feature = "compiler")]
+                        if let Some(value) = self
+                            .sample_cells
+                            .as_ref()
+                            .and_then(|cells| cells.read(seq, i))
+                        {
+                            stack.push(value);
+                            continue;
+                        }
                         seq.at(i)
                     }
                 }
@@ -301,18 +583,60 @@ impl Verifier<'_, '_> {
                     let a = pop(&mut stack)?;
                     Term::Domain(a.index(pos)?.clone(), b.index(pos)?.clone())
                 }
+                Expr::If { yes, no } if logic => {
+                    // Like implication, each branch can rely on its guard for
+                    // partial operations. No bindings escape into either arm.
+                    let test = pop(&mut stack)?.bool(pos)?.clone();
+                    let mut branch = |guard: V, arm: &[crate::parser::Statement<'_>]| {
+                        if let [stmt] = arm
+                            && stmt.binding.is_none()
+                            && stmt.pattern.is_none()
+                            && stmt.destination.is_empty()
+                            && !stmt.reference
+                        {
+                            let mut edge = s.clone();
+                            edge.facts.push(guard.clone());
+                            return crate::with_stack(|| self.eval(&edge, &stmt.expression, true));
+                        }
+                        Err(error(
+                            pos,
+                            "expected if c { P } else { Q } with one pure expression per branch",
+                        ))
+                    };
+                    let yes = branch(test.clone(), yes)?;
+                    let no = branch(test.not(), no.as_deref().unwrap_or_default())?;
+                    match (&yes, &no) {
+                        (Term::Int(_), Term::Int(_)) | (Term::Word(..), Term::Word(..)) => {
+                            body::join(&test, &yes, &no, pos)?
+                        }
+                        _ => Term::Bool(
+                            test.implies(yes.bool(pos)?)
+                                .and(test.not().implies(no.bool(pos)?)),
+                        ),
+                    }
+                }
+                Expr::If { yes, no } if !logic && s.in_match_arm => {
+                    // Inside a larger expression (e.g. a constructor argument),
+                    // only the conditional's value can leave its scope.
+                    let test = pop(&mut stack)?;
+                    self.arm_if(
+                        &mut s.clone(),
+                        (test.bool(pos)?, pos),
+                        (yes, no.as_deref()),
+                        &[],
+                        None,
+                        None,
+                    )?
+                }
                 Expr::Match(arms) => match pop(&mut stack)? {
+                    Term::Enum(value) => {
+                        self.enum_match(s, arms, &value, logic, target, result, pos)?
+                    }
+                    ref input if let Some((some, value)) = input.option_parts() => self
+                        .checked_match(s, arms, (some, value, None), logic, target, result, pos)?,
                     Term::BoundedResult { ok, value } if logic => {
                         self.result_match(s, arms, &ok, &value, pos)?
                     }
-                    Term::CheckedInt { ty, some, value } => self.checked_match(
-                        s,
-                        arms,
-                        &some,
-                        (machine::result(&ty, value), None),
-                        logic,
-                        pos,
-                    )?,
                     Term::Outcome {
                         ty,
                         err_ty,
@@ -322,16 +646,60 @@ impl Verifier<'_, '_> {
                     } => self.checked_match(
                         s,
                         arms,
-                        &ok,
                         (
+                            &ok,
                             machine::result(&ty, value),
                             Some(machine::result(&err_ty, error)),
                         ),
                         logic,
+                        target,
+                        result,
                         pos,
                     )?,
                     _ => return Err(bad()),
                 },
+                Expr::Method {
+                    name,
+                    arguments,
+                    types,
+                    field_first: false,
+                    ..
+                } if types.is_empty()
+                    && arguments
+                        .iter()
+                        .all(|a| a.label.is_none() && a.access == crate::parser::Access::Read)
+                    && let Some(base) = stack.len().checked_sub(arguments.len() + 1)
+                    && let Term::Abstract(receiver) = &stack[base] =>
+                {
+                    let result =
+                        self.bound_read(s, receiver, name, &stack[base + 1..], pos, logic)?;
+                    stack.truncate(base);
+                    result
+                }
+                Expr::Method {
+                    name,
+                    arguments,
+                    types,
+                    field_first: false,
+                    ..
+                } if types.is_empty()
+                    && arguments
+                        .iter()
+                        .all(|a| a.label.is_none() && a.access == crate::parser::Access::Read)
+                    && let Some(base) = stack.len().checked_sub(arguments.len() + 1)
+                    && matches!(stack[base], Term::Record(_)) =>
+                {
+                    let result = self.read_method(
+                        s,
+                        (&stack[base], None),
+                        name,
+                        &stack[base + 1..],
+                        pos,
+                        logic,
+                    )?;
+                    stack.truncate(base);
+                    result
+                }
                 Expr::Method {
                     name,
                     field_first: false,
@@ -353,7 +721,7 @@ impl Verifier<'_, '_> {
                     self.machine_method(s, name, &args, logic, pos)?
                 }
                 Expr::Method {
-                    name: "le",
+                    name: name @ ("le" | "beq"),
                     field_first: false,
                     arguments,
                     types,
@@ -365,7 +733,35 @@ impl Verifier<'_, '_> {
                 {
                     let b = pop(&mut stack)?;
                     let a = pop(&mut stack)?;
-                    self.compare(&a, &b, pos, logic)?
+                    if *name == "beq" {
+                        self.equal_elements(&a, &b, pos, logic)?
+                    } else {
+                        self.compare(&a, &b, pos, logic)?
+                    }
+                }
+                Expr::Method {
+                    name: "sqrt",
+                    arguments,
+                    types,
+                    ..
+                } if arguments.is_empty() && types.is_empty() => {
+                    self.float_root(s, &pop(&mut stack)?, pos)?
+                }
+                Expr::Method {
+                    name: "to_bits",
+                    arguments,
+                    types,
+                    ..
+                } if logic && arguments.is_empty() && types.is_empty() => {
+                    self.float_bits(&pop(&mut stack)?, pos)?
+                }
+                Expr::Method {
+                    name: "is_empty",
+                    arguments,
+                    types,
+                    ..
+                } if arguments.is_empty() && types.is_empty() => {
+                    Term::Bool(pop(&mut stack)?.seq(pos)?.len.eqv(0))
                 }
                 Expr::Method {
                     name: "len",
@@ -384,17 +780,113 @@ impl Verifier<'_, '_> {
                 } => {
                     if arguments
                         .iter()
-                        .any(|a| a.label.is_some() || a.access != crate::parser::Access::Read)
+                        .any(|a| a.access != crate::parser::Access::Read)
                     {
                         return Err(bad());
                     }
                     let mut args =
                         stack.split_off(stack.len().checked_sub(arguments.len()).ok_or_else(bad)?);
+                    // A qualified receiver such as f32::NAN is parsed as
+                    // part of the call path, without a separate method node.
+                    if logic
+                        && types.is_empty()
+                        && args.is_empty()
+                        && let Some(receiver) = name.strip_suffix("::to_bits")
+                        && !s.vars.contains_key(receiver)
+                        && let Some(x) = crate::check::named_constant(receiver)
+                            .as_ref()
+                            .and_then(float::literal)
+                    {
+                        self.solver.note_float_literal(pos, &x);
+                        stack.push(self.float_bits(&x, pos)?);
+                        continue;
+                    }
+                    // The specification namespace exists only in contracts.
+                    // A user module or import called fp keeps its meaning.
+                    if logic
+                        && !*dotted
+                        && types.is_empty()
+                        && matches!(
+                            name.as_ref(),
+                            "fp::same"
+                                | "fp::add_rne"
+                                | "fp::sub_rne"
+                                | "fp::mul_rne"
+                                | "fp::div_rne"
+                                | "fp::sqrt_rne"
+                                | "fp::fma_rne"
+                                | "fp::ftz"
+                                | "fp::all_between"
+                                | "fp::sum"
+                                | "fp::mean"
+                                | "fp::dot"
+                                | "fp::relative_eq"
+                                | "fp::ulps_eq"
+                                | "fp::abs_diff_eq"
+                        )
+                        && !s.vars.contains_key("fp")
+                        && self
+                            .project
+                            .resolve_item(self.owner, "fp", pos, None)?
+                            .is_none()
+                    {
+                        if arguments.iter().any(|a| a.label.is_some()) {
+                            return Err(bad());
+                        }
+                        stack.push(self.float_call(s, name, &args, pos)?);
+                        continue;
+                    }
+                    if !*dotted
+                        && !name.starts_with("Self::")
+                        && !s.vars.contains_key(name.as_ref())
+                        && let Some(item @ (Item::Struct(m, _) | Item::Variant(m, _, _))) =
+                            self.project.resolve_item(self.owner, name, pos, None)?
+                        && !self.project.is_standard(m)
+                        // Bounded Nat constructors need the finite index proof below.
+                        && !matches!(item, Item::Struct(_, i)
+                            if self.project.modules[m].file.structs[i].nat_bound().is_some())
+                    {
+                        let term =
+                            self.construct_data(s, item, types, arguments, args, result, pos)?;
+                        if !logic && let Item::Struct(m, i) = item {
+                            self.checked.record_writes.insert((pos, m, i));
+                        }
+                        stack.push(term);
+                        continue;
+                    }
+                    if arguments.iter().any(|a| a.label.is_some()) {
+                        return Err(bad());
+                    }
                     let mut fun = name.as_ref();
+                    let mut receiver_name = None;
                     if *dotted {
-                        let (receiver, method) = fun.split_once("::").ok_or_else(bad)?;
+                        let (receiver, method) = fun.rsplit_once("::").ok_or_else(bad)?;
+                        receiver_name = Some(receiver);
                         fun = method;
-                        args.insert(0, s.get(receiver, pos)?);
+                        let value = if let Some((base, field)) = receiver.split_once("::") {
+                            match s.get(base, pos)? {
+                                Term::Record(record) => self.record_field(&record, field, pos)?,
+                                Term::Element(ty, id) => {
+                                    self.element_field(&ty, &id, field, pos)?
+                                }
+                                _ => return Err(bad()),
+                            }
+                        } else {
+                            s.get(receiver, pos)?
+                        };
+                        args.insert(0, value);
+                    }
+                    // Self::get(v, i) denotes the same observation as
+                    // v.get(i). Self is a proof binder, not a module.
+                    if logic
+                        && types.is_empty()
+                        && (*dotted || fun.starts_with("Self::"))
+                        && let [Term::Observations { receiver, fields }, rest @ ..] =
+                            args.as_slice()
+                    {
+                        let method = fun.strip_prefix("Self::").unwrap_or(fun);
+                        stack.push(self.law_read(s, receiver, fields, method, rest, pos)?);
+                        continue;
                     }
                     if logic
                         && !*dotted
@@ -423,16 +915,93 @@ impl Verifier<'_, '_> {
                         stack.push(self.predicate(s, (owner, index), fun, args, pos)?);
                         continue;
                     }
-                    if !types.is_empty()
-                        && !(logic
-                            && fun == "Seq"
-                            && types.len() == 1
-                            && args.len() == 1
-                            && s.matches_element(&types[0], &args[0].seq(pos)?.element))
+                    if logic
+                        && !*dotted
+                        && fun == "Seq"
+                        && let [x] = &args[..]
                     {
+                        let xs = self.sequence_model(s, x, pos)?;
+                        if !types.is_empty()
+                            && !matches!(&types[..], [t] if s.matches_element(t, &xs.element))
+                        {
+                            return Err(error(pos, "incompatible logical type argument"));
+                        }
+                        stack.push(Term::Seq(xs));
+                        continue;
+                    }
+                    if !types.is_empty() {
                         return Err(error(pos, "incompatible logical type argument"));
                     }
                     match (fun, args.as_slice()) {
+                        ("to_real", [x])
+                            if logic
+                                && !*dotted
+                                && !s.vars.contains_key(fun)
+                                && self
+                                    .project
+                                    .resolve_item(self.owner, fun, pos, None)?
+                                    .is_none() =>
+                        {
+                            self.to_real(x, pos)?
+                        }
+                        ("abs", [Term::Real(x)])
+                            if logic
+                                && !*dotted
+                                && !s.vars.contains_key(fun)
+                                && match self.project.resolve_item(self.owner, fun, pos, None)? {
+                                    None => true,
+                                    Some(Item::TraitMethod(id, _)) => {
+                                        self.project.is_standard(id.owner)
+                                            && self.project.trait_decl(id).name == "Abs"
+                                    }
+                                    _ => false,
+                                } =>
+                        {
+                            Term::Real(Box::new(airr_proof_ir::vc::float::real::Real::Abs(
+                                x.clone(),
+                            )))
+                        }
+                        ("sqrt", [x]) if *dotted => self.float_root(s, x, pos)?,
+                        (_, [x])
+                            if !*dotted
+                                && !s.vars.contains_key(fun)
+                                && let Some(Item::TraitMethod(id, slot)) =
+                                    self.project.resolve_item(self.owner, fun, pos, None)?
+                                && self.project.is_standard(id.owner)
+                                && self.project.trait_decl(id).name == "Sqrt"
+                                && self.project.trait_decl(id).methods[slot].function.name
+                                    == "sqrt" =>
+                        {
+                            self.float_root(s, x, pos)?
+                        }
+                        ("to_bits", [x]) if logic && *dotted => self.float_bits(x, pos)?,
+                        ("is_nan" | "is_finite", _)
+                            if !*dotted
+                                && !s.vars.contains_key(fun)
+                                && self
+                                    .project
+                                    .resolve_item(self.owner, fun, pos, None)?
+                                    .is_none() =>
+                        {
+                            self.float_call(s, fun, &args, pos)?
+                        }
+                        ("c", items)
+                            if !*dotted
+                                && let Some((element, None)) = sequence
+                                && !s.vars.contains_key(fun)
+                                && self
+                                    .project
+                                    .resolve_item(self.owner, fun, pos, None)?
+                                    .is_none() =>
+                        {
+                            self.sequence_literal(items, element, pos)?
+                        }
+                        (name, [Term::Abstract(receiver), rest @ ..]) if *dotted => {
+                            self.bound_read(s, receiver, name, rest, pos, logic)?
+                        }
+                        (name, [receiver @ Term::Record(_), rest @ ..]) if *dotted => {
+                            self.read_method(s, (receiver, receiver_name), name, rest, pos, logic)?
+                        }
                         (name, args) if *dotted && machine::method(name) => {
                             self.machine_method(s, name, args, logic, pos)?
                         }
@@ -463,6 +1032,7 @@ impl Verifier<'_, '_> {
                             }
                         }
                         ("le", [a, b]) if *dotted => self.compare(a, b, pos, logic)?,
+                        ("beq", [a, b]) if *dotted => self.equal_elements(a, b, pos, logic)?,
                         (_, [a])
                             if !*dotted
                                 && !s.vars.contains_key(fun)
@@ -479,6 +1049,7 @@ impl Verifier<'_, '_> {
                             }
                             Term::Int(x.length(pos)?)
                         }
+                        ("is_empty", [Term::Seq(xs)]) if *dotted => Term::Bool(xs.len.eqv(0)),
                         ("length", [x]) if logic => Term::Int(x.length(pos)?),
                         ("old", [_]) if logic && !*dotted => {
                             if !self.expanding.is_empty() {
@@ -497,7 +1068,6 @@ impl Verifier<'_, '_> {
                                 .cloned()
                                 .ok_or_else(|| error(pos, "old requires an entry parameter"))?
                         }
-                        ("Seq", [x]) if logic => Term::Seq(x.seq(pos)?.clone()),
                         ("indices", [x]) if logic => Term::Domain(V::from(0), x.length(pos)?),
                         ("Permutation", [a, b]) if logic => {
                             a.same_sort(b, pos)?;
@@ -540,6 +1110,29 @@ impl Verifier<'_, '_> {
                 }
                 _ => return Err(bad()),
             };
+            if let Term::Float(_, rank, bits) = &value {
+                if matches!(node, Expr::Number { .. } | Expr::TypedNumber(_))
+                    || matches!(node, Expr::Name(n) if !s.vars.contains_key(n))
+                {
+                    self.solver.note_float_literal(pos, &value);
+                }
+                for x in [rank, bits] {
+                    self.solver
+                        .conditions
+                        .check_expression(x, Sort::Int, &mut self.formula_fuel)
+                        .map_err(|why| error(pos, why.to_string()))?;
+                }
+            }
+            // A field constructor can supply a missing Option/Result type
+            // even when the enclosing function returns a different model.
+            if matches!(
+                nodes.get(k + 1),
+                Some((Expr::Method { .. } | Expr::Match(_), _))
+            ) || self.output.is_some()
+                && matches!(nodes.get(k + 1), Some((Expr::ArgumentValue(_), _)))
+            {
+                value.resolve_constructor(None, &self.output, pos)?;
+            }
             stack.push(value);
         }
         if stack.len() != 1 {
@@ -548,27 +1141,69 @@ impl Verifier<'_, '_> {
                 "expected one logical value",
             ));
         }
-        Ok(stack.pop().unwrap())
+        let mut value = stack.pop().unwrap();
+        let pos = nodes.last().unwrap().1;
+        // A call argument can supply its own concrete choice type. Generic
+        // method results still need the shape instantiated on the receiver.
+        if matches!(value, Term::Constructor(_))
+            && let Some(ty) = result
+            && let Some(shape) = self.choice_type(self.owner, ty, pos)?
+        {
+            value.resolve_constructor(target, &Some(shape), pos)?;
+        } else {
+            value.resolve_constructor(target, &self.output, pos)?;
+        }
+        Ok(value)
     }
 
-    // Expression matches cannot silently discard side effects.
+    pub(super) fn match_arm(
+        &mut self,
+        mut edge: State,
+        arm: &MatchArm<'_>,
+        guard: &V,
+        logic: bool,
+        target: Option<&Term>,
+        result: Option<&TypeName>,
+    ) -> Result<Term, Diagnostic> {
+        if logic {
+            if let [stmt] = arm.body.as_slice()
+                && stmt.binding.is_none()
+                && stmt.pattern.is_none()
+                && stmt.destination.is_empty()
+                && !stmt.reference
+            {
+                edge.facts.push(guard.clone());
+                return self.eval_as(&edge, &stmt.expression, true, target, result);
+            }
+            return Err(error(
+                arm.pos,
+                "expected one pure expression per contract match arm",
+            ));
+        }
+        edge.in_match_arm = true;
+        self.on_branch(&mut edge, guard.clone(), |v, state| {
+            v.arm_block(state, &arm.body, &[], target, result)
+        })
+    }
+
     fn checked_match(
         &mut self,
         s: &State,
         arms: &[MatchArm<'_>],
-        some: &V,
-        payloads: (Term, Option<Term>),
+        (some, success, failure): (&V, Term, Option<Term>),
         logic: bool,
+        target: Option<&Term>,
+        result: Option<&TypeName>,
         pos: Position,
     ) -> Result<Term, Diagnostic> {
-        let is_result = payloads.1.is_some();
+        let is_result = failure.is_some();
         let bad = || {
             error(
                 pos,
                 if is_result {
-                    "expected one expression for each standard Result variant"
+                    "expected one arm for each standard Result variant"
                 } else {
-                    "expected one expression for each standard Option variant"
+                    "expected one arm for each standard Option variant"
                 },
             )
         };
@@ -585,16 +1220,10 @@ impl Verifier<'_, '_> {
             else {
                 return Err(bad());
             };
-            let [body] = arm.body.as_slice() else {
-                return Err(bad());
-            };
             if expected != Item::Enum(m, i)
                 || arm.implicit_fallback
                 || !arm.references.is_empty()
                 || !arm.null_fields.is_empty()
-                || body.binding.is_some()
-                || !body.destination.is_empty()
-                || body.pattern.is_some()
             {
                 return Err(bad());
             }
@@ -603,9 +1232,9 @@ impl Verifier<'_, '_> {
                 "Some" | "Ok"
             );
             let value = if hit {
-                Some(&payloads.0)
+                Some(&success)
             } else {
-                payloads.1.as_ref()
+                failure.as_ref()
             };
             let slot = &mut branches[usize::from(hit)];
             if slot.is_some() || arm.bindings.len() != usize::from(value.is_some()) {
@@ -622,14 +1251,7 @@ impl Verifier<'_, '_> {
                 return Err(error(arm.pos, "match pattern shadows a binding"));
             }
             let guard = if hit { some.clone() } else { some.not() };
-            edge.facts.push(guard.clone());
-            if !logic && let Some(trace) = &mut self.solver.trace {
-                trace.path.push(guard);
-            }
-            *slot = Some(self.eval(&edge, &body.expression, logic)?);
-            if !logic && let Some(trace) = &mut self.solver.trace {
-                trace.path.pop();
-            }
+            *slot = Some(self.match_arm(edge, arm, &guard, logic, target, result)?);
         }
         let [Some(miss), Some(hit)] = branches else {
             return Err(bad());

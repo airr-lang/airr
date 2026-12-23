@@ -1,6 +1,23 @@
 use super::{Diagnostic, Item, NativeType, Project, module_error};
 
 impl Project<'_> {
+    // The parser's child declarations have been consumed by the loader. Use
+    // the resolved visibility and aliases, including inline and cfg'd modules.
+    #[cfg(any(feature = "cpp", all(feature = "web-packages", target_arch = "wasm32")))]
+    pub(crate) fn public_modules(&self, owner: usize) -> std::collections::BTreeMap<&str, usize> {
+        let module = &self.modules[owner];
+        module
+            .items
+            .iter()
+            .filter_map(|(&name, &(item, public))| public.then_some((name, item)))
+            .chain(module.exports.iter().map(|(&name, &item)| (name, item)))
+            .filter_map(|(name, item)| match item {
+                Item::Module(id) if self.modules[id].owned => Some((name, id)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Enumerate proofs using the spelling available to a caller of this module.
     /// Resolve glob members again so an ambiguous or shadowed name cannot leak in.
     #[cfg(feature = "query")]

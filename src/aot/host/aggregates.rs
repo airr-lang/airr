@@ -326,8 +326,7 @@ pub(super) fn display(ty: &Ty, value: &str, vector: VectorStorage) -> Option<Str
         Ty::RustObject(_) => format!("format_args!(\"{{:?}}\", {value})"),
         Ty::Struct(s) if s.opaque_path().is_some() => format!("\"<{}>\"", s.0.name),
         Ty::Struct(s) if s.is_native_handle() => format!("format_args!(\"{{:?}}\", {value})"),
-        Ty::F64 => format!("airr_std::FloatText(*({value}))"),
-        Ty::Char | Ty::String => format!("format_args!(\"{{:?}}\", {value})"),
+        Ty::F64 | Ty::Char | Ty::String => format!("format_args!(\"{{:?}}\", {value})"),
         Ty::Struct(s) if s.is_borrow() => {
             let item = display(&s.0.fields[0].ty, value, vector)?;
             format!("format_args!(\"ref {{}}\", {item})")
@@ -350,6 +349,9 @@ pub(super) fn display(ty: &Ty, value: &str, vector: VectorStorage) -> Option<Str
                 r#"format!("{}({{}})", ({value}).iter().map({entry}).collect::<Vec<_>>().join(", "))"#,
                 table.name()
             )
+        }
+        Ty::Vector(crate::value::Element::F64) if vector != VectorStorage::FixedView => {
+            format!("format_args!(\"{{:?}}\", ({value}).as_slice())")
         }
         Ty::Vector(el) => {
             let items = if scalar_vector(ty)

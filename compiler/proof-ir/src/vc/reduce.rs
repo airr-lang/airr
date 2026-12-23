@@ -33,22 +33,96 @@ pub(super) struct Branch {
 }
 pub(super) struct Budget<'a> {
     bindings: &'a [Binding],
-    remaining: usize,
+    pub(super) remaining: usize,
+    pub opaque_integers: bool,
+    pub integer_choice: bool,
+    pub cache_hits: usize,
+    pub profile: Option<&'a CaseProfile>,
 }
 impl<'a> Budget<'a> {
+    const STEPS: usize = 200_000;
+
     pub fn new(vc: &'a Conditions) -> Self {
         Self {
             bindings: &vc.bindings,
-            remaining: 200_000,
+            remaining: Self::STEPS,
+            opaque_integers: false,
+            integer_choice: false,
+            cache_hits: 0,
+            profile: None,
         }
     }
     fn step(&mut self, depth: usize) -> Result<()> {
         ensure!(
-            depth < 96 && self.remaining > 0,
-            "VC reduction limit exceeded"
+            depth < 96,
+            "VC reduction limit exceeded (nesting depth): {depth}/96"
+        );
+        ensure!(
+            self.remaining > 0,
+            "VC reduction limit exceeded (step budget): {}/{} steps",
+            Self::STEPS,
+            Self::STEPS
         );
         self.remaining -= 1;
         Ok(())
+    }
+
+    // Opening the outer index of forall i, exists j, ... leaves j bound.
+    // Substitute without simplifying reads, expanding global definitions,
+    // or choosing a branch using a variable still local to the inner body.
+    fn under_binder(&mut self, x: &V, subst: &[(usize, &V)], d: usize) -> Result<V> {
+        self.step(d)?;
+        let mut node = x.node().clone();
+        let mut visit = |v: &mut V| -> Result<()> {
+            *v = self.under_binder(v, subst, d + 1)?;
+            Ok(())
+        };
+        match &mut node {
+            Var(i, _) => {
+                if let Some((_, value)) = subst.iter().rev().find(|(k, _)| k == i) {
+                    return Ok((*value).clone());
+                }
+            }
+            Bool(_) | Int(_) => (),
+            All(i, body) => {
+                let active: Vec<_> = subst.iter().copied().filter(|(k, _)| k != i).collect();
+                if active.is_empty() {
+                    return Ok(x.clone());
+                }
+                for (_, value) in &active {
+                    ensure!(
+                        matches!(value.node(), Int(_))
+                            || matches!(value.node(), Var(j, Sort::Int) if j != i),
+                        "expected a capture-free index under a nested VC quantifier"
+                    );
+                }
+                *body = self.under_binder(body, &active, d + 1)?;
+            }
+            Not(a) | DivPos(a, _) => visit(a)?,
+            Add(a, b)
+            | Sub(a, b)
+            | Mul(a, b)
+            | Div(a, b)
+            | Lt(a, b)
+            | Le(a, b)
+            | Eq(a, b)
+            | And(a, b)
+            | Or(a, b)
+            | Implies(a, b)
+            | Read(a, b)
+            | Offset(a, b)
+            | Counts(a, b)
+            | Sum(a, b) => {
+                visit(a)?;
+                visit(b)?;
+            }
+            If(a, b, c) | Write(a, b, c) | Append(a, b, c) | Transfer(a, b, c) => {
+                visit(a)?;
+                visit(b)?;
+                visit(c)?;
+            }
+        }
+        Ok(V::new(node))
     }
 }
 
@@ -56,6 +130,32 @@ struct Reduce<'a, 'b> {
     budget: &'a mut Budget<'b>,
     choices: &'a [Literal],
     split: Option<V>,
+    definitions: &'a mut std::collections::HashMap<usize, (usize, V)>,
+}
+
+// Downstream row construction walks trees, including shared children. Limit
+// the size of a single hit so repeated x := x + x cannot turn linear work
+// in this reducer into an exponentially large tree for the next stage.
+fn compact_scalar(x: &V, fuel: &mut usize) -> bool {
+    if *fuel == 0 {
+        return false;
+    }
+    *fuel -= 1;
+    match x.node() {
+        Var(_, Sort::Int | Sort::Bool) | Int(_) | Bool(_) => true,
+        Not(a) | DivPos(a, _) => compact_scalar(a, fuel),
+        Add(a, b)
+        | Sub(a, b)
+        | Mul(a, b)
+        | Div(a, b)
+        | Le(a, b)
+        | Lt(a, b)
+        | Eq(a, b)
+        | And(a, b)
+        | Or(a, b)
+        | Implies(a, b) => compact_scalar(a, fuel) && compact_scalar(b, fuel),
+        _ => false,
+    }
 }
 
 // Keep equivalent integer offsets identical underneath reads. Otherwise
@@ -123,24 +223,62 @@ impl Reduce<'_, '_> {
         })
     }
 
-    // Simultaneous substitution stops at binders and definitions. The
-    // replacement itself is never rewritten by the other substitution.
+    // Simultaneous substitution respects binders and stops at definitions.
+    // The replacement itself is never rewritten by the other substitution.
     fn expr(&mut self, x: &V, subst: &[(usize, &V)], d: usize) -> Result<V> {
         self.budget.step(d)?;
+        // A pending split discards the entire expression. Both successors
+        // retry the original with their own choices. Once the integer
+        // search hint is set, visiting more operands cannot change either
+        // the first split or the hint.
+        if self.split.is_some() && self.budget.integer_choice {
+            return Ok(x.clone());
+        }
+        // An unopened conditional denotes a single integer atom. A bound
+        // variable must still be substituted when opening a quantifier.
+        if self.budget.opaque_integers
+            && subst.is_empty()
+            && matches!(x.node(), If(..))
+            && x.ty() == Sort::Int
+        {
+            return Ok(x.clone());
+        }
         let mut sub = |v: &V| self.expr(v, subst, d + 1);
         Ok(match x.node() {
             Var(i, _) => {
                 if let Some((_, y)) = subst.iter().rev().find(|(k, _)| k == i) {
                     (*y).clone()
                 } else if let Some(Binding { value: Some(v), .. }) = self.budget.bindings.get(*i) {
-                    self.expr(v, &[], d + 1)?
+                    // Closed SSA definitions ignore the caller's substitution.
+                    // An expansion checked at a deeper site also fits here.
+                    // A deeper use must still pass the original nesting limit.
+                    if let Some((depth, x)) = self.definitions.get(i)
+                        && d <= *depth
+                    {
+                        self.budget.cache_hits += 1;
+                        x.clone()
+                    } else {
+                        let before = self.budget.remaining;
+                        let result = self.expr(v, &[], d + 1);
+                        if let Some(profile) = self.budget.profile {
+                            profile.expansion(*i, v, before - self.budget.remaining);
+                        }
+                        let x = result?;
+                        if self.split.is_none()
+                            && self.definitions.len() < 4096
+                            && compact_scalar(&x, &mut 32)
+                        {
+                            self.definitions.insert(*i, (d, x.clone()));
+                        }
+                        x
+                    }
                 } else {
                     x.clone()
                 }
             }
             Int(_) | Bool(_) => x.clone(),
             All(_, _) if subst.is_empty() => x.clone(),
-            All(..) => bail!("nested VC quantifier"),
+            All(..) => self.budget.under_binder(x, subst, d)?,
             Not(a) => sub(a)?.not(),
             Add(a, b) | Sub(a, b) => {
                 let add = matches!(x.node(), Add(..));
@@ -195,6 +333,7 @@ impl Reduce<'_, '_> {
                 if let Some(yes) = side {
                     self.expr(if yes { a } else { b }, subst, d + 1)?
                 } else {
+                    self.budget.integer_choice |= x.ty() == Sort::Int;
                     self.split.get_or_insert(c);
                     // The caller discards this expression and retries the
                     // original sequent on both successors.
@@ -309,12 +448,56 @@ fn match_index(i: usize, pattern: &V, target: &V) -> Option<V> {
     }
 }
 
+// The negation of a search can supply its own candidate j via k != j
+// or xs[k] != xs[j]. Always open the full guarded formula at j below.
+fn compared_index(i: usize, term: &V) -> Option<&V> {
+    fn independent(x: &V, binder: usize) -> bool {
+        match x.node() {
+            Int(_) => true,
+            Var(n, Sort::Int) => *n != binder,
+            Add(a, b) | Sub(a, b) | Mul(a, b) => independent(a, binder) && independent(b, binder),
+            _ => false,
+        }
+    }
+    let Not(eq) = term.node() else { return None };
+    let Eq(x, y) = eq.node() else { return None };
+    let (j, k) = match (x.node(), y.node()) {
+        (Read(a, j), Read(b, k)) if a == b => (j, k),
+        _ => (x, y),
+    };
+    let bound = |v: &V| matches!(v.node(), Var(n, Sort::Int) if *n == i);
+    let at = if bound(j) {
+        k
+    } else if bound(k) {
+        j
+    } else {
+        return None;
+    };
+    independent(at, i).then_some(at)
+}
+
 impl Branch {
+    pub fn with_linear_facts(vc: &Conditions, g: &Goal) -> Self {
+        let mut branch = Self::start(vc, g);
+        // The work list is a stack. Give both sides of a variable shift
+        // the input bounds before expanding any choices in its value.
+        // Preserve the row order of existing linear range certificates.
+        if !linear::hints::inequalities(&g.conclusion) {
+            branch.todo.rotate_right(1);
+        }
+        branch
+    }
+
     pub fn start(vc: &Conditions, g: &Goal) -> Self {
         let mut b = Self {
             next: vc.bindings.len(),
             ..Default::default()
         };
+        b.witnesses
+            .extend(g.introduced.iter().map(|&i| V::new(Var(i, Sort::Int))));
+        if let [x, y, ..] = b.witnesses.as_slice() {
+            b.counterexample = Some((x.clone(), y.clone(), consequent(&g.conclusion).clone()));
+        }
         b.todo.extend(g.facts.iter().map(|x| (x.clone(), true)));
         b.finite = finite_selector(&g.conclusion);
         if b.finite.is_none() {
@@ -534,7 +717,31 @@ impl Branch {
     // only selects an instance, never discards the original domain guard.
     fn read_instance(&self) -> Option<(usize, V)> {
         for (slot, (i, body)) in self.universal.iter().enumerate() {
-            let test = consequent(body).node();
+            let consequent = consequent(body);
+            let test = consequent.node();
+            // Both a conditional membership guarantee and the negation
+            // of a bounded existential can supply the candidate read.
+            let at = match test {
+                Or(a, b) => compared_index(*i, a).or_else(|| compared_index(*i, b)),
+                // To refute the negation of two nested searches, try the
+                // outer lower bound. The complete guard is still required.
+                Not(a)
+                    if matches!(a.node(), Not(b) if matches!(b.node(), All(..)))
+                        && let Implies(range, _) = body.node()
+                        && let And(lower, _) = range.node()
+                        && let Le(lo, _) = lower.node()
+                        && matches!(lo.node(), Int(_) | Var(_, Sort::Int)) =>
+                {
+                    Some(lo)
+                }
+                _ => compared_index(*i, consequent),
+            };
+            if let Some(at) = at
+                && !self.witnesses.contains(at)
+                && !self.read_instances.contains(&(slot, at.clone()))
+            {
+                return Some((slot, at.clone()));
+            }
             // Polarity is irrelevant for finding candidate indices. Reduction
             // still opens the original quantified formula with every guard.
             let atom = match test {
@@ -583,6 +790,8 @@ impl Branch {
     }
 
     pub fn reduce(&mut self, budget: &mut Budget<'_>) -> Result<Option<V>> {
+        // A split changes the choices. Do not copy this cache to successors.
+        let mut definitions = std::collections::HashMap::new();
         if let Some((i, p, lo, hi)) = self.finite.take() {
             if hi - lo > 1 {
                 self.finite = Some((i, p, lo, hi));
@@ -600,6 +809,7 @@ impl Branch {
                 budget,
                 choices: &self.choices,
                 split: None,
+                definitions: &mut definitions,
             };
             if let Some((i, p, k, inner)) = self.negative.take() {
                 let x = r.open(i, &p, &k, inner.as_ref())?;

@@ -1,0 +1,71 @@
+use std::proof::rfl
+
+pub proof fn coe_eta<α: Sort(_)>(implicit p: fn(α) -> Prop, a: Subtype<p>)
+    requires h: p(a.val)
+    ensures Subtype::mk(a.val, h) == a
+by {
+    apply(Subtype::ext)
+    exact(Eq::refl(a.val))
+}
+
+pub proof fn coe_injective<α: Sort(_)>(implicit p: fn(α) -> Prop)
+    ensures (forall |implicit x: Subtype<p>, implicit y: Subtype<p>| x.val == y.val -> x == y)
+by {
+    intro(x, y, h)
+    exact(Subtype::ext(h))
+}
+
+pub proof fn coe_inj<α: Sort(_)>(implicit p: fn(α) -> Prop, implicit a: Subtype<p>, implicit b: Subtype<p>)
+    ensures (a.val == b.val) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(Subtype::ext(h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn coe_mk<α: Sort(_)>(implicit p: fn(α) -> Prop, a: α)
+    requires h: p(a)
+    ensures Subtype::mk(a, h).val == a
+by { rfl() }
+
+pub proof fn coe_ne_coe<α: Sort(_)>(implicit p: fn(α) -> Prop, implicit a: Subtype<p>, implicit b: Subtype<p>)
+    ensures !(a.val == b.val) <-> !(a == b)
+by {
+    apply(Iff::intro)
+    intro(h, e)
+    rw(e, at = h)
+    exact(h(Eq::refl(b.val)))
+    intro(k, v)
+    exact(k(Subtype::ext(v)))
+}
+
+pub proof fn prop<α: Sort(_)>(implicit p: fn(α) -> Prop, x: Subtype<p>)
+    ensures p(x.val)
+by { exact(x.property) }
+
+pub proof fn coe_prop<α: Type(_)>(implicit S: Set<α>, a: Subtype<S>)
+    ensures member(a.val, S)
+by { exact(a.property) }
+
+pub proof fn val_inj<α: Sort(_)>(implicit p: fn(α) -> Prop, implicit a: Subtype<p>, implicit b: Subtype<p>)
+    ensures (a.val == b.val) <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(Subtype::ext(h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn val_injective<α: Sort(_)>(implicit p: fn(α) -> Prop)
+    ensures (forall |implicit x: Subtype<p>, implicit y: Subtype<p>| x.val == y.val -> x == y)
+by {
+    intro(x, y, h)
+    exact(Subtype::ext(h))
+}
+
+pub proof fn val_prop<α: Type(_)>(implicit S: Set<α>, a: Subtype<S>)
+    ensures member(a.val, S)
+by { exact(a.property) }

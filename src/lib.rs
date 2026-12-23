@@ -1,4 +1,3 @@
-#![cfg_attr(not(target_family = "wasm"), feature(f128))]
 #![feature(formatting_options)]
 #![cfg_attr(feature = "frontend", allow(internal_features))]
 #![cfg_attr(

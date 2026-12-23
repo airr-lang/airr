@@ -48,3 +48,238 @@ by {
         },
     }
 }
+
+#[cfg(feature = "mathlib")]
+pub proof fn all<S: Type(_)>(instance inst: CommMagma<S>, a: S, b: S)
+    ensures a * b == b * a
+by {
+    exact(CommMagma::mul_comm(inst, a, b))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_comm<S: Type(_)>(instance inst: Semigroup<S>, implicit a: S, implicit b: S)
+    requires h: a * b == b * a
+    ensures forall |c: S| a * (b * c) == b * (a * c)
+by {
+    intro(c)
+    rw(Semigroup::mul_assoc(inst, a, b, c).symm(),
+        h,
+        Semigroup::mul_assoc(inst, b, a, c))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_left<S: Type(_)>(instance inst: Semigroup<S>, implicit a: S, implicit b: S, implicit c: S)
+    requires hac: a * c == c * a
+    requires hbc: b * c == c * b
+    ensures a * b * c == c * (a * b)
+by {
+    rw(Semigroup::mul_assoc(inst, a, b, c),
+        hbc,
+        Semigroup::mul_assoc(inst, a, c, b).symm(),
+        hac,
+        Semigroup::mul_assoc(inst, c, a, b))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_mul_mul_comm<S: Type(_)>(instance inst: Semigroup<S>, implicit b: S, implicit c: S)
+    requires hbc: b * c == c * b
+    ensures forall |a: S, d: S| a * b * (c * d) == a * c * (b * d)
+by {
+    intro(a, d)
+    rw(Semigroup::mul_assoc(inst, a, b, c * d),
+        Semigroup::mul_assoc(inst, b, c, d).symm(),
+        hbc,
+        Semigroup::mul_assoc(inst, c, b, d),
+        Semigroup::mul_assoc(inst, a, c, b * d).symm())
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_right<S: Type(_)>(instance inst: Semigroup<S>, implicit a: S, implicit b: S, implicit c: S)
+    requires hab: a * b == b * a
+    requires hac: a * c == c * a
+    ensures a * (b * c) == b * c * a
+by {
+    rw(Semigroup::mul_assoc(inst, a, b, c).symm(),
+        hab,
+        Semigroup::mul_assoc(inst, b, a, c),
+        hac,
+        Semigroup::mul_assoc(inst, b, c, a).symm())
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_left<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, a: M)
+    ensures 1 * a == a * 1
+by {
+    rw(std::proof::MulOneClass::one_mul(inst, a), std::proof::MulOneClass::mul_one(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_right<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, a: M)
+    ensures a * 1 == 1 * a
+by {
+    rw(std::proof::MulOneClass::mul_one(inst, a), std::proof::MulOneClass::one_mul(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn refl<S: Type(_)>(instance inst: std::proof::Mul<S>, a: S)
+    ensures a * a == a * a
+by {
+    exact(Eq::refl(a * a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn right_comm<S: Type(_)>(instance inst: Semigroup<S>, implicit b: S, implicit c: S)
+    requires h: b * c == c * b
+    ensures forall |a: S| a * b * c == a * c * b
+by {
+    intro(a)
+    rw(Semigroup::mul_assoc(inst, a, b, c),
+        h,
+        Semigroup::mul_assoc(inst, a, c, b).symm())
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn semiconjBy<S: Type(_)>(instance inst: std::proof::Mul<S>, implicit a: S, implicit b: S)
+    requires h: a * b == b * a
+    ensures a * b == b * a
+by {
+    exact(h)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn symm<S: Type(_)>(instance inst: std::proof::Mul<S>, implicit a: S, implicit b: S)
+    requires h: a * b == b * a
+    ensures b * a == a * b
+by {
+    exact(h.symm())
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn symm_iff<S: Type(_)>(instance inst: std::proof::Mul<S>, implicit a: S, implicit b: S)
+    ensures (a * b == b * a) <-> (b * a == a * b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h.symm())
+    intro(h1)
+    exact(h1.symm())
+}
+
+#[cfg(feature = "mathlib")]
+pub mod AddCommute {
+    #[cfg(feature = "mathlib")]
+    pub proof fn addSemiconjBy<S: Type(_)>(instance inst: std::proof::Add<S>, implicit a: S, implicit b: S)
+        requires h: a + b == b + a
+        ensures a + b == b + a
+    by {
+        exact(h)
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn left_comm<S: Type(_)>(instance inst: AddSemigroup<S>, implicit a: S, implicit b: S)
+        requires h: a + b == b + a
+        ensures forall |c: S| a + (b + c) == b + (a + c)
+    by {
+        intro(c)
+        rw(AddSemigroup::add_assoc(inst, a, b, c).symm(),
+            h,
+            AddSemigroup::add_assoc(inst, b, a, c))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn add_add_add_comm<S: Type(_)>(instance inst: AddSemigroup<S>, implicit b: S, implicit c: S)
+        requires hbc: b + c == c + b
+        ensures forall |a: S, d: S| a + b + (c + d) == a + c + (b + d)
+    by {
+        intro(a, d)
+        rw(AddSemigroup::add_assoc(inst, a, b, c + d),
+            AddSemigroup::add_assoc(inst, b, c, d).symm(),
+            hbc,
+            AddSemigroup::add_assoc(inst, c, b, d),
+            AddSemigroup::add_assoc(inst, a, c, b + d).symm())
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn add_left<S: Type(_)>(instance inst: AddSemigroup<S>, implicit a: S, implicit b: S, implicit c: S)
+        requires hac: a + c == c + a
+        requires hbc: b + c == c + b
+        ensures a + b + c == c + (a + b)
+    by {
+        rw(AddSemigroup::add_assoc(inst, a, b, c),
+            hbc,
+            AddSemigroup::add_assoc(inst, a, c, b).symm(),
+            hac,
+            AddSemigroup::add_assoc(inst, c, a, b))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn add_right<S: Type(_)>(instance inst: AddSemigroup<S>, implicit a: S, implicit b: S, implicit c: S)
+        requires hab: a + b == b + a
+        requires hac: a + c == c + a
+        ensures a + (b + c) == b + c + a
+    by {
+        rw(AddSemigroup::add_assoc(inst, a, b, c).symm(),
+            hab,
+            AddSemigroup::add_assoc(inst, b, a, c),
+            hac,
+            AddSemigroup::add_assoc(inst, b, c, a).symm())
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn all<S: Type(_)>(instance inst: AddCommMagma<S>, a: S, b: S)
+        ensures a + b == b + a
+    by {
+        exact(AddCommMagma::add_comm(inst, a, b))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn refl<S: Type(_)>(instance inst: std::proof::Add<S>, a: S)
+        ensures a + a == a + a
+    by {
+        exact(Eq::refl(a + a))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn right_comm<S: Type(_)>(instance inst: AddSemigroup<S>, implicit b: S, implicit c: S)
+        requires h: b + c == c + b
+        ensures forall |a: S| a + b + c == a + c + b
+    by {
+        intro(a)
+        rw(AddSemigroup::add_assoc(inst, a, b, c),
+            h,
+            AddSemigroup::add_assoc(inst, a, c, b).symm())
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn symm<S: Type(_)>(instance inst: std::proof::Add<S>, implicit a: S, implicit b: S)
+        requires h: a + b == b + a
+        ensures b + a == a + b
+    by {
+        exact(h.symm())
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn symm_iff<S: Type(_)>(instance inst: std::proof::Add<S>, implicit a: S, implicit b: S)
+        ensures (a + b == b + a) <-> (b + a == a + b)
+    by {
+        apply(Iff::intro)
+        intro(h)
+        exact(h.symm())
+        intro(h1)
+        exact(h1.symm())
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn zero_left<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, a: M)
+        ensures 0 + a == a + 0
+    by {
+        rw(std::proof::AddZeroClass::zero_add(inst, a), std::proof::AddZeroClass::add_zero(inst, a))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn zero_right<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, a: M)
+        ensures a + 0 == 0 + a
+    by {
+        rw(std::proof::AddZeroClass::add_zero(inst, a), std::proof::AddZeroClass::zero_add(inst, a))
+    }
+}

@@ -1,9 +1,18 @@
 //! Search only the declarations already loaded for this proof. A diagnostic
 //! must neither spend the proof's fuel nor solve any of its metavariables.
 use super::*;
+mod script;
 
 impl Attempt<'_> {
     pub(super) fn suggest(&self, goal: Id) -> Result<Option<String>> {
+        self.suggest_with(goal, None)
+    }
+
+    pub(super) fn suggest_with(
+        &self,
+        goal: Id,
+        solved: Option<(Id, &[(String, String)])>,
+    ) -> Result<Option<String>> {
         if self.parts.len() > 8192
             || self.b.exprs.len() > 16384
             || self.b.declarations.len() > 256
@@ -14,6 +23,7 @@ impl Attempt<'_> {
         let mut b = self.b.clone();
         let mut fuel = 65536;
         let mut probe = Attempt {
+            infer_from_premises: false,
             b: &mut b,
             annotation: self.annotation,
             locals: self.locals.clone(),
@@ -21,7 +31,7 @@ impl Attempt<'_> {
             opening: None,
             nat: self.nat,
             parts: self.parts.clone(),
-            diagnostic_constants: Vec::new(),
+            active_constants: Vec::new(),
             goals: vec![],
             active: None,
             fuel: &mut fuel,
@@ -31,12 +41,20 @@ impl Attempt<'_> {
         // Re-read a fully instantiated goal. A hole shared with another
         // subgoal must not be assigned just to make a suggestion work.
         let mut ty = probe.emit(goal, 0)?;
+        let candidate = solved
+            .map(|(slot, aliases)| probe.emit(slot, 0).map(|id| (id, aliases)))
+            .transpose()?;
         probe.parts.clear();
         let slots = (0..probe.locals.len())
             .map(|i| probe.push(Part::Local(i)))
             .collect::<Result<Vec<_>>>()?;
-        let want = probe.read(ty, &slots, 0)?;
-        let Some((step, mut value)) = probe.search(want, &slots)? else {
+        let result = if let Some((value, aliases)) = candidate {
+            probe.replay_application(ty, slots, value, aliases)?
+        } else {
+            let want = probe.read(ty, &slots, 0)?;
+            probe.search(want, &slots)?
+        };
+        let Some((step, mut value)) = result else {
             return Ok(None);
         };
 
@@ -61,10 +79,81 @@ impl Attempt<'_> {
         Ok(Some(step))
     }
 
+    // Print explicit arguments only. Hidden arguments are reconstructed
+    // from the original goal by the same elaborator used for source exact.
+    fn write_application(
+        &self,
+        mut term: ExprId,
+        aliases: &[(String, String)],
+        out: &mut String,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(
+            depth < APPLICATION_DEPTH && out.len() < 2048,
+            "large application"
+        );
+        let mut args = Vec::new();
+        while let Expr::App(f, x) = self.b.exprs[term.0] {
+            args.push(x);
+            term = f;
+        }
+        let mut ty = match self.b.exprs[term.0] {
+            Expr::BVar(n) => {
+                let i = self
+                    .locals
+                    .len()
+                    .checked_sub(usize::try_from(n)? + 1)
+                    .context("unknown local")?;
+                out.push_str(self.locals.get_index(i).unwrap().0);
+                Some(self.telescope[i].1)
+            }
+            Expr::Const(c, _) => {
+                let name = state::label(&self.b.names, c);
+                let path = name.replace("::", ".");
+                if let Some((_, alias)) = aliases.iter().find(|(p, _)| *p == path) {
+                    out.push_str(alias);
+                } else {
+                    ensure!(
+                        name.starts_with("Nat::") || ProofPath::is_logic_lemma(&name),
+                        "no visible spelling for {name}"
+                    );
+                    out.push_str(&name);
+                }
+                self.b.declarations.get(&c).map(|d| d.ty)
+            }
+            Expr::Nat(ref n) => {
+                out.push_str(n);
+                None
+            }
+            _ => bail!("expected a local or named application"),
+        };
+        let mut first = true;
+        for arg in args.into_iter().rev() {
+            if let Some(t) = ty
+                && let Expr::Forall(binder) = &self.b.exprs[t.0]
+            {
+                ty = Some(binder.body);
+                if binder.info != BinderInfo::Default {
+                    continue;
+                }
+            }
+            out.push_str(if first { "(" } else { ", " });
+            first = false;
+            self.write_application(arg, aliases, out, depth + 1)?;
+        }
+        if !first {
+            out.push(')')
+        }
+        Ok(())
+    }
+
     fn search(&mut self, want: Id, slots: &[Id]) -> Result<Option<(String, ExprId)>> {
         let mut equalities = vec![];
         let mut implications = vec![];
         for (i, &local) in slots.iter().enumerate() {
+            if self.shadowed(i) {
+                continue;
+            }
             let ty = self.read(self.telescope[i].1, &slots[..i], 0)?;
             if self.identical(want, ty)? {
                 let name = self.locals.get_index(i).unwrap().0;
@@ -213,6 +302,9 @@ impl Attempt<'_> {
         };
         self.parts.truncate(checkpoint);
         for i in candidates {
+            if self.shadowed(i) {
+                continue;
+            }
             let name = self.locals.get_index(i).unwrap().0.clone();
             args.push(ProofPath {
                 text: name,

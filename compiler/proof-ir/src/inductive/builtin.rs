@@ -156,6 +156,11 @@ impl Pending {
         Self::builtins(LibraryLayer::Order)
     }
 
+    /// Closed arithmetic up to Nat.pow, without the division library.
+    pub(crate) fn natural_library() -> Result<Self> {
+        Self::builtins(LibraryLayer::Naturals)
+    }
+
     /// The complete built-in environment, without importing an external module
     /// or granting authority for any axiom. Callers must still check each root.
     pub fn builtin_library() -> Result<Self> {
@@ -212,11 +217,11 @@ impl Pending {
         for &(start, paths) in &[
             (
                 Logic,
-                "Nat Eq LE LT Nat.le Nat.lt LE.le LT.lt instLENat instLTNat True True.intro False False.elim Not And Or Iff Exists Set Set.Mem Subtype Subtype.val Prod Prod.fst Prod.snd Sum Except Sigma Sigma.fst Sigma.snd Option",
+                "Nat Eq LE LT Nat.le Nat.lt LE.le LT.lt instLENat instLTNat True True.intro False False.elim Not And And.left And.right Or Iff Iff.mp Iff.mpr Exists Set Set.Mem Subtype Subtype.val Prod Prod.fst Prod.snd Sum Except Sigma Sigma.fst Sigma.snd Option",
             ),
             (
                 Order,
-                "HEq And.left And.right Or.elim Iff.mp Iff.mpr Exists.elim Eq.symm Eq.trans Subtype.property Subtype.ext congrArg congrFun Nat.lt_trans Nat.lt_of_lt_of_le Nat.le_trans Nat.le_refl",
+                "HEq Or.elim Exists.elim Eq.symm Eq.trans Subtype.property Subtype.ext congrArg congrFun Nat.lt_trans Nat.lt_of_lt_of_le Nat.le_trans Nat.le_refl",
             ),
             (Classical, "Bool PUnit Ne DecidableEq Decidable"),
             (

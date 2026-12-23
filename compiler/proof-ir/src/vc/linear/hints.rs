@@ -16,7 +16,7 @@ fn arithmetic(x: &V) -> bool {
     }
 }
 
-fn inequalities(x: &V) -> bool {
+pub(in crate::vc) fn inequalities(x: &V) -> bool {
     match x.node() {
         Le(a, b) | Lt(a, b) => arithmetic(a) && arithmetic(b),
         And(a, b) => inequalities(a) && inequalities(b),
@@ -69,7 +69,15 @@ fn response(mut s: &str, steps: &mut [Step], sizes: &[usize]) -> Result<()> {
         .iter_mut()
         .filter_map(|step| match step {
             Step::Linear(t) => Some(t),
-            Step::Split => None,
+            Step::Split
+            | Step::Congruence
+            | Step::Sign
+            | Step::LinearFacts
+            | Step::Focused
+            | Step::Substitute
+            | Step::OpaqueIntegers
+            | Step::Cuts(_)
+            | Step::Products(_) => None,
         })
         .zip(sizes)
     {

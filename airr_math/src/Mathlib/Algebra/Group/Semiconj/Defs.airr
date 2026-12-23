@@ -1,0 +1,75 @@
+pub mod AddSemiconjBy {
+    pub proof fn add_left<S: Type(_)>(instance inst: AddSemigroup<S>, implicit a: S, implicit b: S, implicit x: S, implicit y: S, implicit z: S)
+        requires ha: a + y == z + a
+        requires hb: b + x == y + b
+        ensures a + b + x == z + (a + b)
+    by {
+        rw(AddSemigroup::add_assoc(inst, a, b, x),
+            hb,
+            AddSemigroup::add_assoc(inst, a, y, b).symm(),
+            ha,
+            AddSemigroup::add_assoc(inst, z, a, b))
+    }
+
+    pub proof fn add_right<S: Type(_)>(instance inst: AddSemigroup<S>, implicit a: S, implicit x: S, implicit y: S, implicit x_prime: S, implicit y_prime: S)
+        requires h: a + x == y + a
+        requires h_prime: a + x_prime == y_prime + a
+        ensures a + (x + x_prime) == y + y_prime + a
+    by {
+        rw(AddSemigroup::add_assoc(inst, a, x, x_prime).symm(),
+            h,
+            AddSemigroup::add_assoc(inst, y, a, x_prime),
+            h_prime,
+            AddSemigroup::add_assoc(inst, y, y_prime, a).symm())
+    }
+
+    pub proof fn zero_right<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, a: M)
+        ensures a + 0 == 0 + a
+    by {
+        rw(std::proof::AddZeroClass::add_zero(inst, a), std::proof::AddZeroClass::zero_add(inst, a))
+    }
+
+    pub proof fn zero_left<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, x: M)
+        ensures 0 + x == x + 0
+    by {
+        rw(std::proof::AddZeroClass::zero_add(inst, x), std::proof::AddZeroClass::add_zero(inst, x))
+    }
+}
+
+pub mod SemiconjBy {
+    pub proof fn mul_left<S: Type(_)>(instance inst: Semigroup<S>, implicit a: S, implicit b: S, implicit x: S, implicit y: S, implicit z: S)
+        requires ha: a * y == z * a
+        requires hb: b * x == y * b
+        ensures a * b * x == z * (a * b)
+    by {
+        rw(Semigroup::mul_assoc(inst, a, b, x),
+            hb,
+            Semigroup::mul_assoc(inst, a, y, b).symm(),
+            ha,
+            Semigroup::mul_assoc(inst, z, a, b))
+    }
+
+    pub proof fn mul_right<S: Type(_)>(instance inst: Semigroup<S>, implicit a: S, implicit x: S, implicit y: S, implicit x_prime: S, implicit y_prime: S)
+        requires h: a * x == y * a
+        requires h_prime: a * x_prime == y_prime * a
+        ensures a * (x * x_prime) == y * y_prime * a
+    by {
+        rw(Semigroup::mul_assoc(inst, a, x, x_prime).symm(),
+            h,
+            Semigroup::mul_assoc(inst, y, a, x_prime),
+            h_prime,
+            Semigroup::mul_assoc(inst, y, y_prime, a).symm())
+    }
+
+    pub proof fn one_right<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, a: M)
+        ensures a * 1 == 1 * a
+    by {
+        rw(std::proof::MulOneClass::mul_one(inst, a), std::proof::MulOneClass::one_mul(inst, a))
+    }
+
+    pub proof fn one_left<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, x: M)
+        ensures 1 * x == x * 1
+    by {
+        rw(std::proof::MulOneClass::one_mul(inst, x), std::proof::MulOneClass::mul_one(inst, x))
+    }
+}

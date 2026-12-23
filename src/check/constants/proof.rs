@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod arithmetic;
 mod offload;
 pub(super) use offload::Search;
 #[cfg(all(feature = "compiler", target_os = "linux"))]
@@ -506,6 +507,16 @@ fn try_execute(
     Ok((context.goal, term))
 }
 
+fn unknown_strategy(name: &str) -> String {
+    let mut message = format!("unknown proof strategy {name}");
+    if matches!(name, "auto" | "grind" | "omega") {
+        message.push_str(
+            ". This tactic belongs in a local proof block inside fn. In proof fn use exact, rw or an imported proof strategy",
+        );
+    }
+    message
+}
+
 fn evaluate(
     project: &Project<'_>,
     owner: usize,
@@ -515,7 +526,7 @@ fn evaluate(
 ) -> Result<Option<usize>, Diagnostic> {
     let error = |message: String| Diagnostic::new("ProofError", pos, message);
     let Some(Item::Function(m, i)) = project.resolve_item(owner, name, pos, None)? else {
-        return Err(error(format!("unknown proof strategy {name}")));
+        return Err(error(unknown_strategy(name)));
     };
     if !project.is_goal_strategy(m, &project.modules[m].file.functions[i])? {
         return Err(error(format!(
@@ -571,6 +582,52 @@ fn evaluate(
     Err(error("invalid proof candidate".into()))
 }
 
+// The standard search loop is a fixed program. Its parameters, local
+// hypotheses, rules and limits are runtime inputs. Never retain the
+// interpreter, its expression handles, any answer or a solver callback.
+pub(super) struct SearchProgram {
+    owner: usize,
+    function: FunctionId,
+    program: super::Checked,
+    blocks: Vec<Vec<usize>>,
+    inputs: Vec<usize>,
+    expected: Ty,
+}
+
+impl SearchProgram {
+    fn accepts(&self, owner: usize, function: FunctionId, args: &[Value]) -> bool {
+        self.owner == owner
+            && self.function == function
+            && self.inputs.len() == args.len()
+            && self
+                .inputs
+                .iter()
+                .zip(args)
+                .all(|(&id, value)| self.program.steps[id].ty == value.ty())
+    }
+
+    fn clear_inputs(&mut self) {
+        for &id in &self.inputs {
+            self.program.steps[id].instruction = Instruction::Literal(Value::Null);
+        }
+    }
+}
+
+fn run_proof(
+    program: &super::Checked,
+    blocks: &[Vec<usize>],
+    mut state: super::Interpreter,
+    pos: Position,
+    expected: &Ty,
+) -> Result<Value, Diagnostic> {
+    let result = state.finish(program, blocks, pos, None)?;
+    // A final primitive may have completed after the last block was charged.
+    state.budget.search.check(pos)?;
+    result
+        .filter(|v| v.ty() == *expected)
+        .ok_or_else(|| Diagnostic::new("ProofError", pos, "invalid proof strategy result"))
+}
+
 // Both signatures use the same const interpreter, limits and result checks.
 // The hypothesis table also marks nested proof calls as interpreter-only.
 fn interpret(
@@ -584,10 +641,57 @@ fn interpret(
     arguments: Vec<Value>,
 ) -> Result<Value, Diagnostic> {
     let error = |message: &str| Diagnostic::new("ProofError", pos, message);
-    let mut compiler = Compiler::new(project);
-    compiler.const_eval = true;
     let writable = budget.writable.is_some();
     budget.search = Search::new(project);
+    // Nested const expressions can specialize user code, and try_solvers
+    // can inline arbitrary functions. Only reuse the bundled vector entry
+    // point without solver callbacks and without a pre-evaluated prefix.
+    let reusable = items.is_empty()
+        && matches!(function, FunctionId::Free(m, i) if project.is_standard(m)
+            && project.modules[m].file.functions[i].name == "aesop")
+        && budget
+            .writable
+            .as_ref()
+            .is_some_and(|shared| shared.borrow().reusable_search());
+    if reusable
+        && let Some(mut cached) = project.constants.search_program.take()
+        && cached.accepts(owner, function, &arguments)
+    {
+        budget
+            .writable
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .record_program_cache(true);
+        for (&id, value) in cached.inputs.iter().zip(arguments) {
+            cached.program.steps[id].instruction = Instruction::Literal(value);
+            cached.program.steps[id].pos = pos;
+        }
+        let state = super::Interpreter {
+            budget,
+            ..Default::default()
+        };
+        let result = run_proof(
+            &cached.program,
+            &cached.blocks,
+            state,
+            pos,
+            &cached.expected,
+        );
+        cached.clear_inputs();
+        project.constants.search_program.replace(Some(cached));
+        return result;
+    }
+    if reusable {
+        budget
+            .writable
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .record_program_cache(false);
+    }
+    let mut compiler = Compiler::new(project);
+    compiler.const_eval = true;
     compiler.const_progress.start(owner, pos, budget);
     // Load once before entering any loop. Projecting an array field at each
     // lookup would copy all of the hypotheses on every iteration.
@@ -611,6 +715,7 @@ fn interpret(
         places: &places,
         types: &[],
     };
+    let parameters = reusable.then(|| inputs.clone());
     let result = compiler.call_function(owner, function, None, call, inputs, &mut names)?;
     let expected = if writable {
         project.result_type(Ty::Null, Ty::Struct(writable::error_type()), pos)?
@@ -620,23 +725,240 @@ fn interpret(
     compiler.require_type(Some(expected.clone()), result, pos, name)?;
     let program = compiler.finish(result, 0, &names)?;
     validate_steps(&program.steps)?;
-    let (blocks, mut state) = compiler.const_progress.into_parts(&program);
-    let result = state.finish(&program, &blocks, pos, None)?;
-    // A final primitive may have completed after the last block was charged.
-    state.budget.search.check(pos)?;
-    result
-        .filter(|v| v.ty() == expected)
-        .ok_or_else(|| error("invalid proof strategy result"))
+    let (blocks, state) = compiler.const_progress.into_parts(&program);
+    let fresh = state.values.is_empty() && state.spent == 0;
+    let result = run_proof(&program, &blocks, state, pos, &expected)?;
+    if fresh && let Some(inputs) = parameters {
+        let mut cached = SearchProgram {
+            owner,
+            function,
+            program,
+            blocks,
+            inputs,
+            expected,
+        };
+        cached.clear_inputs();
+        project.constants.search_program.replace(Some(cached));
+    }
+    Ok(result)
 }
 
-pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnostic> {
+fn proof_error(project: &Project<'_>, owner: usize, index: usize, e: anyhow::Error) -> Diagnostic {
+    let module = &project.modules[owner];
+    let decl = &module.file.proofs[index];
+    let proof = &decl.proof;
+    let step = e
+        .downcast_ref::<airr_proof_ir::ProofStepLocation>()
+        .filter(|s| s.declaration == project.proof_name(owner, proof.name()));
+    let at = step
+        .and_then(|s| decl.positions.get(s.token))
+        .copied()
+        .unwrap_or(decl.evidence);
+    let reason = e.root_cause().to_string();
+    let mut diagnostic = Diagnostic::new("ProofError", at, format!("{}: {reason}", proof.name()))
+        .in_file(&module.source)
+        .with_worker_hint(e.downcast_ref::<airr_proof_ir::WorkerHint>());
+    if reason == "declaration frames limit exceeded" {
+        diagnostic.message.push_str(
+            ". The kernel exhausted its per-declaration budget. Split this proof or replace large constants with bounded parameters",
+        );
+    } else if let Some(name) = reason.strip_prefix("unknown proof declaration Nat.") {
+        // Suggest an accessible theorem without changing name resolution or imports.
+        let name = if name == "lt_of_not_ge" {
+            "lt_of_not_le"
+        } else {
+            name
+        };
+        let path = format!("airr_math::Nat::{name}");
+        if matches!(
+            project.resolve_item(owner, &path, at, None),
+            Ok(Some(Item::Proof(..)))
+        ) {
+            diagnostic.message.push_str(&format!(". Try {path}"));
+        }
+    }
+    if let Some(search) = e.downcast_ref::<airr_proof_ir::SearchReport>() {
+        diagnostic
+            .details
+            .get_or_insert_with(Default::default)
+            .proof_search = Some(Box::new(search.clone()));
+    }
+    match step.and_then(|s| s.state.as_ref()) {
+        Some(state) => {
+            arithmetic::explain(project, owner, &mut diagnostic, state);
+            let mut diagnostic = diagnostic.with_proof_state(state.clone());
+            if step.is_some_and(|s| s.insertion) {
+                diagnostic.details.as_mut().unwrap().insertion = true;
+            }
+            diagnostic
+        }
+        None if let ProofSource::Local(local) = proof => {
+            diagnostic.with_proof_state(local.proof_state())
+        }
+        None if let Some(state) = e.downcast_ref::<airr_proof_ir::ProofState>() => {
+            #[cfg(feature = "query")]
+            if let Some(query) = project.goal_query(owner) {
+                query.observe(at, proof.name(), "goal", || state.clone());
+            }
+            diagnostic.with_proof_state(state.clone())
+        }
+        None => diagnostic,
+    }
+}
+
+fn check_claim<'a>(
+    project: &Project<'a>,
+    owner: usize,
+    index: usize,
+) -> Result<CheckedProof<'a>, Diagnostic> {
+    let decl = &project.modules[owner].file.proofs[index];
+    let proof = &decl.proof;
+    let error = |e| proof_error(project, owner, index, e);
+    use airr_proof_ir::ClaimEvidence;
+    let claim = project
+        .resolve_claim(owner, index)
+        .inspect_err(|e| project.rejected_proof(&project.proof_name(owner, proof.name()), e))
+        .map_err(error)?;
+    let options = project.proof_options();
+    let name = claim.root.as_str();
+    let reject = |e: &anyhow::Error| project.rejected_proof(name, e);
+    #[cfg(feature = "compiler")]
+    if project.cfg.preview.conditional {
+        let hypotheses = project.conditional_hypotheses(&claim);
+        if !hypotheses.is_empty() {
+            project.build_claim(&claim)
+                .and_then(|env| env.check_conditional(name, &hypotheses, options))
+                .map_err(error)?;
+            return Ok(CheckedProof::Pending);
+        }
+    }
+    let solved = match claim.evidence() {
+        ClaimEvidence::Axiom => {
+            project
+                .build_claim(&claim)
+                .and_then(|env| env.check_custom_axiom(name, options.policy))
+                .inspect_err(reject)
+                .map_err(error)?;
+            return Ok(CheckedProof::Axiom);
+        }
+        ClaimEvidence::Strategy(strategy) => {
+            let goal = project
+                .build_claim(&claim)
+                .and_then(|env| env.into_goal_with_policy(name, options))
+                .inspect_err(reject)
+                .map_err(error)?;
+            let (goal, term) = execute(project, owner, goal, name, strategy, decl.evidence)?;
+            goal.solve(&term)
+        }
+        _ => project.solve_source_claim(&claim, options),
+    }
+    .inspect_err(reject)
+    .map_err(error)?;
+    project.report_axioms(solved.axiom_report());
+    Ok(CheckedProof::Solved(Box::new(solved)))
+}
+
+impl Project<'_> {
+    pub(in crate::check) fn integer_theorem(
+        &self,
+        owner: usize,
+        index: usize,
+        args: &[airr_proof_ir::vc::V],
+        at: Position,
+    ) -> Result<(String, Vec<airr_proof_ir::vc::V>, airr_proof_ir::vc::V), Diagnostic> {
+        #[cfg(feature = "compiler")]
+        if self.cfg.preview.conditional && self.cfg.preview.proof(owner, &self.modules[owner].file.proofs[index]) {
+            let (name, (premises, conclusion)) = self.claim_environment(owner, index)
+                .and_then(|(env, name)| {
+                    let goal = env.into_goal_with_policy(&name, self.proof_options())?;
+                    Ok((name, goal.integer_obligation(args)?))
+                }).map_err(|why| proof_error(self, owner, index, why))?;
+            return Ok((name, premises, conclusion));
+        }
+        let Some(root) = self.contract_theorem(owner, index)? else {
+            return Err(Diagnostic::new(
+                "VerificationError",
+                at,
+                "expected a checked, axiom-free integer theorem",
+            ));
+        };
+        let checked = self.constants.contract_theorems.borrow();
+        let (premises, conclusion) =
+            checked[&(owner, index)]
+                .integer_instance(args)
+                .map_err(|why| {
+                    Diagnostic::new("VerificationError", at, format!("applying {root}: {why}"))
+                })?;
+        Ok((root, premises, conclusion))
+    }
+
+    // Check an explicit proof on demand. A strategy may need executable
+    // constants, which are evaluated after contracts. Keep its ordinary VC.
+    pub(in crate::check) fn contract_theorem(
+        &self,
+        owner: usize,
+        index: usize,
+    ) -> Result<Option<String>, Diagnostic> {
+        use airr_proof_ir::ClaimEvidence;
+        // A lock update runs before the package has an axiom policy.
+        // During that review only the concrete VC may certify a contract.
+        if self.contracts.borrow().reviewing_axioms {
+            return Ok(None);
+        }
+        let equation;
+        let claim = match &self.modules[owner].file.proofs[index].proof {
+            ProofSource::Claim(c) => c,
+            ProofSource::Equation(eq) => {
+                let Ok(c) = airr_proof_ir::Claim::from_equation(eq) else { return Ok(None) };
+                equation = c;
+                &equation
+            }
+            _ => return Ok(None),
+        };
+        // A single call such as ring() initially looks like a whole-term
+        // strategy. Resolution can lower it to ordinary kernel proof steps.
+        // Do not execute a runtime-dependent strategy during contract checking.
+        if matches!(claim.evidence, ClaimEvidence::Axiom)
+            || matches!(claim.evidence, ClaimEvidence::Strategy(_))
+                && !matches!(
+                    self.resolve_claim(owner, index)
+                        .map_err(|why| proof_error(self, owner, index, why))?
+                        .evidence(),
+                    ClaimEvidence::Term(_) | ClaimEvidence::Steps(_)
+                )
+        {
+            return Ok(None);
+        }
+        let key = (owner, index);
+        let proofs = &self.constants.contract_theorems;
+        if !proofs.borrow().contains_key(&key) {
+            let CheckedProof::Solved(solution) = check_claim(self, owner, index)? else {
+                return Ok(None);
+            };
+            proofs.borrow_mut().insert(key, solution);
+        }
+        let checked = proofs.borrow();
+        let report = checked[&key].axiom_report();
+        // Runtime contracts must remain valid without mathematical axioms,
+        // even in a package that explicitly grants some to its proof library.
+        Ok(matches!(report.used.as_deref(), Some([])).then(|| report.root.clone()))
+    }
+}
+
+pub(crate) fn validate_proofs(
+    project: &mut Project<'_>,
+    verified_math: bool,
+) -> Result<(), Diagnostic> {
     for owner in 0..project.modules.len() {
         let module = &project.modules[owner];
-        // In single-file mode the embedded math library supplies source
-        // dependencies. resolve_claim includes each referenced proof and
-        // its dependencies in the caller's kernel check. Only the user's
-        // declarations need a separate check even when nobody calls them.
-        if module.file.proofs.is_empty() || project.is_bundled_math(owner) {
+        // Single-file mode and explicit local --used-proofs previews check
+        // math dependencies through resolve_claim at the point of use.
+        // A preview batch may already have verified this exact dependency.
+        // Owned declarations and certificate export always start fresh.
+        if module.file.proofs.is_empty()
+            || project.check_math_on_demand(owner)
+            || (verified_math && project.imported_math(owner))
+        {
             continue;
         }
         let mut checked = Vec::new();
@@ -649,79 +971,49 @@ pub(crate) fn validate_proofs(project: &mut Project<'_>) -> Result<(), Diagnosti
         };
         for (index, decl) in module.file.proofs.iter().enumerate() {
             let proof = &decl.proof;
-            let error = |e: anyhow::Error| {
-                let step = e
-                    .downcast_ref::<airr_proof_ir::ProofStepLocation>()
-                    .filter(|s| s.declaration == project.proof_name(owner, proof.name()));
-                let at = step
-                    .and_then(|s| decl.positions.get(s.token))
-                    .copied()
-                    .unwrap_or(decl.evidence);
-                let diagnostic = Diagnostic::new(
-                    "ProofError",
-                    at,
-                    format!("{}: {}", proof.name(), e.root_cause()),
-                )
-                .in_file(&module.source)
-                .with_worker_hint(e.downcast_ref::<airr_proof_ir::WorkerHint>());
-                match step.and_then(|s| s.state.as_ref()) {
-                    Some(state) => {
-                        let mut diagnostic = diagnostic.with_proof_state(state.clone());
-                        if step.is_some_and(|s| s.insertion) {
-                            diagnostic.details.as_mut().unwrap().insertion = true;
-                        }
-                        diagnostic
+            let error = |e| proof_error(project, owner, index, e);
+            #[cfg(feature = "compiler")]
+            if project.cfg.preview.proof(owner, decl) {
+                // Open the statement just as a strategy would, then discard
+                // the goal. No tactic runs and no term is available for reuse.
+                match proof {
+                    ProofSource::Claim(_) => {
+                        let (env, name) = project.claim_environment(owner, index).map_err(error)?;
+                        env.into_goal_with_policy(&name, project.proof_options())
+                            .map_err(error)?;
                     }
-                    None if let ProofSource::Local(local) = proof => {
-                        diagnostic.with_proof_state(local.proof_state())
+                    ProofSource::Local(proof) => {
+                        proof.open_goal().map_err(error)?;
                     }
-                    None if let Some(state) = e.downcast_ref::<airr_proof_ir::ProofState>() => {
-                        #[cfg(feature = "query")]
-                        if let Some(query) = project.goal_query(owner) {
-                            query.observe(at, proof.name(), "goal", || state.clone());
-                        }
-                        diagnostic.with_proof_state(state.clone())
-                    }
-                    None => diagnostic,
-                }
-            };
-            if matches!(proof, ProofSource::Claim(_)) || project.source_application(owner, index)? {
-                use airr_proof_ir::ClaimEvidence;
-                let claim = project
-                    .resolve_claim(owner, index)
-                    .inspect_err(|e| {
-                        project.rejected_proof(&project.proof_name(owner, proof.name()), e)
-                    })
-                    .map_err(error)?;
-                let options = project.proof_options();
-                let name = claim.root.as_str();
-                let reject = |e: &anyhow::Error| project.rejected_proof(name, e);
-                let solved = match claim.evidence() {
-                    ClaimEvidence::Axiom => {
+                    ProofSource::Dependent(eq) => {
+                        let name = project.proof_name(owner, eq.name);
                         project
-                            .build_claim(&claim)
-                            .and_then(|env| env.check_custom_axiom(name, options.policy))
-                            .inspect_err(reject)
+                            .open_dependent(owner, &name, &decl.positions, eq)
                             .map_err(error)?;
-                        retain(CheckedProof::Axiom);
-                        continue;
                     }
-                    ClaimEvidence::Strategy(strategy) => {
-                        let goal = project
-                            .build_claim(&claim)
-                            .and_then(|env| env.into_goal_with_policy(name, options))
-                            .inspect_err(reject)
-                            .map_err(error)?;
-                        let (goal, term) =
-                            execute(project, owner, goal, name, strategy, decl.evidence)?;
-                        goal.solve(&term)
+                    ProofSource::Equation(eq) => {
+                        crate::check::inductive::open_equation(project, owner, decl, eq)
+                            .map_err(|e| e.in_file(&module.source))?;
                     }
-                    _ => project.solve_source_claim(&claim, options),
+                    ProofSource::Indexed(_) => {
+                        return Err(error(anyhow::anyhow!(
+                            "plan() is unsupported for indexed evidence"
+                        )));
+                    }
                 }
-                .inspect_err(reject)
-                .map_err(error)?;
-                project.report_axioms(solved.axiom_report());
-                retain(CheckedProof::Solved(Box::new(solved)));
+                retain(CheckedProof::Pending);
+                continue;
+            }
+            if matches!(proof, ProofSource::Claim(_)) || project.source_application(owner, index)? {
+                let prior = project
+                    .constants
+                    .contract_theorems
+                    .borrow_mut()
+                    .remove(&(owner, index));
+                retain(match prior {
+                    Some(solution) => CheckedProof::Solved(solution),
+                    None => check_claim(project, owner, index)?,
+                });
                 continue;
             }
             let proof = match proof {

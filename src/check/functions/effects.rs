@@ -90,7 +90,7 @@ impl Compiler<'_, '_> {
         if self
             .blocks
             .iter()
-            .any(|b| matches!(b.end, Some(Terminator::Panic(_))))
+            .any(|b| matches!(b.end, Some(Terminator::Panic(id)) if !self.plan_messages.contains(&id)))
         {
             return Err(Diagnostic::new(
                 "EffectError",
@@ -108,7 +108,10 @@ impl Compiler<'_, '_> {
                 .in_file(&step.source))
             })?;
         }
-        for step in self.steps.iter().filter(|s| !s.analysis_only) {
+        for (id, step) in self.steps.iter().enumerate() {
+            if step.analysis_only || self.plan_messages.contains(&id) {
+                continue;
+            }
             let fail = |reason: &str| {
                 Diagnostic::new(
                     "EffectError",

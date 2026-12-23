@@ -34,6 +34,7 @@ pub struct Refinement {
     frontier: Option<Box<frontier::Frontier>>,
     focused: Vec<goals::Focus>,
     failure_hint: Option<crate::WorkerHint>,
+    failure_search: Option<Box<crate::SearchReport>>,
 }
 
 impl Attempt<'_> {
@@ -59,6 +60,7 @@ impl Attempt<'_> {
             frontier: None,
             focused: vec![],
             failure_hint: None,
+            failure_search: None,
         })
     }
 
@@ -143,6 +145,64 @@ impl Attempt<'_> {
         result
     }
 
+    /// Registered rules use the same speculative equality transport as
+    /// ProofContext. Unproved conditions never become assumptions.
+    pub(super) fn simp_registered(
+        &mut self,
+        slots: &[Id],
+        script: &Script<'_, '_>,
+        rules: &[Vec<ProofPath>],
+        siblings: usize,
+        initial: Id,
+    ) -> Result<()> {
+        let mut ctx = self.refinement(slots, script)?;
+        ctx.extend_hypotheses(0)?;
+        let mut history = Vec::new();
+        while ctx.goals.len() > siblings {
+            let goal = ctx.target().unwrap();
+            let mut closed = false;
+            for (ty, local) in ctx.hypotheses.clone() {
+                if ctx.same_term(goal, ty)? && ctx.close_local(local)?.is_ok() {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed {
+                continue;
+            }
+            for &id in &history {
+                if ctx.same_goals(id)? {
+                    bail!(Mismatch("simp rewrite cycle".into()));
+                }
+            }
+            if history.len() >= 64 {
+                bail!(Mismatch("simp exhausted 64 steps".into()));
+            }
+            history.push(ctx.save()?);
+            if matches!(ctx.simplify()?, Ok(true)) {
+                continue;
+            }
+            let mut changed = false;
+            for rule in rules {
+                if matches!(ctx.simp_rule(rule)?, Ok(true)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                if ctx.goals.len() == siblings + 1 && ctx.same_term(goal, initial)? {
+                    bail!(Mismatch("simp made no progress".into()));
+                }
+                break;
+            }
+        }
+        *self.fuel = ctx.fuel;
+        *self.b = ctx.b;
+        self.parts = ctx.parts;
+        self.goals = ctx.goals;
+        Ok(())
+    }
+
     pub(super) fn run_context(
         &mut self,
         call: &ProofCall,
@@ -165,6 +225,10 @@ impl Attempt<'_> {
         self.goals = ctx.goals;
         outcome.map_err(|why| {
             let error = anyhow::Error::new(Mismatch(format!("{}: {why}", call.action.text)));
+            let error = match ctx.failure_search {
+                Some(report) => error.context(*report),
+                None => error,
+            };
             match ctx.failure_hint {
                 Some(hint) => error.context(hint),
                 None => error,
@@ -178,6 +242,9 @@ impl Refinement {
         let added = self.with_attempt(|a, slots| {
             let mut hyps = vec![];
             for (i, &slot) in slots.iter().enumerate().skip(start) {
+                if a.shadowed(i) {
+                    continue;
+                }
                 let ty = a.telescope[i].1;
                 // Keep proof binders, including intro, let and induction hypotheses.
                 // A variable of type T is evidence only when T : Prop.
@@ -208,19 +275,24 @@ impl Refinement {
         self.failure_hint = Some(hint);
     }
 
+    pub fn set_failure_search(&mut self, report: Box<crate::SearchReport>) {
+        self.failure_search = Some(report);
+    }
+
     fn with_attempt<T>(
         &mut self,
         f: impl FnOnce(&mut Attempt<'_>, &[Id]) -> Result<T>,
     ) -> Result<T> {
         use std::mem::take;
         let mut a = Attempt {
+            infer_from_premises: false,
             b: &mut self.b,
             annotation: None,
             locals: take(&mut self.locals),
             telescope: take(&mut self.telescope),
             nat: self.nat,
             parts: take(&mut self.parts),
-            diagnostic_constants: Vec::new(),
+            active_constants: Vec::new(),
             goals: take(&mut self.goals),
             opening: None,
             active: None,
@@ -241,6 +313,25 @@ impl Refinement {
     }
     pub fn target(&self) -> Option<Id> {
         self.goals.last().map(|&(_, ty)| ty)
+    }
+    /// Re-elaborate the printed application in an isolated telescope before
+    /// returning it. A failed diagnostic cannot affect proof refinement.
+    pub fn checked_suggestion(
+        &mut self,
+        slot: Id,
+        goal: Id,
+        aliases: &[(String, String)],
+    ) -> Option<String> {
+        self.check(slot).ok()?;
+        self.check(goal).ok()?;
+        self.with_attempt(|a, _| {
+            if let Ok(Some(step)) = a.suggest_with(goal, Some((slot, aliases))) {
+                return Ok(Some(step));
+            }
+            a.suggest(goal)
+        })
+        .ok()
+        .flatten()
     }
     pub fn goal_target(&self, slot: Id) -> Option<Id> {
         self.goals
@@ -450,7 +541,17 @@ impl Refinement {
     }
 
     pub fn apply(&mut self, terms: &[ProofPath], premises: bool) -> Result<Result<(), String>> {
+        self.apply_terms(terms, premises, false)
+    }
+
+    fn apply_terms(
+        &mut self,
+        terms: &[ProofPath],
+        premises: bool,
+        infer: bool,
+    ) -> Result<Result<(), String>> {
         self.trial(|a, slots| {
+            a.infer_from_premises = infer;
             let (slot, want) = a.goals.pop().context("no remaining proof goal")?;
             let mut terms = terms;
             a.fill(slot, want, &mut terms, 0, premises, 0, slots)?;
@@ -462,7 +563,7 @@ impl Refinement {
     /// Omit just the new arguments fixed by matching the conclusion.
     /// Ordinary apply keeps these goals for scripts that supply them explicitly.
     pub fn apply_inferred(&mut self, terms: &[ProofPath]) -> Result<Result<(), String>> {
-        self.infer_arguments(|ctx| ctx.apply(terms, true))
+        self.infer_arguments(|ctx| ctx.apply_terms(terms, true, true))
     }
 
     /// Apply a local implication or an already constructed function. Its
@@ -479,6 +580,7 @@ impl Refinement {
                     want,
                     arity: 0,
                     apply: true,
+                    rewrite: None,
                     depth: 0,
                     locals: slots,
                 };
@@ -500,6 +602,24 @@ impl Refinement {
         if result.is_ok() {
             let mut pending = self.goals.split_off(siblings);
             pending.retain(|&(arg, _)| matches!(self.parts[arg], Part::Hole(None)));
+            // A data argument (e.g. the middle index of transitivity)
+            // can be inferred when a later premise matches a hypothesis.
+            // Keep it as an obligation until then. The last goal runs first.
+            if pending.len() > 1 {
+                let mut shared = std::collections::HashSet::new();
+                self.with_attempt(|a, _| {
+                    for &(_, ty) in &pending {
+                        a.visit_proof(ty, |i, p| {
+                            if matches!(p, Part::Hole(None)) {
+                                shared.insert(i);
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    Ok(())
+                })?;
+                pending.sort_by_key(|(slot, _)| !shared.contains(slot));
+            }
             self.goals.extend(pending);
         }
         Ok(result)
@@ -513,7 +633,10 @@ impl Refinement {
         let Some(&(ty, _)) = self.hypotheses.iter().find(|&&(_, slot)| slot == proof) else {
             return Ok(Err("expected a local proof".into()));
         };
-        self.probe_rewrite(Rewrite::Local { proof, ty })
+        self.probe_rewrite(Rewrite::Term {
+            proof,
+            ty: Some(ty),
+        })
     }
 
     pub fn simplify(&mut self) -> Result<Result<bool, String>> {
@@ -521,16 +644,27 @@ impl Refinement {
     }
 
     pub fn simp_rule(&mut self, rule: &[ProofPath]) -> Result<Result<bool, String>> {
-        self.probe_rewrite(Rewrite::Conditional(rule))
+        self.rewrite(rule)
     }
 
     pub fn simp_local(&mut self, proof: Id) -> Result<Result<bool, String>> {
         self.check(proof)?;
-        self.probe_rewrite(Rewrite::ConditionalExpr(proof))
+        self.probe_rewrite(Rewrite::Term { proof, ty: None })
     }
 
     pub fn normalize_nat(&mut self, rules: &[&str]) -> Result<Result<(), String>> {
         self.trial(|a, _| a.normalize_nat(rules))
+    }
+
+    pub fn integer_elimination(&mut self, rules: &[&str]) -> Result<Result<(), String>> {
+        let hypotheses = self.hypotheses.clone();
+        self.trial(|a, _| a.integer_elimination(&hypotheses, rules, false))
+    }
+
+    /// Expand Nat products before elimination. Replay against the original terms.
+    pub fn nat_polynomial_elimination(&mut self, rules: &[&str]) -> Result<Result<(), String>> {
+        let hypotheses = self.hypotheses.clone();
+        self.trial(|a, _| a.integer_elimination(&hypotheses, rules, true))
     }
 
     /// Return the row width, premise count, goal row, then premise rows.
@@ -605,8 +739,13 @@ impl Refinement {
 
     /// Compare without assigning a metavariable shared with another goal.
     pub fn same_target(&mut self, old: Id) -> Result<bool> {
-        self.check(old)?;
         let current = self.target().context("no remaining proof goal")?;
+        self.same_term(old, current)
+    }
+
+    pub fn same_term(&mut self, old: Id, current: Id) -> Result<bool> {
+        self.check(old)?;
+        self.check(current)?;
         self.with_attempt(|a, _| a.identical(old, current))
     }
 

@@ -32,6 +32,9 @@ pub struct Details {
     #[cfg(feature = "frontend")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof_worker: Option<airr_proof_ir::WorkerHint>,
+    #[cfg(feature = "frontend")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_search: Option<Box<airr_proof_ir::SearchReport>>,
     /// An unfinished proof points just before its closing delimiter.
     #[cfg(feature = "frontend")]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

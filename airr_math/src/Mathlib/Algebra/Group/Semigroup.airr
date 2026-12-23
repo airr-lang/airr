@@ -1,0 +1,251 @@
+pub proof fn add_assoc<G: Type(_)>(instance inst: AddSemigroup<G>, a: G, b: G, c: G)
+    ensures a + b + c == a + (b + c)
+by {
+    exact(AddSemigroup::add_assoc(inst, a, b, c))
+}
+
+pub proof fn add_comm<G: Type(_)>(instance inst: AddCommMagma<G>, a: G, b: G)
+    ensures a + b == b + a
+by {
+    exact(AddCommMagma::add_comm(inst, a, b))
+}
+
+pub proof fn mul_assoc<G: Type(_)>(instance inst: Semigroup<G>, a: G, b: G, c: G)
+    ensures a * b * c == a * (b * c)
+by {
+    exact(Semigroup::mul_assoc(inst, a, b, c))
+}
+
+pub proof fn mul_comm<G: Type(_)>(instance inst: CommMagma<G>, a: G, b: G)
+    ensures a * b == b * a
+by {
+    exact(CommMagma::mul_comm(inst, a, b))
+}
+
+pub proof fn add_left_cancel<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsLeftCancelAdd<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires arg: a + b == a + c
+    ensures b == c
+by {
+    exact(IsLeftCancelAdd::add_left_cancel(inst1, a, arg))
+}
+
+pub proof fn add_left_cancel_iff<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsLeftCancelAdd<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a + b == a + c) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsLeftCancelAdd::add_left_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn add_right_cancel<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsRightCancelAdd<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires arg: a + b == c + b
+    ensures a == c
+by {
+    exact(IsRightCancelAdd::add_right_cancel(inst1, b, arg))
+}
+
+pub proof fn add_left_injective<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsRightCancelAdd<G>, a: G)
+    ensures (forall |implicit x: G, implicit y: G| x + a == y + a -> x == y)
+by {
+    intro(x, y, h)
+    exact(IsRightCancelAdd::add_right_cancel(inst1, a, h))
+}
+
+pub proof fn add_left_inj<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsRightCancelAdd<G>, a: G, implicit b: G, implicit c: G)
+    ensures (b + a == c + a) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsRightCancelAdd::add_right_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn add_ne_add_left<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsRightCancelAdd<G>, a: G, implicit b: G, implicit c: G)
+    ensures !(b + a == c + a) <-> !(b == c)
+by {
+    apply(Iff::intro)
+    intro(h, e)
+    rw(e, at = h)
+    exact(h(Eq::refl(c + a)))
+    intro(k, v)
+    exact(k(IsRightCancelAdd::add_right_cancel(inst1, a, v)))
+}
+
+pub proof fn add_right_injective<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsLeftCancelAdd<G>, a: G)
+    ensures (forall |implicit x: G, implicit y: G| a + x == a + y -> x == y)
+by {
+    intro(x, y, h)
+    exact(IsLeftCancelAdd::add_left_cancel(inst1, a, h))
+}
+
+pub proof fn add_ne_add_right<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsLeftCancelAdd<G>, a: G, implicit b: G, implicit c: G)
+    ensures !(a + b == a + c) <-> !(b == c)
+by {
+    apply(Iff::intro)
+    intro(h, e)
+    rw(e, at = h)
+    exact(h(Eq::refl(a + c)))
+    intro(k, v)
+    exact(k(IsLeftCancelAdd::add_left_cancel(inst1, a, v)))
+}
+
+pub proof fn add_right_cancel_iff<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsRightCancelAdd<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (b + a == c + a) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsRightCancelAdd::add_right_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn add_right_inj<G: Type(_)>(instance inst: std::proof::Add<G>, instance inst1: IsLeftCancelAdd<G>, a: G, implicit b: G, implicit c: G)
+    ensures (a + b == a + c) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsLeftCancelAdd::add_left_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn mul_left_cancel<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsLeftCancelMul<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires arg: a * b == a * c
+    ensures b == c
+by {
+    exact(IsLeftCancelMul::mul_left_cancel(inst1, a, arg))
+}
+
+pub proof fn mul_left_cancel_iff<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsLeftCancelMul<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (a * b == a * c) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsLeftCancelMul::mul_left_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn mul_right_cancel<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsRightCancelMul<G>, implicit a: G, implicit b: G, implicit c: G)
+    requires arg: a * b == c * b
+    ensures a == c
+by {
+    exact(IsRightCancelMul::mul_right_cancel(inst1, b, arg))
+}
+
+pub proof fn mul_left_injective<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsRightCancelMul<G>, a: G)
+    ensures (forall |implicit x: G, implicit y: G| x * a == y * a -> x == y)
+by {
+    intro(x, y, h)
+    exact(IsRightCancelMul::mul_right_cancel(inst1, a, h))
+}
+
+pub proof fn mul_left_inj<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsRightCancelMul<G>, a: G, implicit b: G, implicit c: G)
+    ensures (b * a == c * a) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsRightCancelMul::mul_right_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn mul_ne_mul_left<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsRightCancelMul<G>, a: G, implicit b: G, implicit c: G)
+    ensures !(b * a == c * a) <-> !(b == c)
+by {
+    apply(Iff::intro)
+    intro(h, e)
+    rw(e, at = h)
+    exact(h(Eq::refl(c * a)))
+    intro(k, v)
+    exact(k(IsRightCancelMul::mul_right_cancel(inst1, a, v)))
+}
+
+pub proof fn mul_right_injective<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsLeftCancelMul<G>, a: G)
+    ensures (forall |implicit x: G, implicit y: G| a * x == a * y -> x == y)
+by {
+    intro(x, y, h)
+    exact(IsLeftCancelMul::mul_left_cancel(inst1, a, h))
+}
+
+pub proof fn mul_ne_mul_right<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsLeftCancelMul<G>, a: G, implicit b: G, implicit c: G)
+    ensures !(a * b == a * c) <-> !(b == c)
+by {
+    apply(Iff::intro)
+    intro(h, e)
+    rw(e, at = h)
+    exact(h(Eq::refl(a * c)))
+    intro(k, v)
+    exact(k(IsLeftCancelMul::mul_left_cancel(inst1, a, v)))
+}
+
+pub proof fn mul_right_cancel_iff<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsRightCancelMul<G>, implicit a: G, implicit b: G, implicit c: G)
+    ensures (b * a == c * a) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsRightCancelMul::mul_right_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn mul_right_inj<G: Type(_)>(instance inst: std::proof::Mul<G>, instance inst1: IsLeftCancelMul<G>, a: G, implicit b: G, implicit c: G)
+    ensures (a * b == a * c) <-> (b == c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(IsLeftCancelMul::mul_left_cancel(inst1, a, h))
+    intro(e)
+    rw(e)
+}
+
+pub proof fn addCommute_iff_eq<M: Type(_)>(instance inst: std::proof::Add<M>, a: M, b: M)
+    ensures (a + b == b + a) <-> (a + b == b + a)
+by {
+    exact(Iff::rfl)
+}
+
+pub proof fn commute_iff_eq<M: Type(_)>(instance inst: std::proof::Mul<M>, a: M, b: M)
+    ensures (a * b == b * a) <-> (a * b == b * a)
+by {
+    exact(Iff::rfl)
+}
+
+pub mod AddCommute {
+    pub proof fn eq<M: Type(_)>(instance inst: std::proof::Add<M>, implicit a: M, implicit b: M)
+        requires h: a + b == b + a
+        ensures a + b == b + a
+    by {
+        exact(h)
+    }
+}
+
+pub mod AddSemiconjBy {
+    pub proof fn eq<M: Type(_)>(instance inst: std::proof::Add<M>, implicit a: M, implicit x: M, implicit y: M)
+        requires h: a + x == y + a
+        ensures a + x == y + a
+    by {
+        exact(h)
+    }
+}
+
+pub mod Commute {
+    pub proof fn eq<M: Type(_)>(instance inst: std::proof::Mul<M>, implicit a: M, implicit b: M)
+        requires h: a * b == b * a
+        ensures a * b == b * a
+    by {
+        exact(h)
+    }
+}
+
+pub mod SemiconjBy {
+    pub proof fn eq<M: Type(_)>(instance inst: std::proof::Mul<M>, implicit a: M, implicit x: M, implicit y: M)
+        requires h: a * x == y * a
+        ensures a * x == y * a
+    by {
+        exact(h)
+    }
+}

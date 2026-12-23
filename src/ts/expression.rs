@@ -66,10 +66,8 @@ const STRING_RANGE: &str = r#"function $stringRange(s: string, start: bigint, en
   return { tag: "Some", value: new TextDecoder("utf-8", { ignoreBOM: true }).decode(part) };
 }"#;
 
-const FLOAT_CMP: &str = r#"const $bits = new DataView(new ArrayBuffer(8));
-function $floatKey(x: number): bigint {
-  $bits.setFloat64(0, x);
-  const bits = $bits.getBigInt64(0);
+const FLOAT_CMP: &str = r#"function $floatKey(x: number): bigint {
+  const bits = $floatBits(x);
   return bits < 0n ? bits ^ 0x7fffffffffffffffn : bits;
 }
 function $floatCmp(a: number, b: number): bigint {
@@ -154,7 +152,7 @@ pub(super) fn check_reflection(p: &Checked) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn literal(value: &Value) -> Option<String> {
+pub(super) fn literal(value: &Value) -> Option<String> {
     Some(match value {
         Value::I64(n) => format!("{n}n"),
         Value::Nat(n) | Value::BigInt(n) => format!("{}n", n.as_str()),
@@ -224,8 +222,41 @@ fn variant(e: &EnumType, index: usize, args: &[String]) -> String {
     }
 }
 
-// Display is type-directed: the same TS string can be an AirR char or String.
+// A match tests the checked ordinal against a constant. The TS value
+// already carries its tag, so this needs no table or numeric conversion.
+pub(super) fn tag_test<'a>(steps: &'a [Step], ids: &[usize]) -> Option<(usize, &'a str)> {
+    let &[disc, index] = ids else { return None };
+    let Instruction::Apply(Operator::Discriminant, args) = &steps[disc].instruction else {
+        return None;
+    };
+    let Instruction::Literal(Value::I64(i)) = steps[index].instruction else {
+        return None;
+    };
+    let Ty::Enum(e) = &steps[args[0]].ty else {
+        return None;
+    };
+    Some((args[0], &e.0.variants.get(usize::try_from(i).ok()?)?.name))
+}
+
+fn assertion(mode: Emit, condition: &str, message: &str) -> String {
+    if mode == Emit::Statement {
+        format!("{condition} || $fail({message})")
+    } else {
+        format!("{condition} ? null : $fail({message})")
+    }
+}
+
 impl Emitter {
+    // Console output and diagnostics can use the JS spelling of a number.
+    // Formatting into an AirR string still needs the specified representation.
+    fn console_value(&mut self, ty: &Ty, v: &str) -> String {
+        match ty {
+            Ty::F64 | Ty::RustNumber(RustNumber::F32) => v.to_owned(),
+            _ => self.display(ty, v),
+        }
+    }
+
+    // The same TS string can be an AirR char or String.
     pub(super) fn display(&mut self, ty: &Ty, v: &str) -> String {
         match ty {
             Ty::F64 => {
@@ -336,6 +367,7 @@ impl Emitter {
         steps: &[Step],
         buffers: &storage::Buffers,
         mode: Emit,
+        folded: Option<String>,
     ) -> Result<String, Diagnostic> {
         let step = &steps[id];
         use Operator::*;
@@ -382,7 +414,7 @@ impl Emitter {
             ParseInt | ParseIntParts | ParseUsizeParts | ParseFloat => {
                 self.parse_number(step, op, a)
             }
-            FormatFixed => self.fixed(step, a, b, false),
+            FormatFixed => folded.unwrap_or_else(|| self.fixed(step, a, b)),
             Hash(op) => self
                 .hash(op, ids, steps, buffers.reuse[id])
                 .ok_or_else(bad)?,
@@ -390,14 +422,25 @@ impl Emitter {
             Print if ty(0).owns_resources() => {
                 return Err(unsupported(step, "printing owned resources"));
             }
-            Print if mode == Emit::Print => format!("console.log({})", self.display(ty(0), a)),
-            Print => format!("(console.log({}), {a})", self.display(ty(0), a)),
+            Print => {
+                let text = folded.unwrap_or_else(|| self.console_value(ty(0), a));
+                if mode == Emit::Statement {
+                    format!("console.log({text})")
+                } else {
+                    format!("(console.log({text}), {a})")
+                }
+            }
             Assert => {
                 self.helpers.insert(FAIL);
-                format!(
-                    "{a} ? null : $fail({})",
-                    message("AssertionError", "expected true, actual false")
+                assertion(
+                    mode,
+                    a,
+                    &message("AssertionError", "expected true, actual false"),
                 )
+            }
+            AssertAbsDiffEq | AssertRelativeEq | AssertUlpsEq if let Some(error) = folded => {
+                self.helpers.insert(FAIL);
+                format!("$fail({error})")
             }
             Eq | Ne | AssertEq | AssertNe | Lt | Le | Gt | Ge
                 if opaque::contains(ty(0)) || opaque::contains(ty(1)) =>
@@ -407,6 +450,10 @@ impl Emitter {
             Eq | Ne | Lt | Le | Gt | Ge if matches!(step.ty, Ty::Vector(_)) => self
                 .collection(id, op, ids, steps, buffers)
                 .ok_or_else(bad)?,
+            Eq | Ne if let Some((id, tag)) = tag_test(steps, ids) => {
+                let sign = if *op == Eq { "===" } else { "!==" };
+                format!("{}.tag {sign} {}", operand(id), quote(tag))
+            }
             Eq | Ne | AssertEq | AssertNe if ty(0) == ty(1) => {
                 let reflected = if *ty(0) == Ty::Type {
                     Some((
@@ -443,14 +490,13 @@ impl Emitter {
                     };
                     let (actual, expected) = match reflected {
                         Some((x, y)) => (quote(&format!("{x:?}")), quote(&format!("{y:?}"))),
-                        None => (self.display(ty(0), a), self.display(ty(1), b)),
+                        None => (self.console_value(ty(0), a), self.console_value(ty(1), b)),
                     };
-                    format!(
-                        r#"{test} ? null : $fail({} + {} + ", actual " + {})"#,
+                    let error = format!(
+                        r#"{} + {expected} + ", actual " + {actual}"#,
                         message("AssertionError", prefix),
-                        expected,
-                        actual
-                    )
+                    );
+                    assertion(mode, &test, &error)
                 }
             }
             Lt | Le | Gt | Ge
@@ -563,18 +609,22 @@ impl Emitter {
                 )
             }
             Format(plan) | PrintFormatted(_, plan) => {
-                let mut pieces = vec![r#""""#.to_owned()];
-                let mut args = vars.iter().enumerate();
-                for piece in &plan.0 {
-                    pieces.push(match piece {
-                        FormatPiece::Text(s) => quote(s),
-                        FormatPiece::Hole(spec) => {
-                            let (i, arg) = args.next().unwrap();
-                            self.format_value(step, ty(i), arg, spec).ok_or_else(bad)?
-                        }
-                    });
-                }
-                let text = pieces.join(" + ");
+                let text = if let Some(text) = folded {
+                    text
+                } else {
+                    let mut pieces = vec![r#""""#.to_owned()];
+                    let mut args = vars.iter().enumerate();
+                    for piece in &plan.0 {
+                        pieces.push(match piece {
+                            FormatPiece::Text(s) => quote(s),
+                            FormatPiece::Hole(spec) => {
+                                let (i, arg) = args.next().unwrap();
+                                self.format_value(step, ty(i), arg, spec).ok_or_else(bad)?
+                            }
+                        });
+                    }
+                    pieces.join(" + ")
+                };
                 if let PrintFormatted(kind, _) = op {
                     if self.bun_args.is_some() {
                         let stream = if kind.stderr() { "stderr" } else { "stdout" };
@@ -608,7 +658,7 @@ impl Emitter {
                 format!("$stringCmp({a}, {b})")
             }
             FloatTotalCmp => {
-                self.helpers.insert(FLOAT_CMP);
+                self.helpers.extend([numeric::FLOAT_BITS, FLOAT_CMP]);
                 format!("$floatCmp({a}, {b})")
             }
             FromUtf8 => {
@@ -617,11 +667,33 @@ impl Emitter {
             }
             AsBytes => format!("new TextEncoder().encode({a})"),
             StringLen => format!("BigInt(new TextEncoder().encode({a}).length)"),
-            Nchar if ids.len() == 1 => format!("BigInt(Array.from({a}).length)"),
             Nchar => {
+                let bytes = format!("BigInt(new TextEncoder().encode({a}).length)");
+                let chars = format!("BigInt(Array.from({a}).length)");
+                if ids.len() == 1 {
+                    return Ok(chars);
+                }
+                if let Instruction::Literal(Value::String(kind)) = &steps[ids[1]].instruction {
+                    return Ok(match kind.as_str() {
+                        "bytes" => bytes,
+                        "chars" => chars,
+                        other => {
+                            self.helpers.insert(FAIL);
+                            format!(
+                                "$fail({})",
+                                message(
+                                    "ArgumentError",
+                                    &format!(
+                                        "nchar type must be chars or bytes, received {other:?}"
+                                    )
+                                )
+                            )
+                        }
+                    });
+                }
                 self.helpers.extend([FAIL, DEBUG_TEXT]);
                 format!(
-                    r#"{b} === "bytes" ? BigInt(new TextEncoder().encode({a}).length) : {b} === "chars" ? BigInt(Array.from({a}).length) : $fail({} + $debugText({b}, '"'))"#,
+                    r#"{b} === "bytes" ? {bytes} : {b} === "chars" ? {chars} : $fail({} + $debugText({b}, '"'))"#,
                     message(
                         "ArgumentError",
                         "nchar type must be chars or bytes, received "

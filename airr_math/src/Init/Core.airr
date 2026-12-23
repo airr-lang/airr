@@ -10,6 +10,38 @@ pub mod Prod {
     ) -> (α₂, β₂) { (f(p.0), g(p.1)) }
 }
 
+#[cfg(feature = "mathlib")]
+pub proof fn eq_comm<α: Sort(_)>(implicit a b: α)
+    ensures (a == b) <-> (b == a)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(Eq::symm(h))
+    intro(k)
+    exact(Eq::symm(k))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn not_congr(implicit a: Prop, implicit b: Prop)
+    requires h: a <-> b
+    ensures !a <-> !b
+by {
+    rw(h)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn imp_congr(implicit a: Prop, implicit b: Prop, implicit c: Prop, implicit d: Prop)
+    requires h₁: a <-> c
+    requires h₂: b <-> d
+    ensures (a -> b) <-> (c -> d)
+by {
+    apply(Iff::intro)
+    intro(f, x)
+    exact(Iff::mp(h₂, f(Iff::mpr(h₁, x))))
+    intro(g, y)
+    exact(Iff::mpr(h₂, g(Iff::mp(h₁, y))))
+}
+
 pub trait ReflBEq: BEq {
     proof fn rfl(x: Self) ensures Self::beq(x, x) == true
 }
@@ -23,9 +55,10 @@ pub trait LawfulBEq: ReflBEq {
 proof impl ReflBEq for Nat { beq = Nat::beq, rfl = crate::Init::Data::Nat::Basic::beq_refl }
 proof impl ReflBEq for Bool { beq = Bool::beq, rfl = bool_beq_refl }
 proof impl ReflBEq for UInt64 { beq = UInt64::beq, rfl = uint64_beq_refl }
-proof impl<A: ReflBEq> ReflBEq for List<A> {
-    beq = List::beq(A::beq),
-    rfl = crate::Init::Data::List::Basic::beq_refl,
+impl<A: ReflBEq> ReflBEq for List<A> {
+    proof fn rfl(xs: Self) by {
+        exact(crate::Init::Data::List::Basic::beq_refl(xs))
+    }
 }
 proof impl<A: ReflBEq> ReflBEq for Option<A> {
     beq = Option::beq(A::beq),

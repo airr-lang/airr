@@ -5,6 +5,8 @@ use super::*;
 use std::collections::HashMap;
 
 mod linear;
+mod omega;
+mod signed;
 mod sos;
 mod sparse;
 
@@ -27,8 +29,10 @@ struct Node {
 
 struct Polynomial<'a, 'b> {
     a: &'a mut Attempt<'b>,
+    atoms: Vec<Id>,
     nodes: Vec<Node>,
     index: HashMap<Form, Key>,
+    normalized: HashMap<Id, Certified>,
     add: Id,
     mul: Id,
     refl: Id,
@@ -51,11 +55,20 @@ impl Attempt<'_> {
         let (slot, target) = self.goals.pop().context("missing proof goal")?;
         let (ty, x, y) = self
             .equality_parts(target)?
-            .ok_or_else(|| mismatch("expected a Nat equality"))?;
-        if !self.natural_type(ty)? {
-            bail!(mismatch("expected a Nat equality"));
-        }
-        let proof = Polynomial::new(self, rules)?.equate(x, y)?;
+            .ok_or_else(|| mismatch("expected a Nat or Int equality"))?;
+        let proof = if self.natural_type(ty)? {
+            // Preserve the five- and six-lemma Nat-only interface.
+            let nat = if rules.len() == 6 + signed::RULES {
+                &rules[..6]
+            } else {
+                rules
+            };
+            Polynomial::new(self, nat)?.equate(x, y)?
+        } else if self.named_leaf(ty, "Int")? {
+            signed::equate(self, rules, x, y)?
+        } else {
+            bail!(mismatch("expected a Nat or Int equality"));
+        };
         self.assign(slot, proof)
     }
 
@@ -126,8 +139,10 @@ impl<'a, 'b> Polynomial<'a, 'b> {
             eval_mul: a.named_term(eval_mul)?,
             mul_comm,
             a,
+            atoms: vec![],
             nodes: vec![],
             index: HashMap::new(),
+            normalized: HashMap::new(),
         })
     }
 
@@ -193,12 +208,37 @@ impl<'a, 'b> Polynomial<'a, 'b> {
         self.a.tick()?;
         ensure!(depth < 64, "proof simplification depth limit exceeded");
         let t = self.a.root(t)?;
+        // The two parts of a signed product share their factors. Reuse
+        // the proof for the exact subterm, including in repeated powers.
+        if self.atoms.is_empty() {
+            return self.normalize_term(t, depth);
+        }
+        if let Some(&known) = self.normalized.get(&t) {
+            return Ok(known);
+        }
+        let result = self.normalize_term(t, depth)?;
+        self.normalized.insert(t, result);
+        Ok(result)
+    }
+
+    fn normalize_term(&mut self, t: Id, depth: usize) -> Result<Certified> {
         if let Some(n) = self.a.small_literal(t)? {
             return self.constant(n);
         }
-        if let Part::Local(i) = self.a.parts[t]
-            && self.a.same_leaf(self.a.telescope[i].1, self.a.nat)
+        // Integer elimination also uses exact Nat projections, divisions
+        // and remainders as opaque variables. Equality is structural.
+        let mut atom = None;
+        for &x in &self.atoms {
+            if self.a.identical(x, t)? {
+                atom = Some(x);
+                break;
+            }
+        }
+        if atom.is_some()
+            || matches!(self.a.parts[t], Part::Local(i)
+            if self.a.same_leaf(self.a.telescope[i].1, self.a.nat))
         {
+            let t = atom.unwrap_or(t);
             let one = self.intern(Form::Constant(1))?;
             let zero = self.intern(Form::Constant(0))?;
             let k = self.intern(Form::Horner(t, one, zero))?;

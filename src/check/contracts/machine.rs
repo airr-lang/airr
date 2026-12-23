@@ -21,7 +21,7 @@ pub(super) fn max(t: &Ty) -> i128 {
     }
 }
 
-fn min(t: &Ty) -> i128 {
+pub(super) fn min(t: &Ty) -> i128 {
     if *t == Ty::I64 { i64::MIN.into() } else { 0 }
 }
 
@@ -80,6 +80,19 @@ fn signed(bits: V, t: &Ty) -> V {
 fn shift(x: &V, count: u32, width: u32, left: bool, t: &Ty) -> V {
     if count == 0 {
         return x.clone();
+    }
+    // A variable shift selects one of these constant-count expressions.
+    // Fold literal masks here so each case has an exact integer coefficient.
+    // The operand and shift-count VCs are still checked at the call site.
+    if *t != Ty::I64
+        && let Node::Int(n) = x.node()
+        && (0..=max(t)).contains(n)
+    {
+        return V::from(if left {
+            (n << count) & max(t)
+        } else {
+            n >> count
+        });
     }
     if left {
         signed(low(x, width - count).times(1i128 << count), t)
@@ -308,19 +321,14 @@ impl Verifier<'_, '_> {
                 }
                 return Ok(Term::Bool(v));
             }
-            let Some(Term::CheckedInt { ty, some, value }) = args.first() else {
-                return Err(bad());
-            };
+            let (some, hit) = args.first().and_then(Term::option_parts).ok_or_else(bad)?;
             if !logic {
                 self.checked.sites.insert((pos, Operator::Discriminant));
             }
             let term = match (name, args) {
                 ("is_some", [_]) => Term::Bool(some.clone()),
                 ("is_none", [_]) => Term::Bool(some.not()),
-                ("unwrap_or", [_, fallback]) => {
-                    let hit = result(ty, value.clone());
-                    body::join(some, &hit, fallback, pos)?
-                }
+                ("unwrap_or", [_, fallback]) => body::join(some, &hit, fallback, pos)?,
                 _ => return Err(bad()),
             };
             self.check_machine_term(&term, pos)?;
@@ -541,7 +549,10 @@ impl Verifier<'_, '_> {
         } else if *r == Ty::I64 && matches!(y.node(), Node::Int(_)) {
             l
         } else {
-            return Err(error(pos, "incompatible integer widths"));
+            return Err(error(
+                pos,
+                format!("incompatible integer widths for {op:?} [{l:?}, {r:?}]"),
+            ));
         };
         let width = t.integer_bits().unwrap();
         let value = match op {
@@ -568,16 +579,28 @@ impl Verifier<'_, '_> {
                 if *op == Div { q } else { r }
             }
             ShiftLeft | ShiftRight => {
+                // A literal in range needs no path assumptions. Keep the range VC
+                // (and its replay), without copying a large contract into it.
+                let literal = State::default();
+                let operand = match x.node() {
+                    Node::Int(n) if (0..=max(t)).contains(n) => &literal,
+                    _ => s,
+                };
                 self.solver
-                    .prove(s, pos, "shift operand range", &range(t, x));
+                    .prove(operand, pos, "shift operand range", &range(t, x));
                 self.solver
                     .prove(s, pos, "shift count", &y.index(&V::from(i128::from(width))));
                 let left = *op == ShiftLeft;
                 if let Node::Int(n) = y.node() {
-                    if !(0..i128::from(width)).contains(n) {
+                    if (0..i128::from(width)).contains(n) {
+                        shift(x, *n as u32, width, left, t)
+                    } else if self.sample {
+                        // The count VC above now requires this exact path to
+                        // be unreachable. Avoid expanding all shifts on it.
+                        V::from(0)
+                    } else {
                         return Err(error(pos, "shift count outside integer width"));
                     }
-                    shift(x, *n as u32, width, left, t)
                 } else {
                     fn select(x: &V, y: &V, width: u32, left: bool, t: &Ty, lo: u32, hi: u32) -> V {
                         if hi - lo == 1 {
@@ -589,7 +612,35 @@ impl Verifier<'_, '_> {
                             &select(x, y, width, left, t, m, hi),
                         )
                     }
-                    select(x, y, width, left, t, 0, width)
+                    // A symbolic shift can expand to 64 alternatives. Keep one
+                    // total definition per operand/count pair across facts and
+                    // goals. Both safety obligations above remain per use.
+                    if !self.solver.indexed
+                        && *t != Ty::I64
+                        && let Node::Var(id, Sort::Int) = y.node()
+                        && (matches!(x.node(), Node::Var(_, Sort::Int))
+                            || matches!(x.node(), Node::Int(n) if (0..=max(t)).contains(n)))
+                    {
+                        // A named return value can already occur in a callee's
+                        // postconditions. Follow simple copies of its count.
+                        let count = match self.solver.conditions.unfold_alias(y).node() {
+                            Node::Var(source, Sort::Int) => *source,
+                            _ => *id,
+                        };
+                        let key = (x.clone(), count, width, left);
+                        self.solver
+                            .shifts
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let mut value = select(x, y, width, left, t, 0, width);
+                                self.solver.conditions.define(&mut value, Sort::Int);
+                                (value, pos)
+                            })
+                            .0
+                            .clone()
+                    } else {
+                        select(x, y, width, left, t, 0, width)
+                    }
                 }
             }
             BitAnd | BitOr | BitXor => {
@@ -624,6 +675,24 @@ impl Verifier<'_, '_> {
             }
             _ => return Err(error(pos, "unsupported integer operation")),
         };
+        // Fold closed sample arithmetic after generating its safety goals.
+        // Expanding a known shift into all branches can overflow linear
+        // coefficients even if the actual mathematical product fits i128.
+        if self.sample
+            && logic
+            && *t != Ty::I64
+            && let (Node::Int(a), Node::Int(b)) = (x.node(), y.node())
+            && let Some(n) = match op {
+                Add => a.checked_add(*b),
+                Sub => a.checked_sub(*b),
+                Mul => a.checked_mul(*b),
+                Div if *a >= 0 && *b > 0 => a.checked_div(*b),
+                Rem if *a >= 0 && *b > 0 => a.checked_rem(*b),
+                _ => None,
+            }
+        {
+            return Ok(result(t, V::from(n)));
+        }
         Ok(result(t, value))
     }
 }

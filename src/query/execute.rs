@@ -67,6 +67,21 @@ impl Request {
         let doc = ws
             .source(&path)
             .ok_or_else(|| format!("Cannot read AirR source {}", path.display()))?;
+        if self.action == Action::Goal {
+            let mut output = if let Some((line, col)) = position {
+                doc.source_byte(line, col)
+                    .ok_or_else(|| format!("Position outside {}: {line}:{col}", path.display()))?;
+                self.goals(&ws.cache, &doc, line, col)
+            } else if let Some(name) = self.plan_target.as_deref() {
+                self.target_goal(&ws.cache, &doc, name)
+            } else {
+                return Err("goal requires a position or --target NAME".into());
+            };
+            if self.brief {
+                self.brief_goal(&doc, &mut output);
+            }
+            return Ok(output);
+        }
         if let Some((line, col)) = position {
             let at = doc
                 .source_byte(line, col)
@@ -77,7 +92,7 @@ impl Request {
             if self.action == Action::Try && self.steps.len() > 1 {
                 return Ok(self.try_steps(&ws.cache, &doc, line, col));
             }
-            if matches!(self.action, Action::Goal | Action::Try | Action::Trace) {
+            if matches!(self.action, Action::Try | Action::Trace) {
                 return Ok(self.goals(&ws.cache, &doc, line, col));
             }
             let index = ws.checked(&doc);

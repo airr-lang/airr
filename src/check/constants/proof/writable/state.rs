@@ -56,6 +56,12 @@ struct Snapshot {
 pub(in crate::check::constants) struct Writable {
     pub(super) backend: Backend,
     pub(super) closed: Option<Term>,
+    pub(super) options: airr_proof_ir::SearchOptions,
+    pub(super) report: String,
+    pub(super) search: Option<Box<airr_proof_ir::SearchReport>>,
+    pub(super) tracing: bool,
+    cache_siblings: bool,
+    pub(super) solver_names: Vec<String>,
     arguments: Vec<Vec<ProofPath>>,
     lemmas: HashMap<String, HashMap<String, usize>>,
     instances: Vec<usize>,
@@ -82,10 +88,39 @@ fn slot(arg: &Value) -> Checked<usize> {
 }
 
 impl Writable {
+    pub(in super::super) fn reusable_search(&self) -> bool {
+        self.cache_siblings && self.options.solvers.is_empty()
+    }
+
+    pub(in super::super) fn record_program_cache(&mut self, hit: bool) {
+        self.search
+            .get_or_insert_with(Default::default)
+            .program_cache_hit = Some(hit);
+        if self.tracing
+            || self
+                .options
+                .config
+                .iter()
+                .any(|(key, value)| key == "timing" && *value == 1)
+        {
+            self.report.push_str(if hit {
+                "  program_cache=hit\n"
+            } else {
+                "  program_cache=miss\n"
+            });
+        }
+    }
+
     pub(super) fn new(backend: Backend) -> Self {
         Self {
             backend,
             closed: None,
+            options: Default::default(),
+            report: String::new(),
+            search: None,
+            tracing: false,
+            cache_siblings: false,
+            solver_names: Vec::new(),
             arguments: vec![],
             lemmas: HashMap::new(),
             instances: vec![],
@@ -122,10 +157,18 @@ impl Writable {
         );
         self.explicit = self.arguments.len();
         if let airr_proof_ir::StepKind::Context {
-            lemmas, instances, ..
+            lemmas,
+            instances,
+            search,
+            ..
         } = &call.kind
         {
             self.instances.clone_from(instances);
+            if let Some(options) = search {
+                self.options.clone_from(options);
+                self.tracing = options.config.iter().any(|(k, v)| k == "trace" && *v == 1);
+                self.cache_siblings = !options.config.iter().any(|(k, v)| k == "cache" && *v == 0);
+            }
             for (owner, name, path) in lemmas {
                 self.lemmas
                     .entry(owner.clone())
@@ -449,6 +492,7 @@ impl Writable {
         let result = match op {
             DefEq => return Ok(Ok(Value::Bool(ctx.is_def_eq(x, y)?))),
             DefEqReadonly => return Ok(Ok(Value::Bool(ctx.is_def_eq_readonly(x, y)?))),
+            SameTerm => return Ok(Ok(Value::Bool(ctx.same_term(x, y)?))),
             CanUnify => return Ok(Ok(Value::Bool(ctx.can_unify(x, y)?))),
             AsApp => {
                 let Ty::Struct(pair) = out else {
@@ -506,6 +550,7 @@ impl Writable {
                     | FocusAndDone
                     | IntrosAndDone
                     | SearchTree
+                    | TrySolvers
                     | AllGoals
                     | OrElse
                     | LiftMetaTactic
@@ -582,8 +627,34 @@ impl Writable {
                 Err(message.to_string())
             }
             SearchTree => Ok(Value::Bool(self.begin_search(args)?)),
-            IndexRules | SearchNode | ResumeNode => self.frontier_operation(op, args, out)?,
+            RulePenalties => Ok(Value::Vector(
+                Element::I64,
+                Values(
+                    self.options
+                        .penalties
+                        .iter()
+                        .copied()
+                        .map(Value::I64)
+                        .collect(),
+                ),
+            )),
+            SearchOption => {
+                let [_, Value::String(key), default] = args else {
+                    bail!("invalid search option")
+                };
+                Ok(
+                    match self.options.config.iter().find(|(k, _)| k == key.as_str()) {
+                        None => (*default).clone(),
+                        Some((_, n)) if matches!(default, Value::Bool(_)) => Value::Bool(*n != 0),
+                        Some((_, n)) => Value::I64(*n),
+                    },
+                )
+            }
+            IndexRules | SearchNode | ResumeNode | NextRule => {
+                self.frontier_operation(op, args, out)?
+            }
             Focus
+            | TrySolvers
             | FocusAndDone
             | IntrosAndDone
             | AllGoals
@@ -745,7 +816,13 @@ impl Writable {
                     )
                 })
             }
-            NormalizeNat | NatCombination | NatScaledCombination | NatLpCombination | NatSos => {
+            IntegerElimination
+            | NatPolynomialElimination
+            | NormalizeNat
+            | NatCombination
+            | NatScaledCombination
+            | NatLpCombination
+            | NatSos => {
                 let Value::Vector(_, values) = args[1] else {
                     bail!("expected a list of rules")
                 };
@@ -753,7 +830,12 @@ impl Writable {
                     Ok(pair) => pair,
                     Err(why) => return Ok(Err(why)),
                 };
-                if matches!(op, NatLpCombination | NatSos) {
+                if op == IntegerElimination {
+                    ctx.integer_elimination(&rules)?.map(|()| Value::Null)
+                } else if op == NatPolynomialElimination {
+                    ctx.nat_polynomial_elimination(&rules)?
+                        .map(|()| Value::Null)
+                } else if matches!(op, NatLpCombination | NatSos) {
                     let Value::String(name) = args[2] else {
                         bail!("expected a proof worker name")
                     };
@@ -805,14 +887,11 @@ impl Writable {
                 let Backend::Steps(ctx) = &mut self.backend else {
                     return Ok(Err("local declarations require a proof step".into()));
                 };
-                let mut entries = ctx.local_decls()?;
-                if op == LocalInstances {
-                    entries = self
-                        .instances
-                        .iter()
-                        .map(|&i| entries.get(i).copied().context("missing local instance"))
-                        .collect::<Checked<_>>()?;
-                }
+                let entries = if op == LocalInstances {
+                    ctx.local_decls_at(&self.instances)?
+                } else {
+                    ctx.local_decls()?
+                };
                 let values = entries
                     .into_iter()
                     .map(|(ty, term)| self.local((Handle::Part(ty), Handle::Part(term))))
@@ -887,7 +966,9 @@ impl Writable {
             }
             AsApp | ConstName | InferType | MkApp | ForallDomain | ExistsDomain
             | InstantiateForall | InstantiateExists | MkForall | MkLambda | InstantiateMVars
-            | DefEq | DefEqReadonly | CanUnify => self.expression(op, out, &args[1..])?,
+            | DefEq | DefEqReadonly | SameTerm | CanUnify => {
+                self.expression(op, out, &args[1..])?
+            }
             SameTarget => match (self.handle(args[1])?, &mut self.backend) {
                 (Handle::Part(old), Backend::Steps(ctx)) => Ok(Value::Bool(ctx.same_target(old)?)),
                 (Handle::Root(old), Backend::Single(g)) => {
@@ -924,7 +1005,18 @@ impl Writable {
             }
             Rewrite | SimpRule => match (self.handle(args[1])?, &mut self.backend) {
                 (Handle::Theorem(i), Backend::Steps(ctx)) if op == SimpRule => {
-                    ctx.simp_rule(&self.arguments[i])?.map(Value::Bool)
+                    if self.options.penalties.get(i) == Some(&-3) {
+                        let head = ProofPath {
+                            text: ".symm".into(),
+                            arity: 1,
+                            token: self.arguments[i][0].token,
+                        };
+                        let mut reversed = vec![head];
+                        reversed.extend_from_slice(&self.arguments[i]);
+                        ctx.simp_rule(&reversed)?.map(Value::Bool)
+                    } else {
+                        ctx.simp_rule(&self.arguments[i])?.map(Value::Bool)
+                    }
                 }
                 (Handle::Part(h), Backend::Steps(ctx)) if op == SimpRule => {
                     ctx.simp_local(h)?.map(Value::Bool)

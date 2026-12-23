@@ -1,0 +1,24 @@
+pub struct Rule<T> {
+    pub term: T,
+    pub penalty: i64,
+    pub rewrite: bool,
+    pub erased: bool,
+}
+
+# Lower penalties are tried first. A safe rule commits to its premises.
+pub const fn rule<T>(term: T, penalty: i64) -> Rule<T> {
+    Rule { term: term, penalty: penalty, rewrite: false, erased: false }
+}
+
+pub const fn safe<T>(term: T) -> Rule<T> {
+    rule(term, 0)
+}
+
+pub const fn norm<T>(eq: T) -> Rule<T> {
+    Rule { term: eq, penalty: 0, rewrite: true, erased: false }
+}
+
+# Remove a resolved application, including one supplied automatically.
+pub const fn erase<T>(term: T) -> Rule<T> {
+    Rule { term: term, penalty: 0, rewrite: false, erased: true }
+}

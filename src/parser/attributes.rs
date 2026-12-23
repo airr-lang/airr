@@ -2,6 +2,10 @@ use super::{Grammar, Kind, ParseError, Position, unescape};
 
 #[derive(Default)]
 pub(super) struct Attributes<'a> {
+    pub plan: Option<Vec<super::Token<'a>>>,
+    pub work: Option<u32>,
+    pub search_rules: Vec<super::SearchRule<'a>>,
+    pub to_dual: Option<(&'a str, Position)>,
     pub disabled_by: Option<&'a str>,
     pub derive_clone: bool,
     pub derive_copy: bool,
@@ -47,6 +51,10 @@ impl<'a> Grammar<'_, 'a> {
             }
             self.attribute(&mut attrs, true, 0)?;
             if attrs.unknown.is_some()
+                || attrs.plan.is_some()
+                || attrs.work.is_some()
+                || attrs.to_dual.is_some()
+                || !attrs.search_rules.is_empty()
                 || attrs.derive_clone
                 || attrs.derive_copy
                 || attrs.structural.any()
@@ -108,7 +116,11 @@ impl<'a> Grammar<'_, 'a> {
     pub(super) fn cfg_only_attributes(&mut self) -> Result<bool, ParseError> {
         let attrs = self.attributes()?;
         if attrs.disabled_by.is_none()
-            && (attrs.derive_clone
+            && (attrs.plan.is_some()
+                || attrs.work.is_some()
+                || !attrs.search_rules.is_empty()
+                || attrs.to_dual.is_some()
+                || attrs.derive_clone
                 || attrs.derive_copy
                 || attrs.structural.any()
                 || attrs.test
@@ -135,6 +147,143 @@ impl<'a> Grammar<'_, 'a> {
         }
         let name = self.identifier()?;
         match name.text {
+            "work" => {
+                self.require("(", "expected #[work(points)]")?;
+                let points = self
+                    .current()
+                    .text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| self.error("expected a positive integer work estimate"))?;
+                self.advance();
+                self.require(")", "expected ')' after the work estimate")?;
+                if apply && attrs.work.replace(points).is_some() {
+                    return Err(self.error("duplicate #[work] attribute"));
+                }
+            }
+            "plan" => {
+                if self.current().text != "(" {
+                    return Err(self.error("expected #[plan(input => output, ...)]"));
+                }
+                let before = self.rest;
+                self.skip_group(0)?;
+                if apply {
+                    if attrs.plan.is_some() {
+                        return Err(self.error("duplicate #[plan] attribute"));
+                    }
+                    attrs.plan = Some(
+                        before[1..before.len() - self.rest.len() - 1]
+                            .iter()
+                            .copied()
+                            .filter(|t| t.kind != Kind::Newline)
+                            .collect(),
+                    );
+                }
+            }
+            "to_dual" => {
+                self.require("(", "expected #[to_dual(name)]")?;
+                let dual = self.identifier()?;
+                self.require(")", "expected ')' after the dual proof name")?;
+                if apply && attrs.to_dual.replace((dual.text, dual.pos)).is_some() {
+                    return Err(self.error("duplicate to_dual attribute"));
+                }
+            }
+            "simp" => {
+                let mut reverse = false;
+                let mut priority = None;
+                if self.eat("(") {
+                    self.newlines();
+                    while self.current().text != ")" {
+                        match self.identifier()?.text {
+                            "reverse" if !reverse => reverse = true,
+                            "priority" if priority.is_none() => {
+                                self.require("=", "expected priority = number")?;
+                                priority =
+                                    Some(self.current().text.parse::<u16>().map_err(|_| {
+                                        self.error("expected a simp priority in 0..=65535")
+                                    })?);
+                                self.advance();
+                            }
+                            _ => {
+                                return Err(self.error("invalid or duplicate simp attribute option"));
+                            }
+                        }
+                        self.newlines();
+                        if !self.eat(",") {
+                            break;
+                        }
+                        self.newlines();
+                    }
+                    self.require(")", "expected ')' after simp options")?;
+                }
+                if apply {
+                    if attrs.search_rules.iter().any(|r| r.simp_priority.is_some()) {
+                        return Err(self.error("duplicate simp attribute"));
+                    }
+                    attrs.search_rules.push(super::SearchRule {
+                        set: None,
+                        penalty: if reverse { -3 } else { -2 },
+                        simp_priority: Some(priority.unwrap_or(1000)),
+                    });
+                }
+            }
+            "aesop" => {
+                let mut set = None;
+                let mut penalty = None;
+                if self.eat("(") {
+                    self.newlines();
+                    while self.current().text != ")" {
+                        match self.identifier()?.text {
+                            "set" if set.is_none() => {
+                                self.require("=", "expected set = name")?;
+                                set = Some(self.identifier()?.text);
+                            }
+                            "safe" if penalty.is_none() => penalty = Some(0),
+                            "norm" if penalty.is_none() => penalty = Some(-2),
+                            "penalty" if penalty.is_none() => {
+                                self.require("=", "expected penalty = number")?;
+                                penalty = Some(
+                                    self.current()
+                                        .text
+                                        .parse::<i64>()
+                                        .ok()
+                                        .filter(|n| (1..=10000).contains(n))
+                                        .ok_or_else(|| {
+                                            self.error("expected a rule penalty in 1..=10000")
+                                        })?,
+                                );
+                                self.advance();
+                            }
+                            _ => {
+                                return Err(
+                                    self.error("invalid or duplicate aesop attribute option")
+                                );
+                            }
+                        }
+                        self.newlines();
+                        if !self.eat(",") {
+                            break;
+                        }
+                        self.newlines();
+                    }
+                    self.require(")", "expected ')' after aesop options")?;
+                }
+                if apply {
+                    if attrs
+                        .search_rules
+                        .iter()
+                        .any(|r| r.simp_priority.is_none() && r.set == set)
+                    {
+                        return Err(self.error("duplicate aesop rule set"));
+                    }
+                    attrs.search_rules.push(super::SearchRule {
+                        set,
+                        penalty: penalty.unwrap_or(10),
+                        simp_priority: None,
+                    });
+                }
+            }
             "cfg" => {
                 let enabled = self.cfg_condition()?;
                 if apply && !enabled {
@@ -332,6 +481,10 @@ impl<'a> Grammar<'_, 'a> {
         field: bool,
     ) -> Result<(), ParseError> {
         self.eat("pub");
+        if !field && self.current().text == "extern" && self.rest[1].text == "\"C\"" {
+            self.advance();
+            self.advance();
+        }
         // A bodyless axiom can span several lines. Consume exactly its
         // signature, without registering a declaration or asking for a grant.
         if !field && self.current().text == "axiom" && self.rest[1].text == "fn" {

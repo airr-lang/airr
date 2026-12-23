@@ -13,10 +13,8 @@ proof fn advance<A: Type>(
     ensures mul(add(one, mul(c, x)), add(one, x)) ==
         add(add(one, mul(add(c, one), x)), mul(c, mul(x, x)))
 by {
-    rw(mul_add(add(one, mul(c, x)), one, x), mul_one(add(one, mul(c, x))),
-        add_mul(one, mul(c, x), x), add_mul(c, one, x), one_mul(x))
-    rw(mul_assoc(c, x, x), add_assoc(add(one, mul(c, x)), x, mul(c, mul(x, x))).symm(),
-        add_assoc(one, mul(c, x), x))
+    rw(mul_add, mul_one, add_mul, add_mul, one_mul)
+    rw(mul_assoc, add_assoc.symm(), add_assoc(one, mul(c, x), x))
 }
 
 proof fn nonneg<A: Type>(
@@ -34,7 +32,7 @@ by {
     induction(n) {
         zero => { rw(base) exact(refl(zero)) },
         succ(k, ih) => {
-            rw(step(k))
+            rw(step)
             exact(trans(zero, d, add(d, e(k)), positive, extend(d, e(k), ih)))
         },
     }
@@ -72,16 +70,13 @@ by {
     apply(two_step_induction, |i| le(low(i), p(i)))
     rw(start, base)
     exact(refl(one))
-    rw(next_value, step(0), base, one_mul(b))
+    rw(next_value, step, base, one_mul)
     exact(refl(b))
-    intro(k)
-    intro(ih)
-    rw(step(Nat::succ(k)), step(k), mul_assoc(p(k), b, b))
+    intro(k, ih)
+    rw(step, step, mul_assoc)
     apply(trans, low(Nat::succ(Nat::succ(k))), mul(low(k), mul(b, b)), mul(p(k), mul(b, b)))
-    rw(mul_assoc(low(k), b, b).symm(), expand(k), add_mul(low(Nat::succ(k)), e(k), b),
-        expand(Nat::succ(k)), grow(k))
-    rw(add_assoc(low(Nat::succ(Nat::succ(k))), d, e(k)).symm(),
-        add_assoc(add(low(Nat::succ(Nat::succ(k))), d), e(k), mul(e(k), b)), factor(e(k)).symm())
+    rw(mul_assoc.symm(), expand, add_mul, expand, grow)
+    rw(add_assoc.symm(), add_assoc, factor.symm())
     apply(trans, low(Nat::succ(Nat::succ(k))), add(low(Nat::succ(Nat::succ(k))), d),
         add(add(low(Nat::succ(Nat::succ(k))), d), mul(e(k), add(one, b))))
     exact(extend(low(Nat::succ(Nat::succ(k))), d, positive))
@@ -120,19 +115,18 @@ pub proof fn one_add_mul_le_pow_of_sq_nonneg<A: Type>(
     ensures forall |n: Nat| le(add(one, mul(of_nat(n), x)), pow(add(one, x), n))
 by {
     apply(two_factors, A, zero, one, add, mul, le, add(one, x), mul(x, x),
-        |i| pow(add(one, x), i), |i| add(one, mul(of_nat(i), x)), |i| mul(of_nat(i), mul(x, x)),
+        pow(add(one, x)), |i| add(one, mul(of_nat(i), x)), |i| mul(of_nat(i), mul(x, x)),
         add_assoc, mul_assoc, zero_mul, one_mul, add_mul, trans, refl, extend, mono, above,
         sq_base, sq_x, pow_zero(add(one, x)), pow_succ(add(one, x)))
-    rw(cast_zero, zero_mul(x), add_zero(one))
-    rw(cast_succ(0), cast_zero, add_comm(zero, one), add_zero(one), one_mul(x))
+    rw(cast_zero, zero_mul, add_zero)
+    rw(cast_succ, cast_zero, add_comm(zero, one), add_zero, one_mul)
     intro(k)
-    rw(cast_succ(k))
+    rw(cast_succ)
     exact(advance(A, one, add, mul, x, of_nat(k), add_assoc, mul_assoc, one_mul,
         mul_one, add_mul, mul_add))
-    rw(cast_zero, zero_mul(mul(x, x)))
+    rw(cast_zero, zero_mul)
     intro(j)
-    rw(cast_succ(j), add_comm(of_nat(j), one), add_mul(one, of_nat(j), mul(x, x)),
-        one_mul(mul(x, x)))
+    rw(cast_succ, add_comm(of_nat(j), one), add_mul, one_mul)
     intro(u)
-    rw(mul_add(u, one, add(one, x)), mul_one(u))
+    rw(mul_add, mul_one)
 }

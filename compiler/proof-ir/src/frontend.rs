@@ -8,11 +8,12 @@ use indexmap::{IndexMap, IndexSet};
 use std::collections::HashMap;
 
 mod dependent;
+mod dual;
 pub(crate) mod ranges;
 mod steps;
 pub use dependent::DependentEquation;
 pub(crate) use dependent::Parameter;
-pub use steps::{ProofBranch, ProofCall, ProofSplit, StepKind};
+pub use steps::{ProofBranch, ProofCall, ProofSplit, SearchOptions, StepKind};
 
 /// Ordered by the smallest library prefix that can resolve a path.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -153,8 +154,8 @@ impl<'a> Tokens<'_, 'a> {
         self.expect("->")?;
         let mut parts = Vec::new();
         if self.take("Prop") {
-            ensure!(inputs.len() <= 2, "expected a unary or binary predicate");
-            parts.push(ProofPath::predicate(token, inputs.len() == 2));
+            ensure!(inputs.len() <= 64, "too many predicate inputs");
+            parts.push(ProofPath::predicate(token, inputs.len()));
             parts.extend(inputs.into_iter().flatten());
         } else {
             for input in inputs {
@@ -205,18 +206,7 @@ impl<'a> Tokens<'_, 'a> {
             return self.indexed_domain(&path.text, token);
         }
         if path.text == "Subtype" && self.take("<") {
-            let set = self.name()?;
-            let domain = if set == "initial" && self.take("(") {
-                self.indexed_domain(ProofPath::INITIAL, token)?
-            } else {
-                vec![ProofPath {
-                    text: format!("#subtype:{set}"),
-                    token,
-                    arity: 0,
-                }]
-            };
-            self.expect(">")?;
-            return Ok(domain);
+            return self.subtype_domain(token);
         }
         if let Some(head) = ProofPath::container(&path.text, path.token)
             && self.take("<")
@@ -225,6 +215,21 @@ impl<'a> Tokens<'_, 'a> {
         } else {
             Ok(vec![path])
         }
+    }
+
+    fn subtype_domain(&mut self, token: usize) -> Result<Vec<ProofPath>> {
+        let set = self.name()?;
+        let domain = if set == "initial" && self.take("(") {
+            self.indexed_domain(ProofPath::INITIAL, token)?
+        } else {
+            vec![ProofPath {
+                text: format!("#subtype:{set}"),
+                token,
+                arity: 0,
+            }]
+        };
+        self.expect(">")?;
+        Ok(domain)
     }
 
     fn container_domain(&mut self, path: ProofPath, depth: usize) -> Result<Vec<ProofPath>> {
@@ -413,6 +418,24 @@ impl<'a> Tokens<'_, 'a> {
             } else if self.take("(") {
                 pending.push(Pending::Open(None, roots.len()));
                 continue;
+            } else if matches!(self.text, "true" | "false")
+                && matches!(pending.last(), Some(Pending::Operator(p, _)) if p.argument_name().is_some())
+            {
+                let literal = ProofPath {
+                    text: format!("Bool::{}", self.text),
+                    token: self.next - 1,
+                    arity: 0,
+                };
+                self.advance();
+                literal
+            } else if matches!(self.text, "⊤" | "⊥") {
+                let end = ProofPath {
+                    text: self.text.into(),
+                    token: self.next - 1,
+                    arity: 0,
+                };
+                self.advance();
+                end
             } else if self.kind == Kind::Number {
                 self.marked = self.next - 1;
                 ensure!(
@@ -593,8 +616,9 @@ impl<'a> Tokens<'_, 'a> {
                     "|" if logic => (ProofPath::OR, prec::OR),
                     "&" if logic => (ProofPath::AND, prec::AND),
                     "==" | "<" | "<=" if logic => (self.text, prec::COMPARE),
-                    "+" | "-" => (self.text, prec::ADD),
-                    "*" | "/" | "%" => (self.text, prec::MUL),
+                    "≤" if logic => ("<=", prec::COMPARE),
+                    "+" | "-" | "⊔" => (self.text, prec::ADD),
+                    "*" | "/" | "%" | "⊓" => (self.text, prec::MUL),
                     _ => ("", 0),
                 };
                 // Only implication associates to the right.
@@ -694,6 +718,32 @@ impl<'a> Tokens<'_, 'a> {
         Ok(terms)
     }
 
+    // Keep each clause grouped. The prefix tree of (P && Q) && R starts
+    // with the last conjunction, then the first, followed by P, Q and R.
+    fn conclusion(&mut self, multiple: bool) -> Result<Vec<ProofPath>> {
+        let mut terms = self.parse_expression(None, ExpressionKind::Proposition)?;
+        let mut conjunctions = Vec::new();
+        while multiple && self.text == "ensures" {
+            conjunctions.push(ProofPath {
+                text: ProofPath::AND.into(),
+                token: self.next - 1,
+                arity: 2,
+            });
+            self.advance();
+            terms.extend(self.parse_expression(None, ExpressionKind::Proposition)?);
+            ensure!(
+                terms.len() + conjunctions.len() <= crate::kernel::TERM_LIMIT,
+                "proof term limit exceeded"
+            );
+        }
+        if conjunctions.is_empty() {
+            return Ok(terms);
+        }
+        conjunctions.reverse();
+        conjunctions.append(&mut terms);
+        Ok(conjunctions)
+    }
+
     fn proposition(&mut self, locals: Option<&IndexMap<&str, Domain>>) -> Result<Vec<ProofPath>> {
         let mut terms = self.parse_expression(None, ExpressionKind::Proposition)?;
         self.check_proposition(&mut terms, locals)?;
@@ -784,11 +834,10 @@ impl<'a> Tokens<'_, 'a> {
             } else if part.is_set_relation() || matches!(part.text.as_str(), "<" | "<=") {
                 ensure!(part.arity == 2, "expected two arguments to set relation");
                 pending.extend([Data; 2]);
-            } else if part.arity > 0 && (!bound || part.arity <= 2) {
-                // Check the arity of a source predicate after resolving imports.
+            } else if part.arity > 0 {
+                // Check the arity against the local or imported predicate type.
                 pending.extend(std::iter::repeat_n(Data, part.arity));
             } else {
-                ensure!(part.arity == 0, "expected a proposition");
                 if matches!(part.text.as_str(), ProofPath::TRUE | ProofPath::FALSE) {
                     continue;
                 }
@@ -893,11 +942,11 @@ impl ProofPath {
         }
     }
 
-    fn predicate(token: usize, binary: bool) -> Self {
+    fn predicate(token: usize, arity: usize) -> Self {
         Self {
             text: Self::PREDICATE.into(),
             token,
-            arity: if binary { 2 } else { 1 },
+            arity,
         }
     }
 
@@ -1421,34 +1470,285 @@ impl ProofPath {
     }
 
     /// Resolve an unqualified instance class only after checking imports.
-    pub fn bind_order_class(&mut self) -> bool {
-        let Some(name @ ("LE" | "LT")) = self.imported_class() else {
+    pub fn bind_native_class(&mut self) -> bool {
+        let Some(path) = self.imported_class() else {
             return false;
         };
-        self.text = format!("#order-class:{name}");
+        let name = path.strip_prefix("std::proof::").unwrap_or(path);
+        if !matches!(
+            name,
+            "LE" | "LT"
+                | "Preorder"
+                | "PartialOrder"
+                | "SemilatticeSup"
+                | "SemilatticeInf"
+                | "Lattice"
+                | "OrderTop"
+                | "OrderBot"
+                | "Mul"
+                | "Add"
+                | "One"
+                | "Zero"
+                | "Semigroup"
+                | "AddSemigroup"
+                | "CommMagma"
+                | "AddCommMagma"
+                | "CommSemigroup"
+                | "AddCommSemigroup"
+                | "MulOneClass"
+                | "Sub"
+                | "Neg"
+                | "Div"
+                | "Inv"
+                | "ZPow"
+                | "DivInvMonoid"
+                | "InvolutiveInv"
+                | "InvOneClass"
+                | "DivInvOneMonoid"
+                | "DivisionMonoid"
+                | "CommMonoid"
+                | "DivisionCommMonoid"
+                | "Group"
+                | "CommGroup"
+                | "NSMul"
+                | "ZSMul"
+                | "AddMonoid"
+                | "SubNegMonoid"
+                | "InvolutiveNeg"
+                | "NegZeroClass"
+                | "SubNegZeroMonoid"
+                | "SubtractionMonoid"
+                | "AddGroup"
+                | "AddCommGroup"
+                | "AddCommMonoid"
+                | "SubtractionCommMonoid"
+                | "Monoid"
+                | "NPow"
+                | "SMul"
+                | "SemigroupAction"
+                | "MulAction"
+                | "AddZeroClass"
+                | "IsLeftCancelMul"
+                | "IsRightCancelMul"
+                | "IsLeftCancelAdd"
+                | "IsRightCancelAdd"
+                | "LeftDistribClass"
+                | "RightDistribClass"
+        ) {
+            return false;
+        }
+        self.text = format!("#native-class:{name}");
         true
     }
 
     pub(crate) fn instance_class(&self) -> Option<&str> {
         self.imported_class()
-            .or_else(|| self.text.strip_prefix("#order-class:"))
+            .or_else(|| self.text.strip_prefix("#native-class:"))
     }
 
-    pub fn order_projection(&self) -> Option<&'static str> {
-        Some(match self.text.as_str() {
+    // The short forms infer the carrier, witness and endpoints from the
+    // premises and result. Explicit field applications keep their arity.
+    pub fn bind_order_law(&mut self) -> bool {
+        if Self::order_projection(&self.text).is_none()
+            && !matches!(self.text.as_str(), "lt_of_lt_of_le" | "lt_of_le_of_lt")
+        {
+            return false;
+        }
+        self.text.insert_str(0, "#order:");
+        true
+    }
+
+    pub(crate) fn order_projection(name: &str) -> Option<(&'static str, usize)> {
+        Some(match name {
+            "le_rfl" => ("Preorder.le_refl", 3),
+            "le_trans" => ("Preorder.le_trans", 5),
+            "lt_iff_le_not_ge" => ("Preorder.lt_iff_le_not_ge", 4),
+            "le_antisymm" => ("PartialOrder.le_antisymm", 4),
+            "le_sup_left" => ("SemilatticeSup.le_sup_left", 4),
+            "le_sup_right" => ("SemilatticeSup.le_sup_right", 4),
+            "inf_le_left" => ("SemilatticeInf.inf_le_left", 4),
+            "inf_le_right" => ("SemilatticeInf.inf_le_right", 4),
+            "sup_le" => ("SemilatticeSup.sup_le", 5),
+            "le_inf" => ("SemilatticeInf.le_inf", 5),
+            _ => return None,
+        })
+    }
+
+    pub fn native_projection(&self) -> Option<&'static str> {
+        let path = self.text.strip_prefix("std::proof::").unwrap_or(&self.text);
+        Some(match path {
             "LE::le" => "LE.le",
             "LT::lt" => "LT.lt",
             "GE::ge" => "GE.ge",
             "GT::gt" => "GT.gt",
+            "Preorder::toLE" => "Preorder.toLE",
+            "Preorder::toLT" => "Preorder.toLT",
+            "Preorder::le_refl" => "Preorder.le_refl",
+            "Preorder::le_trans" => "Preorder.le_trans",
+            "Preorder::lt_iff_le_not_ge" => "Preorder.lt_iff_le_not_ge",
+            "PartialOrder::toPreorder" => "PartialOrder.toPreorder",
+            "PartialOrder::le_antisymm" => "PartialOrder.le_antisymm",
+            "SemilatticeSup::toPartialOrder" => "SemilatticeSup.toPartialOrder",
+            "SemilatticeSup::sup" => "SemilatticeSup.sup",
+            "SemilatticeSup::le_sup_left" => "SemilatticeSup.le_sup_left",
+            "SemilatticeSup::le_sup_right" => "SemilatticeSup.le_sup_right",
+            "SemilatticeSup::sup_le" => "SemilatticeSup.sup_le",
+            "SemilatticeInf::toPartialOrder" => "SemilatticeInf.toPartialOrder",
+            "SemilatticeInf::inf" => "SemilatticeInf.inf",
+            "SemilatticeInf::inf_le_left" => "SemilatticeInf.inf_le_left",
+            "SemilatticeInf::inf_le_right" => "SemilatticeInf.inf_le_right",
+            "SemilatticeInf::le_inf" => "SemilatticeInf.le_inf",
+            "Lattice::toSemilatticeSup" => "Lattice.toSemilatticeSup",
+            "Lattice::toSemilatticeInf" => "Lattice.toSemilatticeInf",
+            "Lattice::inf" => "Lattice.inf",
+            "Lattice::inf_le_left" => "Lattice.inf_le_left",
+            "Lattice::inf_le_right" => "Lattice.inf_le_right",
+            "Lattice::le_inf" => "Lattice.le_inf",
+            "Top::top" => "Top.top",
+            "Bot::bot" => "Bot.bot",
+            "OrderTop::toTop" => "OrderTop.toTop",
+            "OrderBot::toBot" => "OrderBot.toBot",
+            "OrderTop::le_top" => "OrderTop.le_top",
+            "OrderBot::bot_le" => "OrderBot.bot_le",
+            "Mul::mul" => "Mul.mul",
+            "Add::add" => "Add.add",
+            "One::one" => "One.one",
+            "Zero::zero" => "Zero.zero",
+            "Semigroup::toMul" => "Semigroup.toMul",
+            "Semigroup::mul_assoc" => "Semigroup.mul_assoc",
+            "AddSemigroup::toAdd" => "AddSemigroup.toAdd",
+            "AddSemigroup::add_assoc" => "AddSemigroup.add_assoc",
+            "CommMagma::toMul" => "CommMagma.toMul",
+            "CommMagma::mul_comm" => "CommMagma.mul_comm",
+            "AddCommMagma::toAdd" => "AddCommMagma.toAdd",
+            "AddCommMagma::add_comm" => "AddCommMagma.add_comm",
+            "CommSemigroup::toSemigroup" => "CommSemigroup.toSemigroup",
+            "CommSemigroup::mul_comm" => "CommSemigroup.mul_comm",
+            "AddCommSemigroup::toAddSemigroup" => "AddCommSemigroup.toAddSemigroup",
+            "AddCommSemigroup::add_comm" => "AddCommSemigroup.add_comm",
+            "MulOneClass::toOne" => "MulOneClass.toOne",
+            "MulOneClass::toMul" => "MulOneClass.toMul",
+            "MulOneClass::one_mul" => "MulOneClass.one_mul",
+            "MulOneClass::mul_one" => "MulOneClass.mul_one",
+            "Sub::sub" => "Sub.sub",
+            "Neg::neg" => "Neg.neg",
+            "Div::div" => "Div.div",
+            "Inv::inv" => "Inv.inv",
+            "ZPow::zpow" => "ZPow.zpow",
+            "DivInvMonoid::toMonoid" => "DivInvMonoid.toMonoid",
+            "DivInvMonoid::toInv" => "DivInvMonoid.toInv",
+            "DivInvMonoid::toDiv" => "DivInvMonoid.toDiv",
+            "DivInvMonoid::toZPow" => "DivInvMonoid.toZPow",
+            "DivInvMonoid::div_eq_mul_inv" => "DivInvMonoid.div_eq_mul_inv",
+            "InvolutiveInv::toInv" => "InvolutiveInv.toInv",
+            "InvolutiveInv::inv_inv" => "InvolutiveInv.inv_inv",
+            "InvOneClass::toOne" => "InvOneClass.toOne",
+            "InvOneClass::toInv" => "InvOneClass.toInv",
+            "InvOneClass::inv_one" => "InvOneClass.inv_one",
+            "DivInvOneMonoid::toDivInvMonoid" => "DivInvOneMonoid.toDivInvMonoid",
+            "DivInvOneMonoid::toInvOneClass" => "DivInvOneMonoid.toInvOneClass",
+            "DivInvOneMonoid::inv_one" => "DivInvOneMonoid.inv_one",
+            "DivisionMonoid::toDivInvMonoid" => "DivisionMonoid.toDivInvMonoid",
+            "DivisionMonoid::toInvolutiveInv" => "DivisionMonoid.toInvolutiveInv",
+            "DivisionMonoid::inv_inv" => "DivisionMonoid.inv_inv",
+            "DivisionMonoid::mul_inv_rev" => "DivisionMonoid.mul_inv_rev",
+            "DivisionMonoid::inv_eq_of_mul" => "DivisionMonoid.inv_eq_of_mul",
+            "CommMonoid::toMonoid" => "CommMonoid.toMonoid",
+            "CommMonoid::toCommSemigroup" => "CommMonoid.toCommSemigroup",
+            "CommMonoid::mul_comm" => "CommMonoid.mul_comm",
+            "DivisionCommMonoid::toDivisionMonoid" => "DivisionCommMonoid.toDivisionMonoid",
+            "DivisionCommMonoid::toCommMonoid" => "DivisionCommMonoid.toCommMonoid",
+            "DivisionCommMonoid::mul_comm" => "DivisionCommMonoid.mul_comm",
+            "Group::toDivInvMonoid" => "Group.toDivInvMonoid",
+            "Group::toDivisionMonoid" => "Group.toDivisionMonoid",
+            "Group::inv_mul_cancel" => "Group.inv_mul_cancel",
+            "CommGroup::toGroup" => "CommGroup.toGroup",
+            "CommGroup::toCommMonoid" => "CommGroup.toCommMonoid",
+            "CommGroup::toDivisionCommMonoid" => "CommGroup.toDivisionCommMonoid",
+            "CommGroup::mul_comm" => "CommGroup.mul_comm",
+            "NSMul::nsmul" => "NSMul.nsmul",
+            "ZSMul::zsmul" => "ZSMul.zsmul",
+            "AddMonoid::toZero" => "AddMonoid.toZero",
+            "AddMonoid::toAdd" => "AddMonoid.toAdd",
+            "AddMonoid::toNSMul" => "AddMonoid.toNSMul",
+            "AddMonoid::toAddSemigroup" => "AddMonoid.toAddSemigroup",
+            "AddMonoid::toAddZeroClass" => "AddMonoid.toAddZeroClass",
+            "AddMonoid::add_assoc" => "AddMonoid.add_assoc",
+            "AddMonoid::add_zero" => "AddMonoid.add_zero",
+            "AddMonoid::zero_add" => "AddMonoid.zero_add",
+            "AddMonoid::nsmul_succ" => "AddMonoid.nsmul_succ",
+            "AddMonoid::nsmul_zero" => "AddMonoid.nsmul_zero",
+            "SubNegMonoid::toAddMonoid" => "SubNegMonoid.toAddMonoid",
+            "SubNegMonoid::toNeg" => "SubNegMonoid.toNeg",
+            "SubNegMonoid::toSub" => "SubNegMonoid.toSub",
+            "SubNegMonoid::toZSMul" => "SubNegMonoid.toZSMul",
+            "SubNegMonoid::sub_eq_add_neg" => "SubNegMonoid.sub_eq_add_neg",
+            "InvolutiveNeg::toNeg" => "InvolutiveNeg.toNeg",
+            "InvolutiveNeg::neg_neg" => "InvolutiveNeg.neg_neg",
+            "NegZeroClass::toZero" => "NegZeroClass.toZero",
+            "NegZeroClass::toNeg" => "NegZeroClass.toNeg",
+            "NegZeroClass::neg_zero" => "NegZeroClass.neg_zero",
+            "SubNegZeroMonoid::toSubNegMonoid" => "SubNegZeroMonoid.toSubNegMonoid",
+            "SubNegZeroMonoid::toNegZeroClass" => "SubNegZeroMonoid.toNegZeroClass",
+            "SubNegZeroMonoid::neg_zero" => "SubNegZeroMonoid.neg_zero",
+            "SubtractionMonoid::toSubNegMonoid" => "SubtractionMonoid.toSubNegMonoid",
+            "SubtractionMonoid::toInvolutiveNeg" => "SubtractionMonoid.toInvolutiveNeg",
+            "SubtractionMonoid::neg_neg" => "SubtractionMonoid.neg_neg",
+            "SubtractionMonoid::neg_eq_of_add" => "SubtractionMonoid.neg_eq_of_add",
+            "SubtractionMonoid::neg_add_rev" => "SubtractionMonoid.neg_add_rev",
+            "AddCommSemigroup::toAddCommMagma" => "AddCommSemigroup.toAddCommMagma",
+            "AddCommMonoid::toAddMonoid" => "AddCommMonoid.toAddMonoid",
+            "AddCommMonoid::toAddCommSemigroup" => "AddCommMonoid.toAddCommSemigroup",
+            "AddCommMonoid::add_comm" => "AddCommMonoid.add_comm",
+            "SubtractionCommMonoid::toSubtractionMonoid" => {
+                "SubtractionCommMonoid.toSubtractionMonoid"
+            }
+            "SubtractionCommMonoid::toAddCommMonoid" => "SubtractionCommMonoid.toAddCommMonoid",
+            "SubtractionCommMonoid::add_comm" => "SubtractionCommMonoid.add_comm",
+            "AddCommGroup::toAddGroup" => "AddCommGroup.toAddGroup",
+            "AddCommGroup::toAddCommMonoid" => "AddCommGroup.toAddCommMonoid",
+            "AddCommGroup::toDivisionAddCommMonoid" => "AddCommGroup.toDivisionAddCommMonoid",
+            "AddCommGroup::add_comm" => "AddCommGroup.add_comm",
+            "AddGroup::toSubtractionMonoid" => "AddGroup.toSubtractionMonoid",
+            "AddGroup::toSubNegMonoid" => "AddGroup.toSubNegMonoid",
+            "AddGroup::neg_add_cancel" => "AddGroup.neg_add_cancel",
+            "NPow::npow" => "NPow.npow",
+            "SMul::smul" => "SMul.smul",
+            "SemigroupAction::toSMul" => "SemigroupAction.toSMul",
+            "SemigroupAction::mul_smul" => "SemigroupAction.mul_smul",
+            "MulAction::toSemigroupAction" => "MulAction.toSemigroupAction",
+            "MulAction::one_smul" => "MulAction.one_smul",
+            "Monoid::toNPow" => "Monoid.toNPow",
+            "Monoid::toOne" => "Monoid.toOne",
+            "Monoid::toMul" => "Monoid.toMul",
+            "Monoid::toSemigroup" => "Monoid.toSemigroup",
+            "Monoid::toMulOneClass" => "Monoid.toMulOneClass",
+            "Monoid::npow_zero" => "Monoid.npow_zero",
+            "Monoid::npow_succ" => "Monoid.npow_succ",
+            "Monoid::mul_assoc" => "Monoid.mul_assoc",
+            "Monoid::one_mul" => "Monoid.one_mul",
+            "Monoid::mul_one" => "Monoid.mul_one",
+            "AddZeroClass::toZero" => "AddZeroClass.toZero",
+            "AddZeroClass::toAdd" => "AddZeroClass.toAdd",
+            "AddZeroClass::zero_add" => "AddZeroClass.zero_add",
+            "AddZeroClass::add_zero" => "AddZeroClass.add_zero",
+            "IsLeftCancelMul::mul_left_cancel" => "IsLeftCancelMul.mul_left_cancel",
+            "IsRightCancelMul::mul_right_cancel" => "IsRightCancelMul.mul_right_cancel",
+            "IsLeftCancelAdd::add_left_cancel" => "IsLeftCancelAdd.add_left_cancel",
+            "IsRightCancelAdd::add_right_cancel" => "IsRightCancelAdd.add_right_cancel",
+            "LeftDistribClass::left_distrib" => "LeftDistribClass.left_distrib",
+            "RightDistribClass::right_distrib" => "RightDistribClass.right_distrib",
             _ => return None,
         })
     }
 
     pub(crate) fn builtin_application(&self) -> Option<&'static str> {
         match self.text.as_str() {
+            "#pow" => Some("NPow.npow"),
+            "#smul" => Some("SMul.smul"),
             "Set::ofPred" => Some("Set.ofPred"),
             "Set::Mem" => Some("Set.Mem"),
-            _ => self.order_projection(),
+            _ => self.native_projection(),
         }
     }
 
@@ -1486,6 +1786,18 @@ impl ProofPath {
             arity: 3,
             token,
         }
+    }
+
+    pub fn exists(token: usize) -> Self {
+        Self {
+            text: Self::EXISTS.into(),
+            arity: 3,
+            token,
+        }
+    }
+
+    pub fn is_rewrite_relation(&self) -> bool {
+        matches!(self.text.as_str(), "==" | Self::IFF)
     }
 
     pub(crate) fn connective(&self) -> Option<&'static str> {
@@ -1814,6 +2126,8 @@ impl ProofPath {
                 | "Iff::intro"
                 | "Iff::mp"
                 | "Iff::mpr"
+                | "Iff::symm"
+                | "Iff::trans"
                 | "False::elim"
         )
     }
@@ -1821,7 +2135,7 @@ impl ProofPath {
     fn constant_layer(path: &str) -> Option<LibraryLayer> {
         use LibraryLayer::*;
         Some(match path {
-            "And::left" | "And::right" | "Or::elim" | "Iff::mp" | "Iff::mpr" => Order,
+            "Or::elim" => Order,
             _ if Self::is_logic_lemma(path) => Logic,
             "And::rec" | "Or::rec" | "Iff::rec" | "Exists::rec" | "Subtype::rec"
             | "Subtype::mk" | "Subtype::val" | "Eq::rec" => Logic,
@@ -2006,7 +2320,6 @@ impl<'a> Tokens<'_, 'a> {
     }
 
     fn type_parameter(&mut self, sorts: &mut Vec<SortSlot<'a>>) -> Result<Vec<ProofPath>> {
-        ensure!(!sorts.is_empty(), "expected a polymorphic proof signature");
         let token = self.next - 1;
         let is_type = self.text == "Type";
         self.advance();
@@ -2181,6 +2494,9 @@ impl<'a> Claim<'a> {
         fn collect<'a>(steps: &'a [ProofCall], calls: &mut Vec<&'a ProofCall>) {
             for step in steps {
                 calls.push(step);
+                if let StepKind::LetBy { steps, .. } = &step.kind {
+                    collect(steps, calls);
+                }
                 if let StepKind::Split(split) = &step.kind {
                     for branch in &split.branches {
                         collect(&branch.steps, calls);
@@ -2209,6 +2525,17 @@ impl<'a> Claim<'a> {
         };
         let mut implicit = implicit;
         for call in &calls {
+            // Even a statement containing only equalities can use the
+            // order laws when lattice decomposes a hypothesis.
+            if matches!(call.kind, StepKind::Call) && call.action.text == "lattice" {
+                implicit = implicit.max(LibraryLayer::Order);
+            }
+            // A selected occurrence cannot use the whole-goal reduction.
+            if matches!(call.kind, StepKind::Rewrite { occ: Some(_), .. })
+                && call.arguments.iter().any(|p| p.text == "Nat::add_succ")
+            {
+                implicit = implicit.max(LibraryLayer::Inequalities);
+            }
             if let StepKind::Context { lemmas, .. } = &call.kind {
                 for (_, _, name) in lemmas {
                     if let Some(layer) = ProofPath::constant_layer(name) {
@@ -2225,7 +2552,7 @@ impl<'a> Claim<'a> {
             .chain(body)
             .chain(calls.into_iter().flat_map(|call| {
                 let annotation = match &call.kind {
-                    StepKind::Let(_, ty) => ty.as_slice(),
+                    StepKind::Let(_, ty) | StepKind::LetBy { ty, .. } => ty.as_slice(),
                     _ => &[],
                 };
                 annotation.iter().chain(&call.arguments)
@@ -2238,12 +2565,71 @@ impl<'a> Claim<'a> {
         let (terms, mut layer) = self.terms_and_layer();
         let mut integer = false;
         let mut order = false;
+        // Generic subtraction, division and negation are dictionary projections.
+        // Delay their arithmetic library request until we know whether the
+        // claim also uses concrete numbers.
+        let mut subtract = false;
+        let mut divide = false;
+        let mut negate = false;
+        let mut concrete = false;
+        let mut arithmetic = Bare;
         for p in terms {
+            match p.text.as_str() {
+                "#native-class:SubNegMonoid"
+                | "#native-class:SubNegZeroMonoid"
+                | "#native-class:SubtractionMonoid"
+                | "#native-class:SubtractionCommMonoid"
+                | "#native-class:AddCommGroup"
+                | "#native-class:AddGroup" => {
+                    subtract = true;
+                    negate = true;
+                }
+                "#native-class:InvolutiveNeg"
+                | "#native-class:NegZeroClass"
+                | "#native-class:Neg" => negate = true,
+                "#native-class:Sub" => subtract = true,
+                "#native-class:Group"
+                | "#native-class:CommGroup"
+                | "#native-class:Div"
+                | "#native-class:DivInvMonoid"
+                | "#native-class:DivInvOneMonoid"
+                | "#native-class:DivisionMonoid"
+                | "#native-class:DivisionCommMonoid" => divide = true,
+                "/" if divide => {
+                    arithmetic = IntegerOrder;
+                    continue;
+                }
+                "1" if divide => continue,
+                "-" if subtract => {
+                    arithmetic = IntegerOrder;
+                    continue;
+                }
+                "#neg" if negate => {
+                    arithmetic = arithmetic.max(Integers);
+                    continue;
+                }
+                "Nat" | "Int" | "Real" => concrete = true,
+                s if s.starts_with("Nat::")
+                    || s.starts_with("Int::")
+                    || (s != "0" && s.as_bytes().first().is_some_and(u8::is_ascii_digit)) =>
+                {
+                    concrete = true
+                }
+                _ => {}
+            }
             integer |= p.text == "Int" || p.is_integer_term();
             order |= matches!(p.text.as_str(), "<" | "<=");
             let needed = if let Some(layer) = ProofPath::constant_layer(&p.text) {
                 layer
-            } else if p.order_projection().is_some() {
+            } else if p.native_projection().is_some()
+                || matches!(
+                    p.text.as_str(),
+                    "#native-class:AddGroup"
+                        | "#native-class:AddCommGroup"
+                        | "#native-class:Group"
+                        | "#native-class:CommGroup"
+                )
+            {
                 Order
             } else if p.is_equality_rule() {
                 // These two rules can be loaded on their own, without
@@ -2284,7 +2670,7 @@ impl<'a> Claim<'a> {
             ) || p.is_refined()
                 || p.is_pair_term()
                 || p.source_function().is_some()
-                || p.text.starts_with("#order-class:")
+                || p.text.starts_with("#native-class:")
                 || p.is_set_operation()
                 || p.is_set_relation()
                 || p.connective().is_some()
@@ -2295,6 +2681,9 @@ impl<'a> Claim<'a> {
                 Bare
             };
             layer = layer.max(needed);
+        }
+        if concrete {
+            layer = layer.max(arithmetic);
         }
         if order && integer {
             layer.max(IntegerOrder)
@@ -2514,10 +2903,40 @@ fn parse_parameters<'a>(
             first
         };
         ensure!(input.bound.insert(param), "duplicate parameter {param}");
+        // A group such as `implicit a b: α` is a sequence of ordinary
+        // binders. Never share a dependent domain across new locals.
+        if !instance && !axiom && !sorts.is_empty() && input.kind == Kind::Name {
+            let mut names = vec![param];
+            while input.kind == Kind::Name {
+                let next = input.name()?;
+                ensure!(input.bound.insert(next), "duplicate parameter {next}");
+                names.push(next);
+            }
+            input.expect(":")?;
+            let ty = input.path()?;
+            ensure!(
+                generics.contains(&ty.text.as_str()),
+                "expected a type parameter for grouped binders"
+            );
+            if inferred {
+                implicit.extend(binders.len() + 1..binders.len() + names.len());
+            }
+            binders.extend(names.into_iter().map(|n| (n, vec![ty.clone()])));
+            if input.take(",") {
+                continue;
+            }
+            input.expect(")")?;
+            break;
+        }
         input.expect(":")?;
-        if inferred && matches!(input.text, "Type" | "Sort") {
+        if !instance && !axiom && matches!(input.text, "Type" | "Sort") {
             // Make the type available to subsequent domains without moving
             // its binder ahead of earlier value parameters.
+            ensure!(
+                sorts.len() == generics.len(),
+                "expected a polymorphic proof signature"
+            );
+            structured = true;
             generics.push(param);
             binders.push((param, input.type_parameter(&mut sorts)?));
         } else if instance {
@@ -2527,15 +2946,37 @@ fn parse_parameters<'a>(
             );
             let mut class = input.path()?;
             input.expect("<")?;
-            let carrier = input.domain(0)?;
+            let mut carrier = input.domain(0)?;
             if !sorts.is_empty() {
+                if matches!(
+                    class
+                        .text
+                        .strip_prefix("std::proof::")
+                        .unwrap_or(&class.text),
+                    "SMul" | "MulAction" | "SemigroupAction"
+                ) {
+                    input.expect(",")?;
+                    carrier.extend(input.domain(0)?);
+                    ensure!(
+                        carrier.len() == 2,
+                        "expected two type parameters for a scalar action"
+                    );
+                } else {
+                    ensure!(
+                        carrier.len() == 1,
+                        "expected a type parameter for an imported instance"
+                    );
+                }
                 ensure!(
-                    matches!(carrier.as_slice(), [t] if generics.iter().position(|&s| s == t.text)
-                        .is_some_and(|i| sorts[i].is_type)),
+                    carrier.iter().all(|t| t.arity == 0
+                        && generics
+                            .iter()
+                            .position(|&s| s == t.text)
+                            .is_some_and(|i| sorts[i].is_type)),
                     "expected a type parameter for an imported instance"
                 );
                 class.text = format!("#class:{}", class.text);
-                class.arity = 1;
+                class.arity = carrier.len();
             }
             for part in &carrier {
                 ensure!(
@@ -2556,6 +2997,15 @@ fn parse_parameters<'a>(
                 class.instance(carrier)
             };
             binders.push((param, ty));
+        } else if !axiom
+            && !inferred
+            && matches!(input.text, "forall" | "exists")
+            && !input.bound.contains(input.text)
+        {
+            // A quantified premise can precede a later implicit parameter.
+            // Keep its position instead of moving it into trailing requires.
+            structured = true;
+            binders.push((param, input.proposition(Some(&locals))?));
         } else if input.take("Prop") {
             binders.push((
                 param,
@@ -2615,7 +3065,7 @@ fn parse_parameters<'a>(
                     "expected Nat, Int or the declared type parameter as predicate domain"
                 );
                 structured = true;
-                let marker = ProofPath::predicate(path.token, false);
+                let marker = ProofPath::predicate(path.token, 1);
                 domain.insert(0, marker);
                 binders.push((param, domain));
             } else if function
@@ -2728,7 +3178,7 @@ fn parse_parameters<'a>(
     let plain_data = parameters
         .values()
         .all(|p| p.argument.is_none() || p.path.text == "List");
-    let mut conclusion = input.parse_expression(None, ExpressionKind::Proposition)?;
+    let mut conclusion = input.conclusion(!axiom)?;
     let head = &conclusion[0];
     // Constructors alone do not select the built-in List library. An
     // equation such as first(List::cons(x, xs), z) == x must resolve

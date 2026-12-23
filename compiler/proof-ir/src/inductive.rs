@@ -5,8 +5,8 @@ use anyhow::{Context, Result, ensure};
 
 mod application;
 mod builtin;
-mod comparison;
 mod claim;
+mod comparison;
 mod dependent;
 mod domains;
 mod fin;
@@ -32,11 +32,11 @@ mod predicate;
 mod refine;
 mod sets;
 mod source_function;
-pub use source_function::{FunctionOp, FunctionParameter, FunctionType, SourceFunction};
 pub use predicate::{NatPredicate, PredicateConstructor};
 pub use refine::{
     ComparisonRequest, LeanAssist, LeanGoal, ProofStepLocation, Refinement, StepEvent,
 };
+pub use source_function::{FunctionOp, FunctionParameter, FunctionType, SourceFunction};
 mod vector;
 pub use vector::{emit_vector, emit_vector_head, emit_vector_head_implicit};
 
@@ -89,6 +89,7 @@ struct Builder {
     source_functions: std::collections::BTreeMap<String, source_function::Template>,
     // Indexed by type-parameter slot in the current claim only.
     operators: crate::frontend::ProofOperators,
+    native_operators: operators::NativeOperators,
     names: IndexSet<Name>,
     exprs: Vec<Expr>,
     declarations: IndexMap<NameId, Declaration>,
@@ -103,6 +104,7 @@ impl From<Pending> for Builder {
             implicit_claims: Default::default(),
             source_functions: Default::default(),
             operators: Default::default(),
+            native_operators: Default::default(),
             names: env.names,
             levels: env.levels,
             exprs: env.exprs,
@@ -139,6 +141,7 @@ impl Builder {
             implicit_claims: Default::default(),
             source_functions: Default::default(),
             operators: Default::default(),
+            native_operators: Default::default(),
             names: IndexSet::from([Name::Anonymous]),
             exprs: vec![],
             declarations: IndexMap::new(),
@@ -284,13 +287,16 @@ impl Builder {
     fn with_terms<T>(&mut self, build: impl FnOnce(&mut crate::primitive::Terms) -> T) -> T {
         let mut terms = crate::primitive::Terms(self.take_pending());
         let result = build(&mut terms);
-        let env = terms.0;
+        self.restore_pending(terms.0);
+        result
+    }
+
+    fn restore_pending(&mut self, env: Pending) {
         self.names = env.names;
         self.levels = env.levels;
         self.exprs = env.exprs;
         self.declarations = env.declarations;
         self.groups = env.groups;
-        result
     }
 
     fn finish(self, path: &str, extra: Option<&str>) -> Result<String> {
@@ -413,7 +419,10 @@ impl Builder {
     // Decimal syntax is checked here too, since an in-memory goal need
     // not have gone through the NDJSON reader.
     fn check_nat_literal(digits: &str) -> Result<()> {
-        ensure!(digits.len() <= kernel::TERM_LIMIT, "natural literal digit limit exceeded");
+        ensure!(
+            digits.len() <= kernel::TERM_LIMIT,
+            "natural literal digit limit exceeded"
+        );
         ensure!(
             !digits.is_empty()
                 && digits.bytes().all(|b| b.is_ascii_digit())

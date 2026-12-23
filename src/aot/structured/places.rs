@@ -7,6 +7,34 @@ struct ElementArgument {
     fields: String,
 }
 
+fn local_name(code: &str) -> Option<&str> {
+    let indirect = code.strip_prefix("(*").and_then(|s| s.strip_suffix(')'));
+    ident(indirect.unwrap_or(code))
+}
+
+// Restrict direct borrows to locals and plain fields, with no calls or
+// subscripts hidden in the receiver. Generated local names are ASCII.
+fn place_owner(code: &str) -> Option<&str> {
+    let mut path = code.split('.');
+    let owner = local_name(path.next()?)?;
+    path.all(|field| {
+        field.strip_prefix("r#").unwrap_or(field).bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }).then_some(owner)
+}
+
+fn mentions(code: &str, name: &str) -> bool {
+    code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| word == name)
+}
+
+// Plain locals can be borrowed together. A computed second operand can
+// change the first one, e.g. assert_eq(xs, replace(mut xs)).
+pub(super) fn needs_snapshot(first: &Value, second: &Value) -> bool {
+    first.local && place_owner(&second.code).is_none()
+        && place_owner(&first.code).is_none_or(|name| mentions(&second.code, name))
+}
+
 // A Rust &mut argument starts a loan immediately. AirR finishes evaluating
 // the arguments before the call accesses their places. Save the values and
 // subscripts in source order before borrowing from the same storage.
@@ -47,18 +75,47 @@ pub(super) fn call_inputs<'p, 'a>(
         }
         _ => false,
     };
+    // Rust evaluates arguments left to right. A plain borrow can stay inline
+    // unless a later expression uses that local. One mutable subscript can
+    // use at_mut directly if its index also leaves the owner alone.
+    let single = params.iter().filter(|p| p.mutable || p.reference).count() == 1;
+    let mut borrowed = Vec::new();
     let stage = inputs.as_slice().iter().zip(params).any(|(input, param)| {
         if param.mutable || param.reference {
-            !saved_place(input)
-        } else {
-            // Plain names and scalar literals can be passed directly.
-            !matches!(input, Operand::Value(v) if v.code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            let owner = match input {
+                Operand::Value(v) | Operand::BorrowedSlice(v) | Operand::BorrowedStr { value: v, .. }
+                    if saved_place(input) => place_owner(&v.code),
+                Operand::Element { base, at, .. } if single && param.mutable => {
+                    place_owner(&base.code).filter(|name| !mentions(&at.code, name))
+                }
+                _ => None,
+            };
+            let Some(name) = owner else { return true };
+            borrowed.push(name);
+            return false;
+        }
+        match input {
+            Operand::Text(_) => false,
+            Operand::Value(v) => borrowed.iter().any(|name| mentions(&v.code, name)),
+            _ => true,
         }
     });
     for (i, (input, param)) in inputs.zip(params).enumerate() {
         let borrowed = param.mutable || param.reference;
         let (input, checked_index) =
             if borrowed && let Operand::Element { base, at, location } = input {
+                if !stage {
+                    values.push(Value {
+                        code: format!(
+                            "airr_host_std::vector_storage::at_mut(&mut {}, {}, {location})?",
+                            base.code, at.code
+                        ),
+                        ty: base.ty.vector_element()?,
+                        local: false,
+                        fallible: true,
+                    });
+                    continue;
+                }
                 let name = temp("index", i);
                 let place = element_place(&mut setup, &name, &base, &at, &location)?;
                 (Operand::Alias(place, base.ty.vector_element()?), true)
@@ -491,12 +548,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 Operand::Value(v) | Operand::BorrowedSlice(v) => v,
                 _ => return None,
             };
-            let owner = ident(
-                v.code
-                    .strip_prefix("(*")
-                    .and_then(|n| n.strip_suffix(')'))
-                    .unwrap_or(&v.code),
-            )?;
+            let owner = local_name(&v.code)?;
             let width = args.into_iter().next()?.value()?;
             return Some(Operand::Cursor(Cursor {
                 lending: true,
@@ -517,7 +569,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 Operand::BorrowedSlice(v) | Operand::Value(v) => v,
                 _ => return None,
             };
-            let owner = ident(v.code.strip_prefix("(*").and_then(|s| s.strip_suffix(')')).unwrap_or(&v.code))?.to_owned();
+            let owner = local_name(&v.code)?.to_owned();
             let writable = matches!(name, "get_mut" | "first_mut" | "last_mut");
             let (code, fallible) = match name {
                 "first" | "first_mut" | "last" | "last_mut" if args.is_empty() => (format!("{owner}.{name}()"), false),

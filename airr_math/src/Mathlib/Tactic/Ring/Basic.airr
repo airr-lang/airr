@@ -1,6 +1,9 @@
 use crate::Init::Core::add_zero
 use crate::Init::Data::Nat::Basic::{add_assoc, add_mul, mul_add, mul_assoc, mul_comm, pow_zero}
 use crate::Init::Data::Nat::Lemmas::add_add_add_comm
+use crate::Mathlib::Tactic::Linarith::Integer::{
+    atom, positive, negative, plus, product, power_zero, power_one, power_step, balanced
+}
 
 # The normal form is a constant or x * a + b. Combine equal leading
 # variables before proceeding to the next variable.
@@ -47,8 +50,11 @@ pub const fn ring(mut ctx: ProofContext) -> Result<Null, ProofError> {
     add := ctx.lemma("horner_add")?
     pair := ctx.lemma("horner_pair")?
     mul := ctx.lemma("horner_mul")?
-    plus := ctx.lemma("eval_add")?
+    sum := ctx.lemma("eval_add")?
     times := ctx.lemma("eval_mul")?
     comm := ctx.lemma("mul_comm")?
-    ctx.normalize_nat(c(add, pair, mul, plus, times, comm))
+    ctx.normalize_nat(c(add, pair, mul, sum, times, comm,
+        ctx.lemma("atom")?, ctx.lemma("positive")?, ctx.lemma("negative")?,
+        ctx.lemma("plus")?, ctx.lemma("product")?, ctx.lemma("power_zero")?,
+        ctx.lemma("power_one")?, ctx.lemma("power_step")?, ctx.lemma("balanced")?))
 }

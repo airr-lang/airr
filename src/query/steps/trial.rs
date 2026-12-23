@@ -8,6 +8,9 @@ use airr_proof_ir::{Claim, ClaimEvidence, ProofCall, ProofSource, StepKind};
 fn locate(calls: &[ProofCall], end: Option<usize>, visit: &mut impl FnMut(usize, bool)) {
     for call in calls {
         visit(call.action.token, false);
+        if let StepKind::LetBy { steps, end, .. } = &call.kind {
+            locate(steps, Some(*end), visit);
+        }
         if let StepKind::Split(split) = &call.kind {
             for branch in &split.branches {
                 visit(branch.label.token, false);
@@ -39,6 +42,15 @@ fn replace(
         match &mut calls[i].kind {
             StepKind::Intro(group) => names.extend(group.iter().map(|(n, _)| n.clone())),
             StepKind::Let(n, _) => names.push(n.clone()),
+            StepKind::LetBy {
+                name, steps, end, ..
+            } => {
+                if replace(steps, Some(*end), target, names, insert)? {
+                    calls.truncate(i + 1);
+                    return Ok(true);
+                }
+                names.push(name.clone());
+            }
             StepKind::Split(split) => {
                 let mut selected = false;
                 for branch in &mut split.branches {

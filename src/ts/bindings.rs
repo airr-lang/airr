@@ -84,11 +84,15 @@ pub(crate) fn load<'a>(
             .get(key)
             .and_then(toml::Value::as_str)
             .ok_or_else(|| bad(&format!("expected {key} path")))?;
-        let file = dir
-            .join(path)
-            .canonicalize()
+        let file = dir.join(path);
+        let file = project
+            .workspace
+            .map_or_else(|| file.canonicalize(), |w| w.identity(&file))
             .map_err(|e| bad(&format!("{path}: {e}")))?;
-        if file.extension().is_none_or(|s| s != extension) || !file.is_file() {
+        let exists = project
+            .workspace
+            .map_or_else(|| file.is_file(), |w| w.is_file(&file));
+        if file.extension().is_none_or(|s| s != extension) || !exists {
             return Err(bad(&format!("expected a .{extension} file for {key}")));
         }
         Ok(file)
@@ -99,7 +103,10 @@ pub(crate) fn load<'a>(
         .get("none")
         .map(|v| v.as_table().ok_or_else(|| bad("expected none table")))
         .transpose()?;
-    let original = project.keep_source(fs::read_to_string(&api).map_err(|e| bad(&e.to_string()))?);
+    let text = project
+        .workspace
+        .map_or_else(|| fs::read_to_string(&api), |w| w.read(&api));
+    let original = project.keep_source(text.map_err(|e| bad(&e.to_string()))?);
     let at = |pos, reason: &str| {
         Diagnostic::new("BindingError", pos, reason).in_file(&api.to_string_lossy())
     };

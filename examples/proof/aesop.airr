@@ -1,0 +1,37 @@
+# Read beside aesop.lean. Run from this directory.
+# airr check --offline aesop.airr
+# airr query trace aesop.airr --json
+
+
+# 1. Ask for the steps that handle both alternatives.
+proof fn flip_choice(P: Prop, Q: Prop)
+    requires h: P || Q
+    ensures Q || P
+by { aesop? }
+
+# 2. Supply one rule for this call. The middle index is n.
+proof fn read(i: Nat, n: Nat, size: Nat)
+    requires inside: i < n
+    requires fits: n <= size
+    ensures i < size
+by { aesop(add(Nat::lt_of_lt_of_le)) }
+
+# 3. Give the same reasoning a name in a rule set.
+#[aesop(set = windows)]
+proof fn window_bound(implicit i: Nat, implicit n: Nat, implicit size: Nat)
+    requires inside: i < n
+    requires fits: n <= size
+    ensures i < size
+by { exact(Nat::lt_of_lt_of_le(inside, fits)) }
+
+# Remove the rule set to see which bound is missing.
+proof fn access(i: Nat, stop: Nat, capacity: Nat)
+    requires active: i < stop
+    requires fits: stop <= capacity
+    ensures i < capacity
+by { aesop?(rules(windows)) }
+
+# 4. Split on n. Only the successor case can use the induction hypothesis.
+proof fn start_at_zero(n: Nat)
+    ensures 0 + n == n
+by { aesop?(induction(n)) }

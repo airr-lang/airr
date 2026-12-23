@@ -168,3 +168,45 @@ pub mod Pi {
         ensures map(f, a, i) == f(i, a(i))
     by { rfl() }
 }
+
+pub proof fn bijective_id<α: Sort(_)>()
+    ensures ((forall |implicit x: α, implicit y: α| x == y -> x == y) && (forall |y: α| exists |x: α| x == y))
+by {
+    apply(And::intro)
+    intro(x, y, e)
+    exact(e)
+    intro(y1)
+    exact(Exists::intro(y1, Eq::refl(y1)))
+}
+
+pub proof fn isFixedPt_id<α: Type(_)>(x: α)
+    ensures (x == x)
+by {
+    exact(Eq::refl(x))
+}
+
+pub mod Bijective {
+    pub proof fn comp<α: Sort(_), β: Sort(_), φ: Sort(_)>(implicit g: fn(β) -> φ, implicit f: fn(α) -> β)
+        requires arg: ((forall |implicit x: β, implicit y: β| g(x) == g(y) -> x == y) && (forall |y: φ| exists |x: β| g(x) == y))
+        requires arg1: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+        ensures ((forall |implicit x: α, implicit y: α| g(f(x)) == g(f(y)) -> x == y) && (forall |y: φ| exists |x: α| g(f(x)) == y))
+    by {
+        apply(And::intro)
+        intro(x, y, e)
+        exact(And::left(arg1)(And::left(arg)(e)))
+        intro(z)
+        apply(Exists::elim, And::right(arg)(z))
+        intro(y1, eq)
+        apply(Exists::elim, And::right(arg1)(y1))
+        intro(x1, e1)
+        apply(Exists::intro, x1)
+        rw(e1, eq)
+    }
+}
+
+pub mod IsFixedPt {
+    pub proof fn eq<α: Type(_)>(implicit f: fn(α) -> α, implicit x: α)
+        requires hf: (f(x) == x)
+        ensures f(x) == x
+    by { exact(hf) }
+}

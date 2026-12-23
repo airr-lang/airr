@@ -422,6 +422,15 @@ impl Compiler<'_, '_> {
         pos: Position,
     ) -> Result<usize, Diagnostic> {
         use Operator::*;
+        // Fold the sign after name resolution so -Inf is a literal just like
+        // f64::NEG_INFINITY, even on backends that format literals at compile time.
+        if op == Neg
+            && let [id] = args.as_slice()
+            && let Instruction::Literal(Value::F64(bits)) = self.steps[*id].instruction
+        {
+            let value = Value::F64((-f64::from_bits(bits)).to_bits());
+            return self.push(module, Instruction::Literal(value), pos);
+        }
         let guard = match op {
             Add => Some(AddOverflows),
             Sub | Neg => Some(SubOverflows),

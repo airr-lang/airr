@@ -1,0 +1,34 @@
+use crate::Mathlib::Order::BoundedOrder::Basic::{
+    bot_le, eq_bot_iff, eq_top_iff, le_bot_iff, le_top, top_le_iff
+}
+use crate::Mathlib::Order::Defs::Lattice::{
+    inf_of_le_left, inf_of_le_right, le_inf_iff, sup_le_iff, sup_of_le_left, sup_of_le_right
+}
+
+#[to_dual(top_inf_eq)]
+pub proof fn bot_sup_eq<α: Type(_)>(instance inst: SemilatticeSup<α>, instance inst1: OrderBot<α>, a: α)
+    ensures ⊥ ⊔ a == a
+by { exact(sup_of_le_right(bot_le)) }
+
+#[to_dual(inf_top_eq)]
+pub proof fn sup_bot_eq<α: Type(_)>(instance inst: SemilatticeSup<α>, instance inst1: OrderBot<α>, a: α)
+    ensures a ⊔ ⊥ == a
+by { exact(sup_of_le_left(bot_le)) }
+
+#[to_dual(inf_eq_top_iff)]
+pub proof fn sup_eq_bot_iff<α: Type(_)>(instance inst: SemilatticeSup<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    ensures (a ⊔ b == ⊥) <-> ((a == ⊥) && (b == ⊥))
+by {
+    rw(eq_bot_iff, sup_le_iff)
+    simp_only(le_bot_iff)
+}
+
+#[to_dual(inf_bot_eq)]
+pub proof fn sup_top_eq<α: Type(_)>(instance inst: SemilatticeSup<α>, instance inst1: OrderTop<α>, a: α)
+    ensures a ⊔ ⊤ == ⊤
+by { exact(sup_of_le_right(le_top)) }
+
+#[to_dual(bot_inf_eq)]
+pub proof fn top_sup_eq<α: Type(_)>(instance inst: SemilatticeSup<α>, instance inst1: OrderTop<α>, a: α)
+    ensures ⊤ ⊔ a == ⊤
+by { exact(sup_of_le_left(le_top)) }

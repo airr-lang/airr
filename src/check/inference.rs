@@ -57,14 +57,6 @@ impl Compiler<'_, '_> {
                 self.require_type(Some(table.key().clone()), key, pos, "hash key")?;
             }
         }
-        if self.on_device()
-            && matches!(op, Add | Sub | Mul)
-            && let &[a, b] = args
-            && self.steps[a].ty == Ty::RustNumber(crate::value::RustNumber::F32)
-            && self.steps[a].ty == self.steps[b].ty
-        {
-            return Ok((self.steps[a].ty.clone(), None));
-        }
         if let (Append, &[vector, item]) | (SetElement, &[vector, _, item]) = (op, args)
             && (self.steps[vector].ty.has_inference() || self.steps[item].ty.has_inference())
             && let Some(element) = self.steps[vector].ty.vector_element()

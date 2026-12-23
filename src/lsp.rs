@@ -5,6 +5,7 @@ mod document;
 mod navigation;
 use crate::{
     analysis::{Document, Workspace, traits},
+    aot::preview::request::PreviewRequest,
     protocol::{read, send},
     workspace::Inputs,
 };
@@ -218,7 +219,7 @@ impl Server {
                     "documentSymbolProvider":true,"foldingRangeProvider":true,
                     "documentFormattingProvider":true,"documentRangeFormattingProvider":true,
                     "semanticTokensProvider":{"legend":{"tokenTypes":document::CLASSES,"tokenModifiers":[]},"full":true},
-                    "experimental":{"airrPreviewRust":true}
+                    "experimental":PreviewRequest::capabilities()
                 }
             }));
         }
@@ -238,8 +239,10 @@ impl Server {
         ) {
             return self.hierarchy(method, &params["item"]);
         }
+        let preview = PreviewRequest::parse(method, params).map_err(|e| (INVALID, e.to_string()))?;
         if !method.starts_with("textDocument/")
-            && !matches!(method, "airr/previewRust" | "airr/previewOptions")
+            && method != "airr/previewOptions"
+            && preview.is_none()
         {
             return Err((-32601, "Method not found".into()));
         }
@@ -280,19 +283,11 @@ impl Server {
                 .values()
                 .map(|d| (d.path.as_path(), d.text.as_str())),
         );
-        if method == "airr/previewRust" {
-            let options =
-                serde_json::from_value(params.get("options").cloned().unwrap_or_else(|| json!({})))
-                    .map_err(|e| (INVALID, e.to_string()))?;
-            let mut result =
-                match crate::aot::preview::render(&doc.path, &doc.text, options, &inputs) {
-                    Ok(preview) => {
-                        let mut result = json!(preview);
-                        result["version"] = json!(doc.version);
-                        result
-                    }
-                    Err(error) => json!({"version":doc.version,"error":error}),
-                };
+        if let Some(preview) = preview {
+            let mut result = preview
+                .render(&doc.path, &doc.text, &inputs)
+                .unwrap_or_else(|error| json!({"error":error}));
+            result["version"] = json!(doc.version);
             result["dependencies"] = json!(inputs.paths());
             return Ok(result);
         }

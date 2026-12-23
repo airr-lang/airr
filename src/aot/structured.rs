@@ -5,6 +5,9 @@ mod calls;
 mod contracts;
 mod cursors;
 mod expression;
+mod fallback;
+#[cfg(feature = "compiler")]
+mod float;
 #[cfg(feature = "compiler")]
 mod integer;
 mod airr {
@@ -18,6 +21,7 @@ mod compat_queues;
 mod refinements;
 mod python;
 mod repl;
+mod scalars;
 #[cfg(feature = "compiler")]
 pub(crate) use repl::{repl_cell, package_cell};
 
@@ -86,6 +90,8 @@ impl RuntimeDiagnostics<'_> {
 
 #[derive(Default)]
 struct Definitions {
+    fallback: fallback::Fallback,
+    exports: BTreeMap<String, String>,
     imported_records: RefCell<BTreeMap<String, String>>,
     owners: RefCell<HashMap<String, (usize, usize)>>,
     items: RefCell<BTreeMap<String, Option<(String, bool)>>>,
@@ -94,6 +100,36 @@ struct Definitions {
     recursive_calls: RefCell<HashSet<String>>,
     guarded_by_caller: RefCell<HashSet<String>>,
     fallible: HashSet<String>,
+}
+
+impl Definitions {
+    // Share a whole group or keep it local. Moving only one helper could
+    // leave a call to an entry-specific specialization out of scope.
+    fn share_functions(&mut self, project: &Project<'_>, shared: &mut BTreeMap<String, String>) {
+        let mut private = Vec::new();
+        for (name, item) in self.items.get_mut().iter() {
+            let Some((code, fallible)) = item else { continue };
+            let Some(&(0, i)) = self.owners.get_mut().get(name) else { return };
+            let f = &project.modules[0].file.functions[i];
+            if *fallible || f.is_generic() || f.contract.active() || f.is_async
+                || f.infer_raises || f.returns.is_none() || f.boxed_sources().is_some()
+            {
+                return;
+            }
+            // A concrete public function already has its own export.
+            if !f.is_module_export() {
+                let Some((site, code)) = code.split_once('\n') else { return };
+                let Some(body) = code.strip_prefix("pub(super) ") else { return };
+                let definition = format!("{site}\n{body}");
+                if shared.get(name).is_some_and(|prior| prior != &definition) {
+                    return;
+                }
+                private.push((name.clone(), definition));
+            }
+        }
+        shared.extend(private);
+        self.items.get_mut().clear();
+    }
 }
 
 #[derive(Clone)]
@@ -554,7 +590,7 @@ fn variant_name(name: &str) -> Option<&str> {
     }
 }
 
-fn indent(code: &str) -> String {
+pub(super) fn indent(code: &str) -> String {
     code.lines()
         .map(|line| {
             if line.is_empty() {
@@ -755,9 +791,9 @@ impl Usage<'_> {
 }
 
 pub(super) struct Source {
+    pub(super) mixed: bool,
     name: String,
     rust: String,
-    #[cfg(feature = "compiler")]
     standalone: bool,
     // These impls apply to the module-wide exported types across all entry points.
     shared_impls: Vec<(String, String)>,
@@ -765,7 +801,16 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn program(self) -> (String, String, bool) {
+    pub(super) fn direct_body(&self) -> Option<&str> {
+        (self.standalone && !self.fallible).then_some(&self.rust)
+    }
+
+    pub(super) fn program(self, script: bool) -> (String, String, bool) {
+        if script && self.name == "script" && self.standalone
+            && let Some(body) = self.rust.strip_prefix("pub(super) ")
+        {
+            return (body.to_owned(), self.name, self.fallible);
+        }
         let body = indent(&self.rust);
         (
             format!("mod airr {{\n{body}}}\n"),
@@ -774,7 +819,6 @@ impl Source {
         )
     }
 
-    #[cfg(feature = "compiler")]
     pub(super) fn module_export(
         mut self,
         index: usize,
@@ -783,13 +827,13 @@ impl Source {
         is_async: bool,
         emitted: &mut std::collections::BTreeSet<String>,
     ) -> String {
+        if let Some(body) = self.direct_body() {
+            return format!("pub {}", body.strip_prefix("pub(super) ").unwrap());
+        }
         for (key, code) in self.shared_impls {
             if emitted.insert(key) {
                 self.rust.push_str(&code);
             }
-        }
-        if self.standalone && !self.fallible {
-            return format!("pub {}", self.rust.strip_prefix("pub(super) ").unwrap());
         }
         let args = (0..count)
             .map(|i| format!("arg{i}"))
@@ -807,15 +851,6 @@ impl Source {
             self.rust
         )
     }
-    // Helpers use private names scoped to one entry and runtime diagnostics need
-    // an adapter. A self-contained infallible function can be exported directly.
-    #[cfg(feature = "compiler")]
-    pub(super) fn public_function(self) -> Option<String> {
-        if self.fallible || !self.standalone {
-            return None;
-        }
-        Some(format!("pub {}", self.rust.strip_prefix("pub(super) ")?))
-    }
 }
 
 pub(super) fn source(
@@ -823,18 +858,45 @@ pub(super) fn source(
     checked: &Checked,
     entry: Option<&str>,
     inputs: &[Ty],
+    auto: bool,
+    exports: BTreeMap<String, String>,
+) -> Result<Option<Source>, Diagnostic> {
+    let mut definitions = Definitions { exports, ..Default::default() };
+    definitions.fallback.auto = auto;
+    let source = try_source(project, checked, entry, inputs, &mut definitions);
+    if source.is_none() && !auto {
+        return Err(definitions.fallback.diagnostic(project));
+    }
+    Ok(source)
+}
+
+fn try_source(
+    project: &Project<'_>,
+    checked: &Checked,
+    entry: Option<&str>,
+    inputs: &[Ty],
+    definitions: &mut Definitions,
 ) -> Option<Source> {
-    if checked.needs_key_impls(project) {
-        return None;
+    // Borrowed no_alloc calls require rechecking moves and swaps after
+    // backend rewrites across the entire caller.
+    if let Some(step) = checked.frames().flat_map(|f| &f.steps).find(|s| s.allocation_bound) {
+        return definitions.fallback.reject(project, step, "an allocation-bound call");
+    }
+    if let Some(step) = checked.key_impl_site(project) {
+        return definitions.fallback.reject(project, step, "custom equality or hashing");
     }
     // Entry checks live in the checked program, outside the user's main body.
-    if checked.steps.iter().any(|step| {
+    if let Some(step) = checked.steps.iter().find(|step| {
         matches!(
             step.instruction,
             Instruction::Apply(Operator::CheckResult { .. } | Operator::Tensor(_), _)
         )
     }) {
-        return None;
+        let reason = match step.instruction {
+            Instruction::Apply(Operator::Tensor(_), _) => "a tensor operation",
+            _ => "an entry result check",
+        };
+        return definitions.fallback.reject(project, step, reason);
     }
     if entry.is_none()
         && let Some(program) = parallel::source(project, checked)
@@ -853,7 +915,7 @@ pub(super) fn source(
         }))
     {
         let types = super::directory::Types::script(&project.modules[0].file).ok()?;
-        let mut source = source_with_types(project, checked, entry, inputs, Some(&types), &files)?;
+        let mut source = source_with_types(project, checked, entry, inputs, Some(&types), &files, None, definitions)?;
         source.rust.insert_str(0, &types.declarations);
         for (_, code) in source.shared_impls.drain(..) {
             source.rust.push_str(&code);
@@ -868,15 +930,14 @@ pub(super) fn source(
             .any(|f| f.name == "main")
     {
         // A named main owns its helper declarations, including monomorphized locals.
-        source_with_types(project, checked, entry, inputs, Some(&Default::default()), &files)?
+        source_with_types(project, checked, entry, inputs, Some(&Default::default()), &files, None, definitions)?
     } else {
-        source_with_types(project, checked, entry, inputs, None, &files)?
+        source_with_types(project, checked, entry, inputs, None, &files, None, definitions)?
     };
     files.emit(&mut source.rust);
     Some(source)
 }
 
-#[cfg(feature = "compiler")]
 pub(super) fn module_function(
     project: &Project<'_>,
     checked: &Checked,
@@ -884,8 +945,11 @@ pub(super) fn module_function(
     inputs: &[Ty],
     types: &super::directory::Types,
     files: &DiagnosticFiles,
+    shared: &mut BTreeMap<String, String>,
 ) -> Option<Source> {
-    source_with_types(project, checked, Some(entry), inputs, Some(types), files)
+    let mut definitions = Definitions::default();
+    definitions.fallback.auto = true;
+    source_with_types(project, checked, Some(entry), inputs, Some(types), files, Some(shared), &mut definitions)
 }
 
 fn source_with_types(
@@ -895,17 +959,21 @@ fn source_with_types(
     inputs: &[Ty],
     types: Option<&super::directory::Types>,
     files: &DiagnosticFiles,
+    shared: Option<&mut BTreeMap<String, String>>,
+    definitions: &mut Definitions,
 ) -> Option<Source> {
     let needs_host = |step: &Step| {
         types.is_none() && matches!(step.ty, Ty::Future(_))
             || matches!(&step.ty, Ty::Struct(t) if t.rust_path().is_some())
             || matches!(&step.instruction, Instruction::RustCall(f, _) if f.signature.as_ref().is_ok_and(|s| s.has_writebacks() && s.callable.is_none()))
     };
-    if checked
-        .frames()
-        .any(|f| types.is_none() && f.is_async || f.steps.iter().any(needs_host))
-    {
-        return None;
+    for frame in checked.frames() {
+        if let Some(step) = frame.steps.iter().find(|s| needs_host(s)) {
+            return definitions.fallback.reject(project, step, "a host-only operation");
+        }
+        if types.is_none() && frame.is_async {
+            return None;
+        }
     }
     let (module, name, function, body) = if let Some(name) = entry {
         let (Item::Function(m, i), _) = project.direct(0, name)? else {
@@ -923,15 +991,15 @@ fn source_with_types(
             (0, "script", None, file.script.statements.as_slice())
         }
     };
-    let mut definitions = Definitions::default();
     let (entry_code, fallible, diagnostics) = loop {
+        let before = definitions.fallback.count();
         let diagnostics = RuntimeDiagnostics {
             files,
             messages: RefCell::default(),
             locate: None,
         };
         definitions.items.borrow_mut().insert(name.to_string(), None);
-        let mut emit = Emitter::new(project, checked, module, &definitions, &diagnostics, body);
+        let mut emit = Emitter::new(project, checked, module, definitions, &diagnostics, body);
         emit.module_types = types;
         #[cfg(feature = "compiler")]
         if module == 0
@@ -953,6 +1021,16 @@ fn source_with_types(
             emit.wrap_success.set(result_items(output).is_some_and(|(ok, _)| ok == &declared));
         }
         let (code, entry_fails) = emit.function(name, function, inputs, body, output, entry.is_some())?;
+        // A failed attempt can have registered nested functions, layouts
+        // and diagnostics. Rebuild once with the checked bodies in place.
+        if definitions.fallback.count() != before {
+            *definitions = Definitions {
+                fallback: std::mem::take(&mut definitions.fallback),
+                exports: std::mem::take(&mut definitions.exports),
+                ..Default::default()
+            };
+            continue;
+        }
         // A program drops the main tail, but an explicit non-unit return
         // still needs the checked control-flow exit.
         if entry.is_none()
@@ -980,9 +1058,15 @@ fn source_with_types(
         }
         definitions.items.get_mut().clear();
     };
+    if let Some(shared) = shared
+        && !fallible
+        && diagnostics.messages.borrow().is_empty()
+    {
+        definitions.share_functions(project, shared);
+    }
     let mut rust = String::new();
     let mut shared_impls = Vec::new();
-    for (key, definition) in definitions.items.into_inner() {
+    for (key, definition) in std::mem::take(definitions.items.get_mut()) {
         let Some((helper, _)) = definition else { continue };
         if key.starts_with("#shared impl ") {
             shared_impls.push((key, helper));
@@ -991,7 +1075,6 @@ fn source_with_types(
         }
     }
     let diagnostics = diagnostics.messages.into_inner();
-    #[cfg(feature = "compiler")]
     let standalone = rust.is_empty() && diagnostics.is_empty() && shared_impls.is_empty();
     if entry.is_none()
         && let Some(f) = project.modules[module]
@@ -1016,9 +1099,9 @@ fn source_with_types(
         rust.push_str("}\n");
     }
     Some(Source {
+        mixed: definitions.fallback.count() != 0,
         name: name.into(),
         rust,
-        #[cfg(feature = "compiler")]
         standalone,
         shared_impls,
         fallible,
@@ -1421,6 +1504,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
         tail: bool,
     ) -> Option<(String, bool)> {
         self.caller.set(function.map(|f| f.pos));
+        if let Some(f) = function {
+            self.mark(f.pos);
+        }
         let params = function.map_or(&[][..], |f| f.parameters.as_slice());
         let qualifier = if function.is_some_and(|f| f.is_async) {
             "async "
@@ -2075,7 +2161,9 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 && f.parameters.iter().zip(inputs).all(|(p, ty)| {
                     !p.mutable
                         && match ty {
-                            Ty::I64 | Ty::Bool => !p.reference,
+                            Ty::I64 | Ty::Bool | Ty::RustNumber(crate::value::RustNumber::U64) => {
+                                !p.reference
+                            }
                             Ty::Vector(e) => p.reference && e.ty() == Ty::I64,
                             _ => false,
                         }
@@ -2136,8 +2224,14 @@ impl<'p, 'a> Emitter<'p, 'a> {
             inputs
         };
         let instance;
-        let checked = if m == 0 && (f.is_generic() || f.boxed_sources().is_some()
-            || self.module_types.is_some_and(|types| types.independent_output(f))) {
+        // A reduction's callback indices belong to its own worker table.
+        // Rechecking the helper avoids merging indices from distinct calls.
+        let checked = if m == 0
+            && (f.is_generic()
+                || f.boxed_sources().is_some()
+                || f.contract.active() && self.project.contracts.borrow().parallel_reduction(m, f)
+                || self.module_types.is_some_and(|types| types.independent_output(f)))
+        {
             instance = crate::check::typed_entry(self.project, f.name, inputs).ok()?;
             &instance
         } else {
@@ -2167,15 +2261,21 @@ impl<'p, 'a> Emitter<'p, 'a> {
             emit.prefix = Some(plan.clone());
         }
         emit.wrap_success.set(wrap);
-        let (code, fallible) =
-            emit.function(name, Some(f), inputs, body, &output, true)?;
+        let outer = self.site_before();
+        let (code, fallible) = self.cached_helper(m, i)
+            .or_else(|| emit.function(name, Some(f), inputs, body, &output, true))
+            .or_else(|| self.checked_helper(m, i, name, inputs, &output))?;
+        self.restore_site(outer);
         if f.is_async && fallible {
             return None;
         }
-        let code = format!(
-            "{}\n{code}",
-            self.project.source_comment(m, f.pos)
-        );
+        // A script can call its public entry directly when both lowerings
+        // agree. Specialized or guarded helpers keep their local definition.
+        let code = if m == 0 && self.definitions.exports.get(name) == Some(&code) {
+            format!("use super::{name};\n")
+        } else {
+            format!("{}\n{code}", self.project.source_comment(m, f.pos))
+        };
         self.definitions.items
             .borrow_mut()
             .insert(name.into(), Some((code, fallible)));
@@ -2229,6 +2329,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 continue;
             }
             if let Some(pos) = s.position() {
+                self.mark(pos);
                 writeln!(text, "{}", self.project.source_comment(self.module, pos)).ok()?;
             }
             if let Some(pat) = &s.pattern {

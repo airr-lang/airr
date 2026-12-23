@@ -15,6 +15,8 @@ mod list_predicate;
 mod manifest;
 mod proof;
 #[cfg(feature = "compiler")]
+pub(crate) use proof::PreviewProofs;
+#[cfg(feature = "compiler")]
 mod session;
 #[cfg(feature = "compiler")]
 pub(crate) use session::SessionFiles;
@@ -22,12 +24,31 @@ pub(crate) use session::SessionFiles;
 use crate::workspace::Inputs;
 mod traits;
 mod types;
-pub(crate) use implementations::matches_type_hint;
+pub(crate) use implementations::{ReadMethod, ReadReceiver, match_type, matches_type_hint};
 pub use traits::{FunctionId, Implementation, TraitId};
 pub(crate) mod bundled {
     use std::path::Path;
 
+    #[cfg(not(all(feature = "web-packages", target_arch = "wasm32")))]
     const SOURCES: &[(&str, &str)] = airr_embed::airr_sources!();
+    #[cfg(all(feature = "web-packages", target_arch = "wasm32"))]
+    const SOURCES: &[(&str, &str)] = airr_embed::airr_sources!(std);
+    // Each browser worker owns its own Wasm instance. Drop the worker to
+    // release all parsed sources when the user disables the library.
+    #[cfg(all(feature = "web-packages", target_arch = "wasm32"))]
+    static MATH: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+        std::sync::OnceLock::new();
+
+    #[cfg(all(feature = "web-packages", target_arch = "wasm32"))]
+    pub(crate) fn load_math(json: &str) -> bool {
+        let Ok(files) = serde_json::from_str::<std::collections::HashMap<String, String>>(json)
+        else {
+            return false;
+        };
+        files.contains_key("airr_math/src/lib.airr")
+            && files.keys().all(|key| key.starts_with("airr_math/src/") && key.ends_with(".airr"))
+            && MATH.set(files).is_ok()
+    }
     pub(crate) const PATH_FACTORIES: &[&str] = &["cwd", "home"];
 
     pub(crate) fn source(path: &Path) -> Option<&'static str> {
@@ -36,6 +57,10 @@ pub(crate) mod bundled {
         let key = name.replace('\\', "/");
         #[cfg(windows)]
         let name = key.as_str();
+        #[cfg(all(feature = "web-packages", target_arch = "wasm32"))]
+        if name.starts_with("airr_math/src/") {
+            return MATH.get()?.get(name).map(String::as_str);
+        }
         let i = SOURCES
             .binary_search_by_key(&name, |&(path, _)| path)
             .ok()?;
@@ -100,6 +125,8 @@ pub enum Item {
 
 #[cfg_attr(not(feature = "compiler"), expect(dead_code, reason = "the checker tracks proof availability; only native export reads the evidence"))]
 pub(crate) enum CheckedProof<'a> {
+    #[cfg(feature = "compiler")]
+    Pending,
     Axiom,
     Local(airr_proof_ir::Proof<'a>),
     Solved(Box<airr_proof_ir::Solution>),
@@ -109,6 +136,7 @@ pub(crate) enum CheckedProof<'a> {
 impl CheckedProof<'_> {
     pub(crate) fn emit(&self) -> anyhow::Result<String> {
         match self {
+            Self::Pending => anyhow::bail!("a planned proof has no evidence"),
             Self::Axiom => anyhow::bail!("an axiom is not a proved theorem"),
             Self::Local(proof) => proof.emit(),
             Self::Solved(proof) => proof.emit(),
@@ -120,6 +148,7 @@ pub struct Module<'a> {
     pub file: Rc<SourceFile<'a>>,
     // Resolved candidates depend on imports, so keep them out of cached syntax.
     pub(crate) checked_proofs: Vec<CheckedProof<'a>>,
+    theorem_impls: Vec<parser::ProofImpl<'a>>,
     pub(crate) bindings_checked: Option<Rc<std::cell::Cell<bool>>>,
     pub(crate) source_text: &'a str,
     pub source: Rc<str>,
@@ -137,7 +166,11 @@ pub struct Module<'a> {
     exports: indexmap::IndexMap<&'a str, Item>,
 }
 
-impl Module<'_> {
+impl<'a> Module<'a> {
+    fn proof_impls(&self) -> impl Iterator<Item = &parser::ProofImpl<'a>> {
+        self.file.proof_impls.iter().chain(&self.theorem_impls)
+    }
+
     fn child(&self, name: &str) -> Option<usize> {
         match self.items.get(name) {
             Some(&(Item::Module(id), _)) => Some(id),
@@ -419,6 +452,12 @@ impl<'a> Project<'a> {
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
         if !clients.is_empty() {
+            #[cfg(all(feature = "web-packages", target_arch = "wasm32"))]
+            if bundled::source(Path::new("airr_math/src/lib.airr")).is_none() {
+                let import = project.modules[clients[0]].file.imports.iter()
+                    .find(|i| i.path.first() == Some(&math)).unwrap();
+                return Err(module_error(import.pos, "Enable airr_math in the editor to use this import."));
+            }
             let root = project.load_bundled(math)?;
             project.modules[root].package_name = Some(math.into());
             for id in clients {
@@ -455,7 +494,16 @@ impl<'a> Project<'a> {
             .validate_proofs(exporting)
     }
 
-    fn validate_proofs(self, exporting: bool) -> Result<Self, Diagnostic> {
+    pub(crate) fn validate_proofs(self, exporting: bool) -> Result<Self, Diagnostic> {
+        self.validate_project_proofs(exporting, false)
+    }
+
+    fn validate_project_proofs(
+        self,
+        exporting: bool,
+        verified_math: bool,
+    ) -> Result<Self, Diagnostic> {
+        debug_assert!(!verified_math || !exporting);
         let mut project = self;
         #[cfg(feature = "compiler")]
         if let Some(request) = &project.cfg.proof_request
@@ -471,7 +519,7 @@ impl<'a> Project<'a> {
                 format!("unknown proof fn {}", request.name),
             ));
         }
-        if let Err(error) = crate::check::validate_proofs(&mut project) {
+        if let Err(error) = crate::check::validate_proofs(&mut project, verified_math) {
             if exporting {
                 crate::check::validate_declarations(&project, &[], false)?;
             }
@@ -532,6 +580,7 @@ impl<'a> Project<'a> {
         let mut project = Self::new(
             arena, cfg, testing, options, proof_config, proof_policy, proof_budget,
         )?;
+        project.contracts.get_mut().reviewing_axioms = review;
         project.workspace = workspace;
         let manifest = project.packages.resolve(root, testing, workspace)?;
         let name = if absolute == manifest.library() {
@@ -581,6 +630,11 @@ impl<'a> Project<'a> {
             return Err(Diagnostic::new("BackendError", Position::START,
                 "the TypeScript backend does not support Rust dependencies"));
         }
+        #[cfg(feature = "cpp")]
+        if cfg.cpp && project.rust.needs_cargo() {
+            return Err(Diagnostic::new("BackendError", Position::START,
+                "the C++ backend does not support Rust dependencies"));
+        }
         if cfg.resident && project.rust.local_source().is_some() {
             return Err(Diagnostic::compiler("Rust sources require a local check"));
         }
@@ -623,6 +677,7 @@ impl<'a> Project<'a> {
     fn validate(self, dropped: &[(usize, String)], exporting_module: bool) -> Result<Self, Diagnostic> {
         let mut project = self;
         project.collect_exports()?;
+        project.load_search_engine()?;
         for id in 0..project.modules.len() {
             project.validate_imports(id)?;
         }
@@ -633,6 +688,7 @@ impl<'a> Project<'a> {
         }
         project.collect_implementations()?;
         project.collect_inherent()?;
+        project.collect_theorem_impls()?;
         project.validate_types()?;
         crate::check::validate_contracts(&project)?;
         crate::check::evaluate_constants(&project)?;
@@ -659,20 +715,30 @@ impl<'a> Project<'a> {
 
     fn load_bundled(&mut self, package: &str) -> Result<usize, Diagnostic> {
         let root = Path::new(package).join("src");
+        self.bundled_module(&root.join("lib.airr"), &root, None, package)
+    }
+
+    fn bundled_module(
+        &mut self,
+        path: &Path,
+        child_dir: &Path,
+        parent: Option<usize>,
+        name: &str,
+    ) -> Result<usize, Diagnostic> {
         self.load(
             Place {
-                path: &root.join("lib.airr"),
+                path,
                 #[cfg(feature = "compiler")]
                 source_root: Path::new(""),
-                child_dir: &root,
+                child_dir,
                 #[cfg(feature = "compiler")]
                 manifest: &Manifest::default(),
-                parent: None,
+                parent,
                 owned: false,
                 origin: Origin::Bundled,
             },
             None,
-            package.into(),
+            name.into(),
         )
     }
 
@@ -951,6 +1017,7 @@ impl<'a> Project<'a> {
         let (package_name, axiom_origin) = (None, None);
         self.modules.push(Module {
             checked_proofs: vec![],
+            theorem_impls: vec![],
             source: source.clone(),
             artifact_source,
             axiom_origin,
@@ -1025,6 +1092,12 @@ impl<'a> Project<'a> {
             }
             let nested = base.join(child);
             let label = format!("{}.{child}", self.modules[id].name);
+            // All standard signatures are visible in every program. The
+            // private tactic implementation needs no exports of its own.
+            if place.origin == Origin::Bundled && label == "std.proof.search.engine" {
+                self.proof_libraries.search_parent = Some(id);
+                continue;
+            }
             let child_place = Place {
                 parent: Some(id),
                 child_dir: &nested,
@@ -1717,6 +1790,20 @@ impl<'a> Project<'a> {
             }
         }
         .map_err(|why| module_error(pos, why))?;
+        #[cfg(feature = "compiler")]
+        if id == 0 && self.cfg.preview.active {
+            let f = &module.file;
+            let name = match item {
+                Item::Constant(0,i) => Some(f.constants[i].name),
+                Item::Relation(0,i) => Some(f.relations[i].0.name),
+                Item::Predicate(0,i) => Some(f.predicates[i].name),
+                Item::TypeAlias(0,i) => Some(f.type_aliases[i].name),
+                Item::Struct(0,i) => Some(f.structs[i].name),
+                Item::Enum(0,i) => Some(f.enums[i].name),
+                _ => None,
+            };
+            if let Some(name) = name { self.cfg.preview.record(pos, name); }
+        }
         Ok(Some(item))
     }
 
@@ -1769,10 +1856,17 @@ impl<'a> Project<'a> {
         path.join(".")
     }
 
-    pub(crate) fn is_bundled_math(&self, module: usize) -> bool {
-        self.cfg.single_file
-            && !self.modules[module].owned
+    pub(crate) fn imported_math(&self, module: usize) -> bool {
+        !self.modules[module].owned
             && self.modules[self.package(module)].package_name.as_deref() == Some("airr_math")
+    }
+
+    pub(crate) fn check_math_on_demand(&self, module: usize) -> bool {
+        #[cfg(feature = "compiler")]
+        let isolated = self.cfg.preview.conditional && self.cfg.preview.used_proofs;
+        #[cfg(not(feature = "compiler"))]
+        let isolated = false;
+        (self.cfg.single_file || isolated) && self.imported_math(module)
     }
 
     pub(crate) fn is_standard(&self, module: usize) -> bool {
@@ -1790,10 +1884,7 @@ impl<'a> Project<'a> {
             .flat_map(|id| self.modules[id].exports.keys().copied())
     }
 
-    /// Enumerate checked AirR imports, including feature-gated re-exports.
-    /// Resolve candidates again so ambiguous glob imports stay out of completion.
-    #[cfg(feature = "compiler")]
-    pub(crate) fn wildcard_names(&self, from: usize) -> impl Iterator<Item = &str> {
+    fn wildcard_modules(&self, from: usize) -> impl Iterator<Item = &Module<'a>> {
         self.modules[from]
             .file
             .imports
@@ -1805,6 +1896,13 @@ impl<'a> Project<'a> {
                 };
                 Some(&self.modules[id])
             })
+    }
+
+    /// Enumerate checked AirR imports, including feature-gated re-exports.
+    /// Resolve candidates again so ambiguous glob imports stay out of completion.
+    #[cfg(feature = "compiler")]
+    pub(crate) fn wildcard_names(&self, from: usize) -> impl Iterator<Item = &str> {
+        self.wildcard_modules(from)
             .flat_map(|module| {
                 let file = &module.file;
                 module

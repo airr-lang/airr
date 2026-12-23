@@ -1,20 +1,51 @@
-# Debug AirR and Rust with LLDB
+# Debug AirR, C++ and Rust with LLDB
 
-[Guide](README.md) · [VS Code setup](vscode.md) · [Generated Rust](rust.md#read-the-generated-rust)
+[Guide](README.md) · [VS Code setup](vscode.md) · [Generated C++](cpp.md) · [Generated Rust](rust.md#read-the-generated-rust)
 
 A customer pays 50 for three items at 12 each. Stop just before the subtraction in [change.airr](../examples/basics/change.airr). Can you see all three inputs? Step over the calculation and look for `change = 14`.
 
-Choose the source file where you want to stop. You can keep all three launch configurations in one workspace and switch between them in **Run and Debug**.
+Choose the source file where you want to stop. You can keep the launch configurations together and switch between them in **Run and Debug**.
 
 | Set a breakpoint in | What to run | VS Code configuration |
 | --- | --- | --- |
+| [AirR through C++](#debug-airr-through-c) | C++ output with `--source-map`, compiled with `-g -O0` | AirR · C++ |
+| [Generated C++](#debug-airr-through-c) | Plain C++ output compiled with `-g -O0` | C++ · change |
 | [Generated Rust](#debug-the-generated-rust) | An exported Cargo project | Rust · change |
 | [Ordinary Rust](#debug-an-existing-rust-project) | Your Cargo binary or the Rust tour | Rust · tour |
-| [AirR source](#stop-in-airr-source) | A compiler with `airr dap` and `--lldb` | AirR · current file |
+| [AirR through Rust](#stop-in-airr-source) | A compiler with `airr dap` and `--lldb` | AirR · current file |
 
 Use [LLDB](https://lldb.llvm.org/use/tutorial.html) for a terminal session. In VS Code, install [LLVM's LLDB DAP extension](https://marketplace.visualstudio.com/items?itemName=llvm-vs-code-extensions.lldb-dap). It starts the debugger for you. With Remote SSH, install the extension and the tools on the workspace host.
 
 These examples use Linux, LLDB 23 and extension 0.4.1. Run commands from the checkout root after [setup](README.md#setup). Check `lldb-23 --version` and `lldb-dap-23 --version`. Adjust the executable paths below if your installation uses different names.
+
+## Debug AirR through C++
+
+Build the CLI with `./tools/build-airr.rs core --cpp`. The C++ compiler turns AirR's `#line` directives into native debug information. LLDB and LLVM's `lldb-dap` read it directly. This works in the public build without the optional AirR adapter.
+
+```sh
+target/release/airr build examples/basics/change.airr --emit=cpp --source-map -o target/change.cpp
+c++ -std=c++20 -g -O0 target/change.cpp -o target/change
+lldb-23 -x target/change
+```
+
+In LLDB, enter
+
+```text
+breakpoint set --file change.airr --line 5
+run
+frame variable paid unit_price quantity
+next
+frame variable change
+continue
+```
+
+Expect 50, 12 and 3 at line 5, then `change = 14` at line 6. If two modules share a filename, use the absolute path in the breakpoint command. Try the [two-module library](cpp.md#contracts-and-debugging) to inspect a mixed AirR and C++ stack.
+
+The same flag works with `--emit=cpp-single` and `--emit=cpp-split`. Compile every generated source with debug information. The paths in these sources are absolute and local to your build machine. Rebuild after moving the files and omit `--source-map` before distributing generated sources. C++ needs no separate map file. Headers stay unchanged.
+
+AirR keeps local and parameter names when they are valid and unique in the generated function. Reserved names, repeated assignments and compiler temporaries can appear as `v3` or similar. Simple by-value calls can have separate stack frames with names such as `airr_frame_1_0_with_tax`. Specialized or inlined calls may share their caller's frame. Only executable lines can stop, and columns refer to generated C++.
+
+**To debug the generated C++**, repeat the two build commands without `--source-map`. Set the breakpoint in `target/change.cpp` on the subtraction. For VS Code, duplicate **AirR · C++**, name it **C++ · change** and remove `preLaunchTask` so it uses your manually built executable.
 
 ## Debug the generated Rust
 
@@ -71,7 +102,7 @@ The vector grows from `[3, 1, 2]` to `[3, 1, 2, 3]`. For your own binary, use `c
 
 ## Stop in AirR source
 
-This optional workflow requires a build that lists `dap` in `airr --help` and `--lldb` in `airr build --help`. If either is missing, use the [Cargo export](#debug-the-generated-rust). The configurations below use a compiler built at `target/debug/airr`. Set both the task command and the adapter path to your compiler if it lives elsewhere.
+This optional Rust workflow requires a build that lists `dap` in `airr --help` and `--lldb` in `airr build --help`. If either is missing, [set AirR breakpoints through C++](#debug-airr-through-c) or [debug the Rust export](#debug-the-generated-rust). The configuration for this workflow uses a compiler built at `target/debug/airr`. Set both the task command and the adapter path to your compiler if it lives elsewhere.
 
 ```sh
 ./target/debug/airr dap --help
@@ -110,12 +141,22 @@ Open the checkout root as a folder. Merge the entries below into existing files 
 
 ### Launch configurations
 
-Save this as `.vscode/launch.json`. Build the two Rust examples above before launching them. The third configuration uses the optional AirR task below.
+Save this as `.vscode/launch.json`. The C++ configuration uses LLVM's adapter directly. Build the two Rust examples above before launching them. The last configuration uses the optional AirR adapter.
 
 ```json
 {
     "version": "0.2.0",
     "configurations": [
+        {
+            "name": "AirR · C++",
+            "type": "lldb-dap",
+            "request": "launch",
+            "debugAdapterExecutable": "/usr/bin/lldb-dap-23",
+            "preLaunchTask": "Compile AirR C++ for LLDB",
+            "program": "${workspaceFolder}/target/change",
+            "cwd": "${workspaceFolder}",
+            "disableASLR": false
+        },
         {
             "name": "Rust · change",
             "type": "lldb-dap",
@@ -155,14 +196,34 @@ Save this as `.vscode/launch.json`. Build the two Rust examples above before lau
 
 For the Rust file saved by `--lldb`, duplicate **Rust · change**, give it a new name, set `program` to `${workspaceFolder}/target/airr-lldb-change` and remove `sourcePath`. Open the adjacent `.lldb.rs` file to set breakpoints. For an ordinary Cargo binary, adapt **Rust · tour** by changing `program` to your executable.
 
-### Optional AirR task
+### Build tasks
 
-Save this as `.vscode/tasks.json`. VS Code runs the [pre-launch task](https://code.visualstudio.com/docs/debugtest/debugging-configuration) only for **AirR · current file**. `debugAdapterArgs` starts `airr dap`. Put arguments for your program in `args` in the launch configuration.
+Save this as `.vscode/tasks.json`. **AirR · C++** generates and compiles the change example in sequence. To debug a different script, change the input path in the first task. **AirR · current file** uses the last task and starts `airr dap` through `debugAdapterArgs`.
 
 ```json
 {
     "version": "2.0.0",
     "tasks": [
+        {
+            "label": "Generate AirR C++ for LLDB",
+            "type": "process",
+            "command": "${workspaceFolder}/target/release/airr",
+            "args": [
+                "build", "examples/basics/change.airr", "--emit=cpp",
+                "--source-map", "-o", "target/change.cpp"
+            ],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": []
+        },
+        {
+            "label": "Compile AirR C++ for LLDB",
+            "type": "process",
+            "dependsOn": "Generate AirR C++ for LLDB",
+            "command": "c++",
+            "args": ["-std=c++20", "-g", "-O0", "target/change.cpp", "-o", "target/change"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": "$gcc"
+        },
         {
             "label": "Build current AirR file for LLDB",
             "type": "process",
@@ -178,7 +239,7 @@ Save this as `.vscode/tasks.json`. VS Code runs the [pre-launch task](https://co
 }
 ```
 
-If VS Code won't let you set breakpoints in `.airr` files, allow breakpoints in all file types for this workspace in `.vscode/settings.json`.
+The AirR extension enables breakpoints in `.airr` files. If you have an older version, you can enable them for this workspace in `.vscode/settings.json`.
 
 ```json
 {

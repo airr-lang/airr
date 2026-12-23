@@ -42,7 +42,7 @@ print(bill(price = 12, units = units)?)
 #[test]
 fn invoice() {
     assert_eq(units, 8)
-    assert_eq(bill(8), Ok(96))
+    assert_eq(bill(8)?, 96)
 }
 ```
 
@@ -65,7 +65,7 @@ The test reports `test sales.invoice ... ok` and `1 passed`. The top-level bindi
 
 - `vec![3, 1, 2, 3]` also has a shorter spelling, `c(3, 1, 2, 3)`. Filtering yields three **orders** but the fold sums eight **units**.
 - `bill(8)` uses the default price. At the other call site, named arguments use `=` and can appear in the opposite order from the parameters.
-- The multiplication can overflow. `raises OverflowError` makes that failure part of the return type. The script propagates it with `?` and the test checks the result directly.
+- The multiplication can overflow. `raises OverflowError` makes that failure part of the return type. Both calls use `?` to propagate an error. On success, the test compares the amount with `96`.
 
 Change `>= 2` to `> 2`. The script now prints `6` and `72`. The test catches the missing two-unit order. Restore the inclusive threshold.
 

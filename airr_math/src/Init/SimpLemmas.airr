@@ -1,5 +1,18 @@
 use crate::Init::Core::ReflBEq
 
+#[cfg(feature = "mathlib")]
+pub proof fn iff_congr(implicit p₁: Prop, implicit p₂: Prop, implicit q₁: Prop, implicit q₂: Prop)
+    requires h₁: p₁ <-> p₂
+    requires h₂: q₁ <-> q₂
+    ensures (p₁ <-> q₁) <-> (p₂ <-> q₂)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(Iff::trans(Iff::symm(h₁), Iff::trans(h, h₂)))
+    intro(k)
+    exact(Iff::trans(h₁, Iff::trans(k, Iff::symm(h₂))))
+}
+
 pub proof fn beq_self_eq_true<A: ReflBEq>(x: A)
     ensures A::beq(x, x) == Bool::true
 by { exact(A::rfl(x)) }

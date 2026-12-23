@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod conversion;
+pub mod nvfp4;
+mod products;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 pub enum Format {
@@ -45,6 +47,11 @@ pub enum Op {
     Sub,
     Mul,
     Div,
+    /// One rounding after the exact product and addition. Kept distinct
+    /// from Add(Mul(...), ...) even with identical operands.
+    Fma,
+    /// Flush the result of the operand to a signed zero if subnormal.
+    Ftz,
     MaxPropagateNan,
     MinPropagateNan,
     // These are ordered device intrinsics. Congruence checks their inputs,
@@ -252,8 +259,8 @@ impl Target {
                         && end - start <= width
                 }
                 (
-                    Neg | Abs | Ceil | Floor | Exp | Exp2 | Log | Log2 | Sqrt | Rsqrt | Sin | Cos
-                    | Tanh,
+                    Ftz | Neg | Abs | Ceil | Floor | Exp | Exp2 | Log | Log2 | Sqrt | Rsqrt | Sin
+                    | Cos | Tanh,
                     &[a],
                 ) => ty(a) == F32 && out == F32,
                 (Lt | Le | Gt | Ge | Eq | Ne, &[a, b]) => {
@@ -325,6 +332,7 @@ impl Target {
                 (Add | Sub | Mul | Div | MaxPropagateNan | MinPropagateNan, &[a, b]) => {
                     ty(a) == F32 && ty(b) == F32 && out == F32
                 }
+                (Fma, &[a, b, c]) => [a, b, c].into_iter().all(|i| ty(i) == F32) && out == F32,
                 (Widen, &[a]) if out == F32 && !matches!(ty(a), F32 | Mask) => {
                     formats.insert(ty(a));
                     true

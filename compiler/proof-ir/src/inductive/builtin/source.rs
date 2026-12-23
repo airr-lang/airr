@@ -84,6 +84,9 @@ fn proofs(mut source: &'static str, names: &str) -> Result<Vec<Claim<'static>>> 
 
 fn resolve(calls: &mut [ProofCall], names: &BTreeMap<String, String>) {
     for call in calls {
+        if let StepKind::LetBy { steps, .. } = &mut call.kind {
+            resolve(steps, names);
+        }
         if let StepKind::Split(split) = &mut call.kind {
             for branch in &mut split.branches {
                 resolve(&mut branch.steps, names);
@@ -103,6 +106,7 @@ fn resolve(calls: &mut [ProofCall], names: &BTreeMap<String, String>) {
         ) {
             call.kind = StepKind::Context {
                 optional: false,
+                search: None,
                 lemmas: vec![],
                 instances: vec![],
                 polynomial: false,
@@ -195,6 +199,42 @@ impl Batch {
 }
 
 const AUX: &str = "AirR.Init.Nat";
+
+// Elaborate only when the group is requested, after all its fields have
+// been declared. Keep the existing arena indices: the enclosing telescope
+// and its operator bindings are still live when this batch returns.
+pub(super) fn group_laws(env: Pending, mul: bool) -> Result<Pending> {
+    let mut batch = Batch::new(env);
+    let (scope, assoc, units, cancel, laws) = if mul {
+        (
+            "AirR.Init.Group",
+            "mul_assoc",
+            "mul_one one_mul left_inv_eq_right_inv",
+            "inv_mul_cancel mul_inv_cancel mul_inv_cancel_left",
+            "inv_eq_of_mul inv_inv mul_inv_rev",
+        )
+    } else {
+        (
+            "AirR.Init.AddGroup",
+            "add_assoc",
+            "add_zero zero_add left_neg_eq_right_neg",
+            "neg_add_cancel add_neg_cancel add_neg_cancel_left",
+            "neg_eq_of_add neg_neg neg_add_rev",
+        )
+    };
+    batch.add(scope, math!("Mathlib/Algebra/Group/Semigroup"), assoc)?;
+    batch.add(scope, math!("Mathlib/Algebra/Group/Monoid"), units)?;
+    batch.add(scope, math!("Mathlib/Algebra/Group/Defs"), cancel)?;
+    batch.add(scope, include_str!("source/group.airr"), laws)?;
+    for (_, claim) in &mut batch.items {
+        for (_, domain) in &mut claim.binders {
+            if domain[0].imported_class().is_some() {
+                ensure!(domain[0].bind_native_class(), "unknown group instance");
+            }
+        }
+    }
+    Pending::from_foundation(batch.seed, &batch.items, tactic::run)
+}
 
 pub(super) fn arithmetic(mut env: Pending, layer: LibraryLayer) -> Result<Pending> {
     use LibraryLayer::*;

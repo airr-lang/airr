@@ -12,7 +12,7 @@ pub(crate) mod queues;
 
 pub(crate) const API: &str = include_str!("js.airr");
 
-pub(crate) fn interface<'a>(project: &Project<'a>) -> Result<SourceFile<'a>, Diagnostic> {
+pub(crate) fn interface_source() -> String {
     let mut source = String::new();
     for line in API.lines() {
         source.push_str(line);
@@ -21,8 +21,17 @@ pub(crate) fn interface<'a>(project: &Project<'a>) -> Result<SourceFile<'a>, Dia
         }
         source.push('\n');
     }
-    let mut file = parser::parse_from_line(project.keep_source(source), 1, &project.cfg, false)
-        .map_err(|e| e.diagnostic)?;
+    source
+}
+
+pub(crate) fn interface<'a>(project: &Project<'a>) -> Result<SourceFile<'a>, Diagnostic> {
+    let mut file = parser::parse_from_line(
+        project.keep_source(interface_source()),
+        1,
+        &project.cfg,
+        false,
+    )
+    .map_err(|e| e.diagnostic)?;
     for handle in &mut file.structs {
         debug_assert!(super::opaque::Js::named(handle.name).is_some());
         handle.private_fields.push(0);

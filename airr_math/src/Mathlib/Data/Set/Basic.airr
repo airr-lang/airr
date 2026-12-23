@@ -199,6 +199,113 @@ pub mod Nonempty {
         intro(x, hx)
         exact(Exists::intro(x, ht(x, hx)))
     }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn exists_const<α: Type(_)>(implicit s: Set<α>, h: exists |x: α| member(x, s), implicit p: Prop)
+        ensures (exists |x: α| (member(x, s) && p)) <-> p
+    by {
+        apply(Exists::elim, h)
+        intro(x, hx)
+        apply(Iff::intro)
+        intro(h1)
+        apply(Exists::elim, h1)
+        intro(y, hy)
+        exact(And::right(hy))
+        intro(k)
+        exact(Exists::intro(x, And::intro(hx, k)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn forall_const<α: Type(_)>(implicit s: Set<α>, h: exists |x: α| member(x, s), implicit p: Prop)
+        ensures (forall |x: α| (member(x, s) -> p)) <-> p
+    by {
+        apply(Exists::elim, h)
+        intro(x, hx)
+        apply(Iff::intro)
+        intro(h1)
+        exact(h1(x, hx))
+        intro(k, y, hy)
+        exact(k)
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn inl<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires hs: Set::Nonempty(s)
+        ensures Set::Nonempty(union(s, t))
+    by {
+        apply(Exists::elim, hs)
+        intro(x, hx)
+        exact(Exists::intro(x, Or::inl(hx)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn inr<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires ht: Set::Nonempty(t)
+        ensures Set::Nonempty(union(s, t))
+    by {
+        apply(Exists::elim, ht)
+        intro(x, hx)
+        exact(Exists::intro(x, Or::inr(hx)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires h: Set::Nonempty(inter(s, t))
+        ensures Set::Nonempty(s)
+    by {
+        apply(Exists::elim, h)
+        intro(x, hx)
+        exact(Exists::intro(x, And::left(hx)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn ne_empty<α: Type(_)>(implicit s: Set<α>)
+        requires arg: Set::Nonempty(s)
+        ensures !(s == Set::empty)
+    by {
+        intro(h)
+        rw(h, at = arg)
+        apply(Exists::elim, arg)
+        intro(x, hx)
+        exact(hx)
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn not_subset_empty<α: Type(_)>(implicit s: Set<α>)
+        requires arg: Set::Nonempty(s)
+        ensures !subset(s, Set::empty)
+    by {
+        intro(h)
+        apply(Exists::elim, arg)
+        intro(x, hx)
+        exact(h(x, hx))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn of_sdiff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires h: Set::Nonempty(diff(s, t))
+        ensures Set::Nonempty(s)
+    by {
+        apply(Exists::elim, h)
+        intro(x, hx)
+        exact(Exists::intro(x, And::left(hx)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn right<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires h: Set::Nonempty(inter(s, t))
+        ensures Set::Nonempty(t)
+    by {
+        apply(Exists::elim, h)
+        intro(x, hx)
+        exact(Exists::intro(x, And::right(hx)))
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn of_diff<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+        requires h: Set::Nonempty(diff(s, t))
+        ensures Set::Nonempty(s)
+    by { exact(of_sdiff(h)) }
 }
 
 pub mod Subset {
@@ -492,4 +599,135 @@ pub proof fn mem_of_eq_of_mem<α: Type(_)>(implicit x: α, implicit y: α, impli
 by {
     rw(hx)
     exact(h)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_union_of_subset_left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    requires h: subset(s, t)
+    ensures forall |u: Set<α>| subset(s, union(t, u))
+by {
+    intro(u, x, hx)
+    exact(Or::inl(h(x, hx)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_union_of_subset_right<α: Type(_)>(implicit s: Set<α>, implicit u: Set<α>)
+    requires h: subset(s, u)
+    ensures forall |t: Set<α>| subset(s, union(t, u))
+by {
+    intro(t, x, hx)
+    exact(Or::inr(h(x, hx)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn forall_mem_empty<α: Type(_)>(implicit p: fn(α) -> Prop)
+    ensures (forall |x: α| (member(x, Set::empty) -> p(x))) <-> True
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(True::intro)
+    intro(k, x, hx)
+    exact(False::elim(hx))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_nonempty_iff_exists_left<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures Set::Nonempty(inter(s, t)) <-> (exists |a: α| (member(a, s) && member(a, t)))
+by {
+    exact(Iff::rfl)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn inter_nonempty_iff_exists_right<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures Set::Nonempty(inter(s, t)) <-> (exists |x: α| (member(x, t) && member(x, s)))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, h)
+    intro(x, hx)
+    exact(Exists::intro(x, And::intro(And::right(hx), And::left(hx))))
+    intro(k)
+    apply(Exists::elim, k)
+    intro(y, hy)
+    exact(Exists::intro(y, And::intro(And::right(hy), And::left(hy))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn not_nonempty_empty<α: Type(_)>()
+    ensures !(exists |x: α| member(x, Set::empty))
+by {
+    intro(h)
+    apply(Exists::elim, h)
+    intro(x, hx)
+    exact(hx)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn union_nonempty<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>)
+    ensures Set::Nonempty(union(s, t)) <-> (Set::Nonempty(s) || Set::Nonempty(t))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, h)
+    intro(x, hx)
+    apply(Or::elim, hx)
+    intro(hit)
+    exact(Or::inl(Exists::intro(x, hit)))
+    intro(hit1)
+    exact(Or::inr(Exists::intro(x, hit1)))
+    intro(k)
+    apply(Or::elim, k)
+    intro(w)
+    apply(Exists::elim, w)
+    intro(z, hz)
+    exact(Exists::intro(z, Or::inl(hz)))
+    intro(w1)
+    apply(Exists::elim, w1)
+    intro(z1, hz1)
+    exact(Exists::intro(z1, Or::inr(hz1)))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_powerset<α: Type(_)>(implicit x: Set<α>, implicit s: Set<α>)
+    requires h: subset(x, s)
+    ensures member(x, powerset(s))
+by { exact(h) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn sep_subset_ofPred<α: Type(_)>(s: Set<α>, p: fn(α) -> Prop)
+    ensures subset(inter(s, Set::ofPred(p)), Set::ofPred(p))
+by {
+    intro(x, hx)
+    exact(And::right(hx))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn subset_of_mem_powerset<α: Type(_)>(implicit x: Set<α>, implicit s: Set<α>)
+    requires h: member(x, powerset(s))
+    ensures subset(x, s)
+by { exact(h) }
+
+#[cfg(feature = "mathlib")]
+pub mod Polymorphic {
+    pub proof fn subset_inter<α: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit r: Set<α>)
+        requires rs: subset(r, s)
+        requires rt: subset(r, t)
+        ensures subset(r, inter(s, t))
+    by {
+        intro(x, hx)
+        exact(And::intro(rs(x, hx), rt(x, hx)))
+    }
+
+    pub proof fn union_subset_union<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<α>, implicit t₂: Set<α>)
+        requires h₁: subset(s₁, s₂)
+        requires h₂: subset(t₁, t₂)
+        ensures subset(union(s₁, t₁), union(s₂, t₂))
+    by {
+        intro(x, hx)
+        apply(Or::elim, hx)
+        intro(left)
+        exact(Or::inl(h₁(x, left)))
+        intro(right)
+        exact(Or::inr(h₂(x, right)))
+    }
 }

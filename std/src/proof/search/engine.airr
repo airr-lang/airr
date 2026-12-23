@@ -1,0 +1,302 @@
+# A bounded best-first search over the whole queue of premises of one goal.
+use crate::proof::rules::{Rule, rule, safe}
+use crate::proof::search::Config
+use crate::proof::tactic::trivial
+
+const fn enabled(mut ctx: ProofContext, term: Expr, removed: Vec<Expr>)
+    -> Result<Null, ProofError> {
+    for (i in 0..length(removed)) {
+        if ctx.same_rule(term, removed[i])? { return ctx.fail("erased rule") }
+    }
+    Ok(NULL)
+}
+
+const fn finish(mut ctx: ProofContext, removed: Vec<Expr>) -> Result<Null, ProofError> {
+    # Avoid a full kernel conversion for every nonmatching local on every
+    # branch. Keep the more expensive trivial check as a final fallback.
+    locals := ctx.get_lctx()?
+    for (i in 0..length(locals)) {
+        h := locals[i].term()
+        if ctx.same_target(locals[i].ty())? && enabled(mut ctx, h, removed).is_ok() &&
+            ctx.close_main_goal(h).is_ok() {
+            return Ok(NULL)
+        }
+    }
+    truth := ctx.lemma("True::intro")?
+    if enabled(mut ctx, truth, removed).is_ok() && ctx.apply_inferred(truth).is_ok() {
+        return Ok(NULL)
+    }
+    let (a, b) = ctx.get_main_target()?.as_eq()?
+    if !ctx.same_term(a, b)? { return ctx.fail("different sides") }
+    ctx.close_main_goal(ctx.mk_eq_refl(a)?)
+}
+
+pub const fn run(mut ctx: ProofContext, rules: Vec<Rule<Expr>>, cfg: Config)
+    -> Result<Null, ProofError> {
+    if cfg.max_depth < 0 || cfg.max_depth > 64 || cfg.max_nodes < 1 || cfg.max_nodes > 1024 ||
+        cfg.max_attempts < 0 || cfg.max_attempts > 4096 ||
+        cfg.max_time_ms < 0 || cfg.max_bytes < 0 {
+        return ctx.fail("invalid search limits")
+    }
+    removed: Vec<Expr> := vec![]
+    for (i in 0..length(rules)) {
+        r := rules[i]
+        if r.penalty < 0 || r.penalty > 10000 { return ctx.fail("invalid rule penalty") }
+        if r.erased { removed.push(r.term) }
+    }
+    ctx.search_tree(prepare, cfg.max_nodes, cfg.max_attempts, cfg.max_time_ms,
+        cfg.max_bytes, rules, removed, cfg)
+}
+
+# Only split fixed conclusions into independent searches. Premises sharing
+# an inference variable must stay together in the same backtracking queue.
+const fn prepare(mut ctx: ProofContext, rules: Vec<Rule<Expr>>, removed: Vec<Expr>, cfg: Config)
+    -> Result<Null, ProofError> {
+    # A norm rule may match the entire pair or equivalence. Give it a
+    # chance before a safe introduction would hide that pattern.
+    rewrites: Vec<Rule<Expr>> := vec![]
+    for (i in 0..length(rules)) {
+        r := rules[i]
+        if r.rewrite && enabled(mut ctx, r.term, removed).is_ok() { rewrites.push(r) }
+    }
+    if length(rewrites) > 0 {
+        normalize(mut ctx, rewrites, removed, cfg)?
+        if length(ctx.get_unsolved_goals()?) == 0 { return Ok(NULL) }
+    }
+    pending := ctx.get_unsolved_goals()?
+    if length(pending) > 1 {
+        # A guard and its rewritten conclusion can become separate case
+        # trees only after every shared inference variable is fixed.
+        independent := true
+        for (i in 0..length(pending)) {
+            if ctx.has_mvars(ctx.get_target(pending[i])?)? {
+                independent = false
+                break
+            }
+        }
+        if independent { return Ok(NULL) }
+    }
+    goal := ctx.get_main_target()?
+    if length(pending) == 1 && !ctx.has_mvars(goal)? {
+        if finish(mut ctx, removed).is_ok() { return Ok(NULL) }
+        if cfg.cases && enabled(mut ctx, ctx.lemma("Or::elim")?, removed).is_ok() {
+            hs := ctx.get_lctx()?
+            for (i in 0..length(hs)) {
+                let (partial, q) = match ctx.as_app(hs[i].ty()) {
+                    Ok(pair) => pair,
+                    Err(_) => { next },
+                }
+                let (head, p) = match ctx.as_app(partial) {
+                    Ok(pair) => pair,
+                    Err(_) => { next },
+                }
+                if let Ok(name) = ctx.const_name(head) {
+                    if name == "Or" && enabled(mut ctx, hs[i].term(), removed).is_ok() {
+                        # Each child introduces one side. This also skips
+                        # redundant splits when a side is already known.
+                        known := false
+                        for (j in 0..length(hs)) {
+                            if enabled(mut ctx, hs[j].term(), removed).is_ok() &&
+                                (ctx.same_term(p, hs[j].ty())? ||
+                                 ctx.same_term(q, hs[j].ty())?) {
+                                known = true
+                                break
+                            }
+                        }
+                        if known { next }
+                        elim := ctx.mk_const("Or::elim")?
+                        step := ctx.mk_app(ctx.mk_app(ctx.mk_app(elim, p)?, q)?, goal)?
+                        return ctx.apply_inferred(ctx.mk_app(step, hs[i].term())?)
+                    }
+                }
+            }
+        }
+        if cfg.constructors {
+            for (intro in c(ctx.lemma("And::intro")?, ctx.lemma("Iff::intro")?)) {
+                if enabled(mut ctx, intro, removed).is_ok() && ctx.apply_inferred(intro).is_ok() {
+                    return Ok(NULL)
+                }
+            }
+        }
+    }
+    search(mut ctx, rules, rewrites, removed, cfg)
+}
+
+# Normalization and safe steps are deterministic. Leave all choices that can
+# assign a shared metavariable to the queue, including matching hypotheses.
+const fn normalize(mut ctx: ProofContext, eager: Vec<Rule<Expr>>, removed: Vec<Expr>, cfg: Config)
+    -> Result<Null, ProofError> {
+    history: Vec<SavedState> := vec![]
+    for (pass in 0..64) {
+        if length(ctx.get_unsolved_goals()?) == 0 { return Ok(NULL) }
+        target := ctx.get_main_target()?
+        open := ctx.has_mvars(target)?
+        if !open && finish(mut ctx, removed).is_ok() { next }
+        if open { return Ok(NULL) }
+        if cfg.simp && ctx.simplify()? { next }
+        # A supplied solver must close the focused goal. Failed or partial
+        # attempts discard their assignments before trying the next solver.
+        if ctx.try_solvers().is_ok() { next }
+        for (i in 0..length(history)) {
+            if ctx.same_goals(history[i])? { return ctx.fail("normalization cycle") }
+        }
+        history.push(ctx.save_state()?)
+        changed := false
+        for (i in 0..length(eager)) {
+            current := eager[i]
+            if current.rewrite {
+                # A global rule may be inapplicable at this type or universe.
+                changed = match ctx.simp_rule(current.term) {
+                    Ok(result) => result,
+                    Err(_) => false,
+                }
+            } else {
+                changed = ctx.apply_inferred(current.term).is_ok()
+            }
+            if changed { break }
+        }
+        # A premise can match a local only after unfolding. Try conversion
+        # once at the fixed point, including inside a backtracking branch.
+        if !changed && length(removed) == 0 && trivial(mut ctx).is_ok() { next }
+        if !changed { return Ok(NULL) }
+    }
+    ctx.fail("normalization exhausted 64 steps")
+}
+
+const fn step(mut ctx: ProofContext, r: Rule<Expr>) -> Result<Null, ProofError> {
+    if !r.rewrite { return ctx.apply_inferred(r.term) }
+    if ctx.simp_rule(r.term)? { return Ok(NULL) }
+    ctx.fail("rewrite did not match")
+}
+
+const fn search(mut ctx: ProofContext, extra: Vec<Rule<Expr>>, rewrites: Vec<Rule<Expr>>,
+    removed: Vec<Expr>, cfg: Config) -> Result<Null, ProofError> {
+    eager := rewrites
+    facts: Vec<Rule<Expr>> := vec![]
+    choices: Vec<Rule<Expr>> := vec![]
+    configured: Vec<Expr> := vec![]
+    for (i in 0..length(extra)) {
+        configured.push(extra[i].term)
+    }
+    if cfg.constructors {
+        pair := ctx.lemma("And::intro")?
+        if enabled(mut ctx, pair, configured).is_ok() { eager.push(safe(pair)) }
+        for (side in c(ctx.lemma("Or::inl")?, ctx.lemma("Or::inr")?)) {
+            if enabled(mut ctx, side, configured).is_ok() { choices.push(rule(side, 10)) }
+        }
+    }
+    if cfg.cases {
+        absurd := ctx.lemma("False::elim")?
+        if enabled(mut ctx, absurd, configured).is_ok() { choices.push(rule(absurd, 25)) }
+    }
+    for (i in 0..length(extra)) {
+        r := extra[i]
+        if !r.rewrite && !r.erased && enabled(mut ctx, r.term, removed).is_ok() {
+            if r.penalty == 0 {
+                eager.push(r)
+            } else {
+                choices.push(r)
+                if cfg.simp && ctx.is_simp_rule(r.term)? {
+                    choices.push(Rule { term: r.term, penalty: r.penalty, rewrite: true, erased: false })
+                }
+            }
+        }
+    }
+    # Even an atomic hypothesis can bind the middle index of a transitivity
+    # rule. Keep every possible binding available until all premises close.
+    locals := ctx.get_lctx()?
+    premises: Vec<Expr> := vec![]
+    types: Vec<Expr> := vec![]
+    for (i in 0..length(locals)) {
+        h := locals[i]
+        if !enabled(mut ctx, h.term(), removed).is_ok() { next }
+        # A supplied application overrides its default priority.
+        if enabled(mut ctx, h.term(), configured).is_ok() {
+            match ctx.forall_domain(h.ty()) {
+                Ok(_) => {
+                    if cfg.local_rules { choices.push(rule(h.term(), 10)) }
+                },
+                Err(_) => { facts.push(rule(h.term(), 1)) },
+            }
+            if cfg.simp && ctx.is_simp_rule(h.term())? {
+                # Conditional rewrites are alternatives, so failed guards
+                # never commit the search to the rewritten conclusion.
+                choices.push(Rule { term: h.term(), penalty: 5, rewrite: true, erased: false })
+            }
+        }
+        if cfg.cases {
+            premises.push(h.term())
+            types.push(h.ty())
+        }
+    }
+    # Project both sides, including nested conjunctions. Only a strictly
+    # smaller subformula is put back on the work list.
+    pos := 0
+    while pos < length(premises) {
+        term := premises[pos]
+        ty := types[pos]
+        pos = pos.wrapping_add(1)
+        let (partial, q) = match ctx.as_app(ty) {
+            Ok(pair) => pair,
+            Err(_) => { next },
+        }
+        let (head, p) = match ctx.as_app(partial) {
+            Ok(pair) => pair,
+            Err(_) => { next },
+        }
+        name := match ctx.const_name(head) {
+            Ok(name) => name,
+            Err(_) => { next },
+        }
+        if name != "And" && name != "Iff" { next }
+        for (left in c(true, false)) {
+            project := if name == "And" {
+                if left { ctx.lemma("And::left")? } else { ctx.lemma("And::right")? }
+            } else {
+                if left { ctx.lemma("Iff::mp")? } else { ctx.lemma("Iff::mpr")? }
+            }
+            if !enabled(mut ctx, project, removed).is_ok() { next }
+            f := ctx.mk_app(ctx.mk_app(project, p)?, q)?
+            proof := ctx.mk_app(f, term)?
+            choices.push(rule(proof, 1))
+            if name == "And" {
+                premises.push(proof)
+                types.push(if left { p } else { q })
+            }
+        }
+    }
+    # Closed goals have already tried every local fact in finish.
+    skip := length(facts)
+    for (i in 0..length(choices)) { facts.push(choices[i]) }
+    choices = facts
+    normalize(mut ctx, eager, removed, cfg)?
+    if length(ctx.get_unsolved_goals()?) == 0 { return Ok(NULL) }
+    terms: Vec<Expr> := vec![]
+    flags: Vec<bool> := vec![]
+    costs: Vec<i64> := vec![]
+    for (i in 0..length(choices)) {
+        terms.push(choices[i].term)
+        flags.push(choices[i].rewrite)
+        costs.push(choices[i].penalty)
+    }
+    initial_goal := ctx.save_state()?
+    # Each live node contributes one edge to a stable minimum heap.
+    # Only successful steps enqueue a child. Resuming the next edge
+    # discards all speculative assignments from a failed step.
+    ctx.index_rules(terms, flags, skip, costs, cfg.max_depth)?
+    advance := true
+    while true {
+        choice := ctx.next_rule(advance)?
+        if choice < 0 {
+            ctx.restore(initial_goal)?
+            if choice == -2 { return ctx.fail("search depth limit reached") }
+            return ctx.fail("no applicable rules can finish the proof")
+        }
+        advance = false
+        if !step(mut ctx, choices[choice]).is_ok() { next }
+        if !normalize(mut ctx, eager, removed, cfg).is_ok() { next }
+        if length(ctx.get_unsolved_goals()?) == 0 { return Ok(NULL) }
+        advance = true
+    }
+    ctx.fail("no applicable rules can finish the proof")
+}

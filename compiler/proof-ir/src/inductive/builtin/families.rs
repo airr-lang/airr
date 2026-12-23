@@ -2,7 +2,15 @@
 //! recursor, minor premises and computation rules from the same fields.
 use super::*;
 
+mod action;
+mod algebra;
+mod bounds;
 mod cursor;
+mod group;
+mod lattice;
+mod mixin;
+mod monoid;
+mod preorder;
 mod queue;
 mod ranges;
 mod uint64;

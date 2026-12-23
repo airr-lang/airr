@@ -148,6 +148,13 @@ impl<'a> Tokens<'_, 'a> {
             if inferred && matches!(self.text, "Type" | "Sort") {
                 binders.push((param, self.type_parameter(&mut sorts)?));
                 params.insert(param, Parameter::Sort);
+            } else if !inferred
+                && !instance
+                && matches!(self.text, "forall" | "exists")
+                && !self.bound.contains(self.text)
+            {
+                general = true;
+                binders.push((param, self.proposition(None)?));
             } else if instance {
                 let class = classes.len();
                 classes.push(self.path()?);
@@ -179,7 +186,8 @@ impl<'a> Tokens<'_, 'a> {
             self.bound.insert(h);
         }
         self.expect("ensures")?;
-        let conclusion = self.proposition(None)?;
+        let mut conclusion = self.conclusion(true)?;
+        self.check_proposition(&mut conclusion, None)?;
         let (evidence, evidence_token, consumed) = self.claim_evidence()?;
 
         // An imported class witness still uses the dedicated instance selector.
@@ -357,6 +365,20 @@ impl<'a> Tokens<'_, 'a> {
             self.expect(")")?;
             self.expect("->")?;
         }
+        if inputs != 0 && self.take("Prop") {
+            // Use the ordinary predicate binder for fn(A) -> Prop. Later
+            // Subtype<p> domains recover their carrier from this binder.
+            if inputs == 1 && parts[0].text == ProofPath::FUNCTION {
+                parts[0] = ProofPath::predicate(parts[0].token, 1);
+                return Ok((parts, None));
+            }
+            parts.push(ProofPath {
+                text: "Prop".into(),
+                token: self.next - 1,
+                arity: 0,
+            });
+            return Ok((parts, None));
+        }
         let result = self.name()?;
         let start = parts.len();
         let Some(output) = self.sort_domain(params, &locals, result, &mut parts, 0)? else {
@@ -404,6 +426,10 @@ impl<'a> Tokens<'_, 'a> {
         depth: usize,
     ) -> Result<Option<usize>> {
         let token = self.marked;
+        if name == "Subtype" && self.take("<") {
+            parts.extend(self.subtype_domain(token)?);
+            return Ok(None);
+        }
         if name == "Range" && !params.contains_key(name) {
             parts.push(ProofPath {
                 text: ProofPath::RANGE.into(),

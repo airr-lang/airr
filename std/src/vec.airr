@@ -12,6 +12,7 @@ pub trait VecExt<T> {
     fn is_empty(ref self) -> bool
     fn clear(mut self) -> Null
     fn push(mut self, value: T) -> Null
+    fn insert(mut self, index: i64, value: T) -> bool
     fn pop(mut self) -> Option<T>
 }
 
@@ -27,6 +28,19 @@ impl<T> VecExt<T> for Vec<T> {
     fn push(mut self, value: T) -> Null {
         self = append(self, value)
         NULL
+    }
+
+    # Invalid indices leave the vector intact.
+    fn insert(mut self, index: i64, value: T) -> bool {
+        i := length(self)
+        if index < 0 || index > i { return false }
+        self = append(self, value)
+        while i > index {
+            j := i.wrapping_sub(1)
+            self.swap(i, j)
+            i = j
+        }
+        true
     }
 
     fn pop(mut self) -> Option<T> {

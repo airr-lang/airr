@@ -6,6 +6,49 @@ use super::{
 };
 use crate::{modules::TraitId, parser::Access};
 
+// Literal typing, loop write discovery and verification must agree on
+// the vector being changed, including when the index itself has a read.
+pub(super) struct ElementWrite<'a> {
+    pub base: &'a str,
+    pub field: Option<&'a str>,
+    pub index: &'a [(Expr<'a>, Position)],
+    pub site: Position,
+}
+
+impl Statement<'_> {
+    pub(super) fn element_write(&self) -> Option<ElementWrite<'_>> {
+        let [
+            (Expr::Name(base), _),
+            target @ ..,
+            (Expr::Index { range: false }, site),
+        ] = self.destination.as_slice()
+        else {
+            return None;
+        };
+        let (field, index) = match target {
+            [(Expr::IndexBase(1), _), index @ ..] => (None, index),
+            [(Expr::Field(field), _), (Expr::IndexBase(2), _), index @ ..] => (Some(*field), index),
+            _ => return None,
+        };
+        Some(ElementWrite {
+            base,
+            field,
+            index,
+            site: *site,
+        })
+    }
+}
+
+impl ElementWrite<'_> {
+    pub(super) fn element_type(&self, base: &Ty) -> Option<Ty> {
+        let vector = match self.field {
+            Some(name) => &base.fields()?.iter().find(|f| f.name == name)?.ty,
+            None => base,
+        };
+        vector.vector_element()
+    }
+}
+
 impl<'a> Compiler<'_, 'a> {
     // Keep projection and range checks off the recursive expression stack.
     pub(super) fn read_subscript(

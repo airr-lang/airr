@@ -1,0 +1,807 @@
+pub proof fn eqOn_comm<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x)) <-> (forall |implicit x: α| member(x, s) -> f₂(x) == f₁(x))
+by {
+    apply(Iff::intro)
+    intro(h, x, hx)
+    exact(Eq::symm(h(hx)))
+    intro(k, y, hy)
+    exact(Eq::symm(k(hy)))
+}
+
+pub proof fn eqOn_empty<α: Type(_), β: Type(_)>(f₁: fn(α) -> β, f₂: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, Set::empty) -> f₁(x) == f₂(x))
+by {
+    intro(x, hx)
+    exact(False::elim(hx))
+}
+
+pub proof fn eqOn_refl<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> f(x) == f(x))
+by {
+    intro(arg, arg1)
+    exact(Eq::refl(f(arg)))
+}
+
+pub proof fn eqOn_singleton<α: Type(_), β: Type(_)>(implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit a: α)
+    ensures (forall |implicit x: α| member(x, singleton(a)) -> f₁(x) == f₂(x)) <-> (f₁(a) == f₂(a))
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(Eq::refl(a)))
+    intro(k, x, hx)
+    rw(hx)
+    exact(k)
+}
+
+pub proof fn injOn_empty<α: Type(_), β: Type(_)>(f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, Set::empty) -> (forall |implicit y: α| member(y, Set::empty) -> f(x) == f(y) -> x == y))
+by {
+    intro(x, hx)
+    exact(False::elim(hx))
+}
+
+pub proof fn injOn_of_injective<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, h: forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y, implicit s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+by {
+    intro(x, hx, y, hy, e)
+    exact(h(e))
+}
+
+pub proof fn injOn_id<α: Type(_)>(s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> x == y -> x == y))
+by {
+    intro(x, hx, y, hy, e)
+    exact(e)
+}
+
+pub proof fn injOn_singleton<α: Type(_), β: Type(_)>(f: fn(α) -> β, a: α)
+    ensures (forall |implicit x: α| member(x, singleton(a)) -> (forall |implicit y: α| member(y, singleton(a)) -> f(x) == f(y) -> x == y))
+by {
+    intro(x, hx, y, hy, e)
+    exact(Eq::trans(hx, Eq::symm(hy)))
+}
+
+pub proof fn injOn_univ<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, Set::univ(α)) -> (forall |implicit y: α| member(y, Set::univ(α)) -> f(x) == f(y) -> x == y)) <-> (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+by {
+    apply(Iff::intro)
+    intro(h, u, v, eq)
+    exact(h(True::intro, True::intro, eq))
+    intro(k, x, hx, y, hy, e)
+    exact(k(e))
+}
+
+pub proof fn mapsTo_empty<α: Type(_), β: Type(_)>(f: fn(α) -> β, t: Set<β>)
+    ensures (forall |implicit x: α| member(x, Set::empty) -> member(f(x), t))
+by {
+    intro(x, hx)
+    exact(False::elim(hx))
+}
+
+pub proof fn mapsTo_id<α: Type(_)>(s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> member(x, s))
+by {
+    intro(x, hx)
+    exact(hx)
+}
+
+pub proof fn mapsTo_iff_image_subset<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), t)) <-> subset(image(f, s), t)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(y, hit)
+    apply(Exists::elim, hit)
+    intro(i, pair)
+    rw(And::right(pair).symm())
+    exact(h(And::left(pair)))
+    intro(k, x, hx)
+    exact(k(f(x), Exists::intro(x, And::intro(hx, Eq::refl(f(x))))))
+}
+
+pub proof fn mapsTo_iff_subset_preimage<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), t)) <-> subset(s, inverse_image(f, t))
+by { exact(Iff::rfl) }
+
+pub proof fn mapsTo_image_iff<α: Type(_), β: Type(_), γ: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α, implicit s: Set<γ>, implicit t: Set<β>)
+    ensures (forall |implicit x: α| member(x, image(g, s)) -> member(f(x), t)) <-> (forall |implicit x: γ| member(x, s) -> member(f(g(x)), t))
+by {
+    apply(Iff::intro)
+    intro(h, x, hx)
+    exact(h(Exists::intro(x, And::intro(hx, Eq::refl(g(x))))))
+    intro(k)
+    intro(y, hit)
+    apply(Exists::elim, hit)
+    intro(i, pair)
+    rw(And::right(pair).symm())
+    exact(k(And::left(pair)))
+}
+
+pub proof fn mapsTo_inter<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), inter(t₁, t₂))) <-> ((forall |implicit x: α| member(x, s) -> member(f(x), t₁)) && (forall |implicit x: α| member(x, s) -> member(f(x), t₂)))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    intro(x, hx)
+    exact(And::left(h(hx)))
+    intro(y, hy)
+    exact(And::right(h(hy)))
+    intro(k, z, hz)
+    exact(And::intro(And::left(k)(hz), And::right(k)(hz)))
+}
+
+pub proof fn mapsTo_range<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), Set::range(f)))
+by {
+    intro(x, hx)
+    exact(Exists::intro(x, Eq::refl(f(x))))
+}
+
+pub proof fn mapsTo_singleton<α: Type(_), β: Type(_)>(implicit t: Set<β>, implicit f: fn(α) -> β, implicit x: α)
+    ensures (forall |implicit x1: α| member(x1, singleton(x)) -> member(f(x1), t)) <-> member(f(x), t)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(Eq::refl(x)))
+    intro(k, x1, hx)
+    rw(hx)
+    exact(k)
+}
+
+pub proof fn mapsTo_union<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+    ensures (forall |implicit x: α| member(x, union(s₁, s₂)) -> member(f(x), t)) <-> ((forall |implicit x: α| member(x, s₁) -> member(f(x), t)) && (forall |implicit x: α| member(x, s₂) -> member(f(x), t)))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    intro(x, hx)
+    exact(h(Or::inl(hx)))
+    intro(y, hy)
+    exact(h(Or::inr(hy)))
+    intro(k, z, hz)
+    apply(Or::elim, hz)
+    intro(left)
+    exact(And::left(k)(left))
+    intro(right)
+    exact(And::right(k)(right))
+}
+
+pub proof fn mapsTo_univ<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), Set::univ(β)))
+by {
+    intro(arg, arg1)
+    exact(True::intro)
+}
+
+pub proof fn surjOn_empty<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures subset(Set::empty, image(f, s))
+by {
+    intro(x, hx)
+    exact(False::elim(hx))
+}
+
+pub proof fn surjOn_image<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures subset(image(f, s), image(f, s))
+by {
+    intro(x, hx)
+    exact(hx)
+}
+
+pub mod EqOn {
+    pub proof fn symm<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β)
+        requires h: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s) -> f₂(x) == f₁(x))
+    by {
+        intro(arg, hx)
+        exact(Eq::symm(h(hx)))
+    }
+
+    pub proof fn comp_left<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit g: fn(β) -> γ)
+        requires h: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s) -> g(f₁(x)) == g(f₂(x)))
+    by {
+        intro(arg, ha)
+        exact(congrArg(g, h(ha)))
+    }
+
+    pub proof fn comp_right<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit g₁: fn(β) -> γ, implicit g₂: fn(β) -> γ)
+        requires hg: (forall |implicit x: β| member(x, t) -> g₁(x) == g₂(x))
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> g₁(f(x)) == g₂(f(x)))
+    by {
+        intro(arg, ha)
+        exact(hg(hf(ha)))
+    }
+
+    pub proof fn eq_of_mem<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit a: α)
+        requires h: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        requires ha: member(a, s)
+        ensures f₁(a) == f₂(a)
+    by { exact(h(ha)) }
+
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β)
+        requires hs: subset(s₁, s₂)
+        requires hf: (forall |implicit x: α| member(x, s₂) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s₁) -> f₁(x) == f₂(x))
+    by {
+        intro(arg, hx)
+        exact(hf(hs(arg, hx)))
+    }
+
+    pub proof fn trans<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit f₃: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        requires h₂: (forall |implicit x: α| member(x, s) -> f₂(x) == f₃(x))
+        ensures (forall |implicit x: α| member(x, s) -> f₁(x) == f₃(x))
+    by {
+        intro(arg, hx)
+        exact(Eq::trans(h₁(hx), h₂(hx)))
+    }
+
+    pub proof fn cancel_left<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit g: fn(β) -> γ)
+        requires h: (forall |implicit x: α| member(x, s) -> g(f₁(x)) == g(f₂(x)))
+        requires hg: (forall |implicit x: β| member(x, t) -> (forall |implicit y: β| member(y, t) -> g(x) == g(y) -> x == y))
+        requires hf₁: (forall |implicit x: α| member(x, s) -> member(f₁(x), t))
+        requires hf₂: (forall |implicit x: α| member(x, s) -> member(f₂(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+    by {
+        intro(arg, ha)
+        exact(hg(hf₁(ha), hf₂(ha), h(ha)))
+    }
+
+    pub proof fn mapsTo_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β)
+        requires H: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s) -> member(f₁(x), t)) <-> (forall |implicit x: α| member(x, s) -> member(f₂(x), t))
+    by {
+        apply(Iff::intro)
+        intro(h)
+        exact(super::MapsTo::congr(h, H))
+        intro(h1)
+        exact(super::MapsTo::congr(h1, symm(H)))
+    }
+}
+
+pub mod Function {
+    pub mod Injective {
+        pub proof fn injOn<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, h: forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y, implicit s: Set<α>)
+            ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        by {
+            intro(x, hx, y, hy, e)
+            exact(h(e))
+        }
+
+        pub proof fn bijOn_image<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β)
+            requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+            ensures ((forall |implicit x: α| member(x, s) -> member(f(x), image(f, s))) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(image(f, s), image(f, s))))
+        by { exact(crate::Mathlib::Data::Set::Function::InjOn::bijOn_image(injOn(hf))) }
+    }
+
+    pub mod LeftInverse {
+        pub proof fn leftInvOn<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+            requires h: (forall |x: β| f(g(x)) == x)
+            ensures forall |s: Set<β>| (forall |implicit x: β| member(x, s) -> f(g(x)) == x)
+        by {
+            intro(s, x, hx)
+            exact(h(x))
+        }
+    }
+
+    pub mod RightInverse {
+        pub proof fn rightInvOn<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+            requires h: (forall |x: α| g(f(x)) == x)
+            ensures forall |s: Set<α>| (forall |implicit x: α| member(x, s) -> g(f(x)) == x)
+        by {
+            intro(s, x, hx)
+            exact(h(x))
+        }
+    }
+}
+
+pub mod MapsTo {
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires hf: (forall |implicit x: α| member(x, s₁) -> member(f(x), t₁))
+        requires hs: subset(s₂, s₁)
+        requires ht: subset(t₁, t₂)
+        ensures (forall |implicit x: α| member(x, s₂) -> member(f(x), t₂))
+    by {
+        intro(arg, hx)
+        exact(ht(f(arg), hf(hs(arg, hx))))
+    }
+
+    pub proof fn inter<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s) -> member(f(x), t₁))
+        requires h₂: (forall |implicit x: α| member(x, s) -> member(f(x), t₂))
+        ensures (forall |implicit x: α| member(x, s) -> member(f(x), inter(t₁, t₂)))
+    by {
+        intro(arg, hx)
+        exact(And::intro(h₁(hx), h₂(hx)))
+    }
+
+    pub proof fn union_union<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s₁) -> member(f(x), t₁))
+        requires h₂: (forall |implicit x: α| member(x, s₂) -> member(f(x), t₂))
+        ensures (forall |implicit x: α| member(x, union(s₁, s₂)) -> member(f(x), union(t₁, t₂)))
+    by {
+        intro(x, hx)
+        apply(Or::elim, hx)
+        intro(left)
+        exact(Or::inl(h₁(left)))
+        intro(right)
+        exact(Or::inr(h₂(right)))
+    }
+
+    pub proof fn union<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s₁) -> member(f(x), t))
+        requires h₂: (forall |implicit x: α| member(x, s₂) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, union(s₁, s₂)) -> member(f(x), t))
+    by {
+        intro(x, hx)
+        apply(Or::elim, hx)
+        intro(left)
+        exact(h₁(left))
+        intro(right)
+        exact(h₂(right))
+    }
+
+    pub proof fn comp<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit p: Set<γ>, implicit f: fn(α) -> β, implicit g: fn(β) -> γ)
+        requires h₁: (forall |implicit x: β| member(x, t) -> member(g(x), p))
+        requires h₂: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> member(g(f(x)), p))
+    by {
+        intro(arg, h)
+        exact(h₁(h₂(h)))
+    }
+
+    pub proof fn comp_left<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, g: fn(β) -> γ)
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> member(g(f(x)), image(g, t)))
+    by {
+        intro(x, hx)
+        exact(Exists::intro(f(x), And::intro(hf(hx), Eq::refl(g(f(x))))))
+    }
+
+    pub proof fn congr<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s) -> member(f₁(x), t))
+        requires h: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s) -> member(f₂(x), t))
+    by {
+        intro(x, hx)
+        rw(h(hx).symm())
+        exact(h₁(hx))
+    }
+
+    pub proof fn image_subset<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures subset(image(f, s), t)
+    by {
+        intro(y, hit)
+        apply(Exists::elim, hit)
+        intro(i, pair)
+        rw(And::right(pair).symm())
+        exact(h(And::left(pair)))
+    }
+
+    pub proof fn inter_inter<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s₁) -> member(f(x), t₁))
+        requires h₂: (forall |implicit x: α| member(x, s₂) -> member(f(x), t₂))
+        ensures (forall |implicit x: α| member(x, inter(s₁, s₂)) -> member(f(x), inter(t₁, t₂)))
+    by {
+        intro(arg, hx)
+        exact(And::intro(h₁(And::left(hx)), h₂(And::right(hx))))
+    }
+
+    pub proof fn mono_left<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires hf: (forall |implicit x: α| member(x, s₁) -> member(f(x), t))
+        requires hs: subset(s₂, s₁)
+        ensures (forall |implicit x: α| member(x, s₂) -> member(f(x), t))
+    by {
+        intro(arg, hx)
+        exact(hf(hs(arg, hx)))
+    }
+
+    pub proof fn mono_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t₁))
+        requires ht: subset(t₁, t₂)
+        ensures (forall |implicit x: α| member(x, s) -> member(f(x), t₂))
+    by {
+        intro(arg, hx)
+        exact(ht(f(arg), hf(hx)))
+    }
+
+    pub proof fn nonempty<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        requires hs: Set::Nonempty(s)
+        ensures Set::Nonempty(t)
+    by {
+        apply(Exists::elim, hs)
+        intro(x, hx)
+        exact(Exists::intro(f(x), h(hx)))
+    }
+
+    pub proof fn subset_preimage<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures subset(s, inverse_image(f, t))
+    by { exact(hf) }
+}
+
+pub mod BijOn {
+    pub proof fn injOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+        ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+    by { exact(And::left(And::right(h))) }
+
+    pub proof fn mapsTo<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+        ensures (forall |implicit x: α| member(x, s) -> member(f(x), t))
+    by { exact(And::left(h)) }
+
+    pub proof fn mk<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h₁: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        requires h₂: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        requires h₃: subset(t, image(f, s))
+        ensures ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+    by { exact(And::intro(h₁, And::intro(h₂, h₃))) }
+
+    pub proof fn surjOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+        ensures subset(t, image(f, s))
+    by { exact(And::right(And::right(h))) }
+
+    pub proof fn subset_left<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit r: Set<α>)
+        requires hf: ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+        requires hrs: subset(r, s)
+        ensures ((forall |implicit x: α| member(x, r) -> member(f(x), image(f, r))) && ((forall |implicit x: α| member(x, r) -> (forall |implicit y: α| member(y, r) -> f(x) == f(y) -> x == y)) && subset(image(f, r), image(f, r))))
+    by { exact(super::InjOn::bijOn_image(super::InjOn::mono(hrs, injOn(hf)))) }
+
+    pub proof fn subset_range<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: ((forall |implicit x: α| member(x, s) -> member(f(x), t)) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(t, image(f, s))))
+        ensures subset(t, Set::range(f))
+    by { exact(super::SurjOn::subset_range(surjOn(h))) }
+}
+
+pub mod InjOn {
+    pub proof fn bijOn_image<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β)
+        requires h: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        ensures ((forall |implicit x: α| member(x, s) -> member(f(x), image(f, s))) && ((forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y)) && subset(image(f, s), image(f, s))))
+    by {
+        apply(And::intro)
+        intro(x, hx)
+        exact(Exists::intro(x, And::intro(hx, Eq::refl(f(x)))))
+        apply(And::intro)
+        exact(h)
+        intro(y, hy)
+        exact(hy)
+    }
+
+    pub proof fn comp<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit g: fn(β) -> γ)
+        requires hg: (forall |implicit x: β| member(x, t) -> (forall |implicit y: β| member(y, t) -> g(x) == g(y) -> x == y))
+        requires hf: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        requires h: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> g(f(x)) == g(f(y)) -> x == y))
+    by {
+        intro(arg, hx, arg1, hy, heq)
+        exact(hf(hx, hy, hg(h(hx), h(hy), heq)))
+    }
+
+    pub proof fn eq_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit x: α, implicit y: α)
+        requires h: (forall |implicit x1: α| member(x1, s) -> (forall |implicit y1: α| member(y1, s) -> f(x1) == f(y1) -> x1 == y1))
+        requires hx: member(x, s)
+        requires hy: member(y, s)
+        ensures (f(x) == f(y)) <-> (x == y)
+    by {
+        apply(Iff::intro)
+        exact(h(hx, hy))
+        intro(e)
+        rw(e)
+    }
+
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit f: fn(α) -> β)
+        requires h: subset(s₁, s₂)
+        requires ht: (forall |implicit x: α| member(x, s₂) -> (forall |implicit y: α| member(y, s₂) -> f(x) == f(y) -> x == y))
+        ensures (forall |implicit x: α| member(x, s₁) -> (forall |implicit y: α| member(y, s₁) -> f(x) == f(y) -> x == y))
+    by {
+        intro(arg, hx, arg1, hy, H)
+        exact(ht(h(arg, hx), h(arg1, hy), H))
+    }
+
+    pub proof fn of_comp<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit g: fn(β) -> γ)
+        requires h: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> g(f(x)) == g(f(y)) -> x == y))
+        ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+    by {
+        intro(x, hx, y, hy, e)
+        exact(h(hx, hy, congrArg(g, e)))
+    }
+
+    pub proof fn rightInvOn_of_leftInvOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires hf: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        requires arg1: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires h₁: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        requires h₂: (forall |implicit x: β| member(x, t) -> member(arg(x), s))
+        ensures (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+    by {
+        intro(arg2, h)
+        exact(hf(h₂(h₁(h)), h, arg1(h₁(h))))
+    }
+
+    pub proof fn mem_of_mem_image<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit f: fn(α) -> β, implicit x: α)
+        requires hf: (forall |implicit x1: α| member(x1, s) -> (forall |implicit y: α| member(y, s) -> f(x1) == f(y) -> x1 == y))
+        requires hs: subset(s₁, s)
+        requires h: member(x, s)
+        requires h₁: member(f(x), image(f, s₁))
+        ensures member(x, s₁)
+    by {
+        apply(Exists::elim, h₁)
+        intro(y, hy)
+        rw(hf(hs(y, And::left(hy)), h, And::right(hy)).symm())
+        exact(And::left(hy))
+    }
+
+    pub proof fn image_subset_image_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit s₂: Set<α>, implicit f: fn(α) -> β)
+        requires h: (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+        requires h₁: subset(s₁, s)
+        requires h₂: subset(s₂, s)
+        ensures subset(image(f, s₁), image(f, s₂)) <-> subset(s₁, s₂)
+    by {
+        apply(Iff::intro)
+        intro(h1, x, hx)
+        apply(Exists::elim, h1(f(x), Exists::intro(x, And::intro(hx, Eq::refl(f(x))))))
+        intro(y, hy)
+        rw(h(h₂(y, And::left(hy)), h₁(x, hx), And::right(hy)).symm())
+        exact(And::left(hy))
+        intro(k, z, hz)
+        apply(Exists::elim, hz)
+        intro(w, pair)
+        exact(Exists::intro(w, And::intro(k(w, And::left(pair)), And::right(pair))))
+    }
+
+    pub proof fn mem_image_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit f: fn(α) -> β, implicit x: α)
+        requires hf: (forall |implicit x1: α| member(x1, s) -> (forall |implicit y: α| member(y, s) -> f(x1) == f(y) -> x1 == y))
+        requires hs: subset(s₁, s)
+        requires hx: member(x, s)
+        ensures member(f(x), image(f, s₁)) <-> member(x, s₁)
+    by {
+        apply(Iff::intro)
+        intro(h)
+        apply(Exists::elim, h)
+        intro(y, hy)
+        rw(hf(hs(y, And::left(hy)), hx, And::right(hy)).symm())
+        exact(And::left(hy))
+        intro(k)
+        exact(Exists::intro(x, And::intro(k, Eq::refl(f(x)))))
+    }
+
+    pub proof fn ne_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit x: α, implicit y: α)
+        requires h: (forall |implicit x1: α| member(x1, s) -> (forall |implicit y1: α| member(y1, s) -> f(x1) == f(y1) -> x1 == y1))
+        requires hx: member(x, s)
+        requires hy: member(y, s)
+        ensures !(f(x) == f(y)) <-> !(x == y)
+    by {
+        apply(Iff::intro)
+        intro(h1, e)
+        exact(h1(congrArg(f, e)))
+        intro(k, d)
+        exact(k(h(hx, hy, d)))
+    }
+
+    pub proof fn ne<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit x: α, implicit y: α)
+        requires h: (forall |implicit x1: α| member(x1, s) -> (forall |implicit y1: α| member(y1, s) -> f(x1) == f(y1) -> x1 == y1))
+        requires hx: member(x, s)
+        requires hy: member(y, s)
+        requires arg: !(x == y)
+        ensures !(f(x) == f(y))
+    by {
+        intro(e)
+        exact(arg(h(hx, hy, e)))
+    }
+}
+
+pub mod SurjOn {
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>, implicit f: fn(α) -> β)
+        requires hs: subset(s₁, s₂)
+        requires ht: subset(t₁, t₂)
+        requires hf: subset(t₂, image(f, s₁))
+        ensures subset(t₁, image(f, s₂))
+    by {
+        intro(y, hy)
+        apply(Exists::elim, hf(y, ht(y, hy)))
+        intro(x, hx)
+        exact(Exists::intro(x, And::intro(hs(x, And::left(hx)), And::right(hx))))
+    }
+
+    pub proof fn subset_range<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        requires h: subset(t, image(f, s))
+        ensures subset(t, Set::range(f))
+    by {
+        intro(y, hy)
+        apply(Exists::elim, h(y, hy))
+        intro(x, pair)
+        exact(Exists::intro(x, And::right(pair)))
+    }
+}
+
+pub proof fn eqOn_of_leftInvOn_of_rightInvOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α, implicit arg1: fn(β) -> α)
+    requires h₁: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+    requires h₂: (forall |implicit x: β| member(x, t) -> f(arg1(x)) == x)
+    requires h: (forall |implicit x: β| member(x, t) -> member(arg1(x), s))
+    ensures (forall |implicit x: β| member(x, t) -> arg(x) == arg1(x))
+by {
+    intro(y, hy)
+    exact(Eq::trans(congrArg(arg, Eq::symm(h₂(hy))), h₁(h(hy))))
+}
+
+pub proof fn leftInvOn_id<α: Type(_)>(s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> x == x)
+by {
+    intro(x, hx)
+    exact(Eq::refl(x))
+}
+
+pub proof fn rightInvOn_id<α: Type(_)>(s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> x == x)
+by {
+    intro(x, hx)
+    exact(Eq::refl(x))
+}
+
+pub mod LeftInvOn {
+    pub proof fn comp<α: Type(_), β: Type(_), γ: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit g: fn(β) -> γ, implicit arg: fn(β) -> α, implicit arg1: fn(γ) -> β)
+        requires arg2: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        requires arg3: (forall |implicit x: β| member(x, t) -> arg1(g(x)) == x)
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures (forall |implicit x: α| member(x, s) -> arg(arg1(g(f(x)))) == x)
+    by {
+        intro(x, hx)
+        rw(arg3(hf(hx)))
+        exact(arg2(hx))
+    }
+
+    pub proof fn congr_left<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α, implicit arg1: fn(β) -> α, h₁: forall |implicit x: α| member(x, s) -> arg(f(x)) == x, implicit t: Set<β>)
+        requires arg2: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        requires heq: (forall |implicit x: β| member(x, t) -> arg(x) == arg1(x))
+        ensures (forall |implicit x: α| member(x, s) -> arg1(f(x)) == x)
+    by {
+        intro(x, hx)
+        rw(heq(arg2(hx)).symm())
+        exact(h₁(hx))
+    }
+
+    pub proof fn congr_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h₁: (forall |implicit x: α| member(x, s) -> arg(f₁(x)) == x)
+        requires heq: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: α| member(x, s) -> arg(f₂(x)) == x)
+    by {
+        intro(x, hx)
+        rw(heq(hx).symm())
+        exact(h₁(hx))
+    }
+
+    pub proof fn eq<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α, h: forall |implicit x: α| member(x, s) -> arg(f(x)) == x, implicit x: α)
+        requires hx: member(x, s)
+        ensures arg(f(x)) == x
+    by { exact(h(hx)) }
+
+    pub proof fn eqOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        ensures (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+    by { exact(h) }
+
+    pub proof fn injOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+    by {
+        intro(x₁, h₁, x₂, h₂, heq)
+        exact(Eq::trans(Eq::trans(Eq::symm(h(h₁)), congrArg(arg, heq)), h(h₂)))
+    }
+
+    pub proof fn mapsTo<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        requires hf: subset(t, image(f, s))
+        ensures (forall |implicit x: β| member(x, t) -> member(arg(x), s))
+    by {
+        intro(x, hx)
+        apply(Exists::elim, hf(x, hx))
+        intro(y, pair)
+        rw(And::right(pair).symm(), h(And::left(pair)))
+        exact(And::left(pair))
+    }
+
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires hf: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        requires ht: subset(s₁, s)
+        ensures (forall |implicit x: α| member(x, s₁) -> arg(f(x)) == x)
+    by {
+        intro(x, hx)
+        exact(hf(ht(x, hx)))
+    }
+
+    pub proof fn surjOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: α| member(x, s) -> arg(f(x)) == x)
+        requires hf: (forall |implicit x: α| member(x, s) -> member(f(x), t))
+        ensures subset(s, image(arg, t))
+    by {
+        intro(x, hx)
+        exact(Exists::intro(f(x), And::intro(hf(hx), h(hx))))
+    }
+}
+
+pub mod RightInvOn {
+    pub proof fn comp<α: Type(_), β: Type(_), γ: Type(_)>(implicit t: Set<β>, implicit p: Set<γ>, implicit f: fn(α) -> β, implicit g: fn(β) -> γ, implicit arg: fn(β) -> α, implicit arg1: fn(γ) -> β)
+        requires hf: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires hg: (forall |implicit x: γ| member(x, p) -> g(arg1(x)) == x)
+        requires arg2: (forall |implicit x: γ| member(x, p) -> member(arg1(x), t))
+        ensures (forall |implicit x: γ| member(x, p) -> g(f(arg(arg1(x)))) == x)
+    by {
+        intro(x, hx)
+        rw(hf(arg2(hx)))
+        exact(hg(hx))
+    }
+
+    pub proof fn congr_left<α: Type(_), β: Type(_)>(implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α, implicit arg1: fn(β) -> α)
+        requires h₁: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires heq: (forall |implicit x: β| member(x, t) -> arg(x) == arg1(x))
+        ensures (forall |implicit x: β| member(x, t) -> f(arg1(x)) == x)
+    by {
+        intro(x, hx)
+        rw(heq(hx).symm())
+        exact(h₁(hx))
+    }
+
+    pub proof fn congr_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f₁: fn(α) -> β, implicit f₂: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h₁: (forall |implicit x: β| member(x, t) -> f₁(arg(x)) == x)
+        requires hg: (forall |implicit x: β| member(x, t) -> member(arg(x), s))
+        requires heq: (forall |implicit x: α| member(x, s) -> f₁(x) == f₂(x))
+        ensures (forall |implicit x: β| member(x, t) -> f₂(arg(x)) == x)
+    by {
+        intro(x, hx)
+        rw(heq(hg(hx)).symm())
+        exact(h₁(hx))
+    }
+
+    pub proof fn eq<α: Type(_), β: Type(_)>(implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α, h: forall |implicit x: β| member(x, t) -> f(arg(x)) == x, implicit y: β)
+        requires hy: member(y, t)
+        ensures f(arg(y)) == y
+    by { exact(h(hy)) }
+
+    pub proof fn eqOn<α: Type(_), β: Type(_)>(implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        ensures (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+    by { exact(h) }
+
+    pub proof fn mapsTo<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires h: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires hf: subset(s, image(arg, t))
+        ensures (forall |implicit x: α| member(x, s) -> member(f(x), t))
+    by {
+        intro(x, hx)
+        apply(Exists::elim, hf(x, hx))
+        intro(y, pair)
+        rw(And::right(pair).symm(), h(And::left(pair)))
+        exact(And::left(pair))
+    }
+
+    pub proof fn mono<α: Type(_), β: Type(_)>(implicit t: Set<β>, implicit t₁: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires hf: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires ht: subset(t₁, t)
+        ensures (forall |implicit x: β| member(x, t₁) -> f(arg(x)) == x)
+    by {
+        intro(x, hx)
+        exact(hf(ht(x, hx)))
+    }
+
+    pub proof fn surjOn<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β, implicit arg: fn(β) -> α)
+        requires hf: (forall |implicit x: β| member(x, t) -> f(arg(x)) == x)
+        requires arg1: (forall |implicit x: β| member(x, t) -> member(arg(x), s))
+        ensures subset(t, image(f, s))
+    by {
+        intro(x, hx)
+        exact(Exists::intro(arg(x), And::intro(arg1(hx), hf(hx))))
+    }
+}
+
+pub proof fn injOn_of_eq_iff_eq<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, s: Set<α>)
+    requires h: (forall |x: α| (forall |y: α| ((f(x) == f(y)) <-> (x == y))))
+    ensures (forall |implicit x: α| member(x, s) -> (forall |implicit y: α| member(y, s) -> f(x) == f(y) -> x == y))
+by {
+    intro(x, arg, y, arg1)
+    exact(Iff::mp(h(x, y)))
+}

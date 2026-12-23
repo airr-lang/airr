@@ -1,12 +1,13 @@
 //! An algebraic parent contributes one set of operations and one block
 //! of laws, even when a diamond reaches it through several parents.
-use super::{Item, Project, TraitId, operations::Forward, static_operations};
+use super::{Item, Project, TraitId, observations, operations::Forward, static_operations};
 use crate::parser::{Function, Trait};
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct Algebra<'p, 'a> {
     pub methods: Vec<&'p Function<'a>>,
+    pub item: bool,
     pub forwards: HashMap<&'a str, Forward<'a>>,
     pub blocks: Vec<(TraitId, &'p Trait<'a>)>,
     pub distance: HashMap<TraitId, usize>,
@@ -17,6 +18,7 @@ impl<'a> Project<'a> {
         let mut active = HashSet::new();
         let mut parents = HashMap::new();
         let mut order = vec![];
+        let mut item = false;
         let mut stack = vec![(root, false)];
         while let Some((id, exit)) = stack.pop() {
             if exit {
@@ -32,12 +34,23 @@ impl<'a> Project<'a> {
             // A proof can also take just an operation, such as One or Mul.
             // The telescope checks its static signature and adds no evidence.
             ensure!(
-                (!tr.parents.is_empty() || static_operations(tr))
-                    && tr.parameters.is_empty()
-                    && tr.associated.is_empty(),
+                (!tr.parents.is_empty()
+                    || static_operations(tr)
+                    || observations(tr)
+                    || super::equality_schema(tr))
+                    && tr.parameters.is_empty(),
                 "expected an algebraic trait with static operations, got {}",
                 tr.name
             );
+            if !tr.associated.is_empty() {
+                ensure!(
+                    observations(tr) && tr.has_single_item(),
+                    "expected a single associated value type Item on a read-only trait, got {}",
+                    tr.name
+                );
+                ensure!(!item, "conflicting associated type Item");
+                item = true;
+            }
             active.insert(id);
             stack.push((id, true));
             let mut direct = HashSet::new();
@@ -58,6 +71,9 @@ impl<'a> Project<'a> {
         }
 
         let mut names = HashSet::new();
+        if item {
+            names.insert("Item".to_owned());
+        }
         let mut methods = vec![];
         let mut blocks = vec![];
         let mut forwards = HashMap::new();
@@ -79,7 +95,9 @@ impl<'a> Project<'a> {
                 );
             }
             for method in &tr.methods {
-                if method.provided {
+                // A verified getter remains a separate operation because
+                // its default body can be overridden by the selected impl.
+                if method.provided && !super::read_operation(method) {
                     let forward = Forward::check(tr, &method.function)?;
                     forwards.insert(method.function.name, forward);
                 } else {
@@ -92,6 +110,7 @@ impl<'a> Project<'a> {
         }
         Ok(Algebra {
             methods,
+            item,
             forwards,
             blocks,
             distance,

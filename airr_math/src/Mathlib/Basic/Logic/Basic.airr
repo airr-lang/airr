@@ -23,3 +23,72 @@ pub mod Imp {
         exact(reverse(right, left))
     }
 }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ne_of_eq_of_ne<α: Sort(_)>(implicit a: α, implicit b: α, implicit c: α)
+    requires h₁: a == b
+    requires h₂: !(b == c)
+    ensures !(a == c)
+by { rw(h₁) exact(h₂) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn ne_of_ne_of_eq<α: Sort(_)>(implicit a: α, implicit b: α, implicit c: α)
+    requires h₁: !(a == b)
+    requires h₂: b == c
+    ensures !(a == c)
+by { rw(h₂.symm()) exact(h₁) }
+
+#[cfg(feature = "mathlib")]
+pub mod Eq {
+    pub proof fn trans_ne<α: Sort(_)>(implicit a: α, implicit b: α, implicit c: α)
+        requires h₁: a == b
+        requires h₂: !(b == c)
+        ensures !(a == c)
+    by { exact(super::ne_of_eq_of_ne(h₁, h₂)) }
+}
+
+#[cfg(feature = "mathlib")]
+pub mod Iff {
+    pub proof fn and(implicit a: Prop, implicit c: Prop, implicit b: Prop, implicit d: Prop)
+        requires h₁: a <-> c
+        requires h₂: b <-> d
+        ensures (a && b) <-> (c && d)
+    by { exact(crate::Init::PropLemmas::and_congr(h₁, h₂)) }
+
+    pub proof fn iff(implicit p₁: Prop, implicit p₂: Prop, implicit q₁: Prop, implicit q₂: Prop)
+        requires h₁: p₁ <-> p₂
+        requires h₂: q₁ <-> q₂
+        ensures (p₁ <-> q₁) <-> (p₂ <-> q₂)
+    by { exact(crate::Init::SimpLemmas::iff_congr(h₁, h₂)) }
+
+    pub proof fn imp(implicit a: Prop, implicit b: Prop, implicit c: Prop, implicit d: Prop)
+        requires h₁: a <-> c
+        requires h₂: b <-> d
+        ensures (a -> b) <-> (c -> d)
+    by { exact(crate::Init::Core::imp_congr(h₁, h₂)) }
+
+    pub proof fn not(implicit a: Prop, implicit b: Prop)
+        requires h: a <-> b
+        ensures !a <-> !b
+    by { exact(crate::Init::Core::not_congr(h)) }
+
+    pub proof fn ne<α: Sort(_), β: Sort(_)>(implicit a: α, implicit b: α, implicit c: β, implicit d: β)
+        requires arg: (a == b) <-> (c == d)
+        ensures !(a == b) <-> !(c == d)
+    by { exact(not(arg)) }
+
+    pub proof fn or(implicit a: Prop, implicit c: Prop, implicit b: Prop, implicit d: Prop)
+        requires h₁: a <-> c
+        requires h₂: b <-> d
+        ensures (a || b) <-> (c || d)
+    by { exact(crate::Init::PropLemmas::or_congr(h₁, h₂)) }
+}
+
+#[cfg(feature = "mathlib")]
+pub mod Ne {
+    pub proof fn trans_eq<α: Sort(_)>(implicit a: α, implicit b: α, implicit c: α)
+        requires h₁: !(a == b)
+        requires h₂: b == c
+        ensures !(a == c)
+    by { exact(super::ne_of_ne_of_eq(h₁, h₂)) }
+}

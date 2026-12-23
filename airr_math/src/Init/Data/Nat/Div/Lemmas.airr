@@ -1,9 +1,40 @@
 use crate::Init::Data::Nat::Basic::{
     add_assoc, add_lt_add, mul_add, mul_assoc, mul_comm, mul_le_mul_left, mul_one, succ_le_of_lt
 }
-use crate::Init::Data::Nat::Div::Basic::div_mod_of_split
-use crate::Init::Data::Nat::Lemmas::{block_index, div_mod_unique, exists_eq_add_of_le, lt_of_add_lt_add_left}
+use crate::Init::Data::Nat::Div::Basic::{div_mod_of_split, div_mul_le_self, le_div_iff_mul_le}
+use crate::Init::Data::Nat::Lemmas::{
+    block_index, div_mod_unique, exists_eq_add_of_le, lt_of_add_lt_add_left, mul_pos
+}
+use crate::Init::Prelude::le_antisymm
 use crate::Lean::Meta::Tactic::Assert::have_eq
+
+# Dividing the quotient by k scales the original divisor by k.
+pub proof fn quotient_scale(a: Nat, d: Nat, k: Nat)
+    requires pos_d: 0 < d
+    requires pos_k: 0 < k
+    ensures (a / d) / k == a / (k * d)
+by {
+    both: 0 < k * d := by { exact(mul_pos(pos_k, pos_d)) }
+    apply(le_antisymm)
+    apply(Iff::mpr(le_div_iff_mul_le(both)))
+    rw(mul_assoc(a / d / k, k, d).symm())
+    exact(Iff::mp(le_div_iff_mul_le(pos_d), div_mul_le_self(a / d, k)))
+    apply(Iff::mpr(le_div_iff_mul_le(pos_k)))
+    apply(Iff::mpr(le_div_iff_mul_le(pos_d)))
+    rw(mul_assoc(a / (k * d), k, d))
+    exact(div_mul_le_self(a, k * d))
+}
+
+# Keep both divisors explicit so callers can use their existing names.
+pub proof fn quotient_digit(a: Nat, d: Nat, dnext: Nat, k: Nat)
+    requires scale: dnext == k * d
+    requires pos_d: 0 < d
+    requires pos_k: 0 < k
+    ensures a / d == k * (a / dnext) + (a / d) % k
+by {
+    rw(scale, quotient_scale(a, d, k, pos_d, pos_k).symm())
+    exact(Nat::div_add_mod(a / d, k).symm())
+}
 
 # A row of width cols occupies exactly one block.
 pub proof fn row_major_lt(rows: Nat, cols: Nat, row: Nat, col: Nat)

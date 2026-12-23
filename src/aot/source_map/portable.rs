@@ -31,6 +31,15 @@ fn vlq(out: &mut String, delta: i64) {
 }
 
 impl Locations {
+    #[cfg(all(feature = "lsp", feature = "ts"))]
+    pub(crate) fn preview_lines(&self, file: &str) -> Vec<(usize, usize, usize)> {
+        self.points
+            .iter()
+            .filter(|(_, origin)| origin.file == file)
+            .map(|(&(line, _), origin)| (line, origin.pos.line, origin.pos.column))
+            .collect()
+    }
+
     #[cfg(feature = "ts")]
     pub(crate) fn original(&self, line: usize, column: usize) -> Option<String> {
         let (&(_, start), origin) = self.points.range((line, 0)..=(line, column)).next_back()?;

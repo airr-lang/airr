@@ -7,6 +7,7 @@ pub(super) fn build(m: &mut Terms, layer: LibraryLayer) -> Result<()> {
     use LibraryLayer::*;
     if layer >= Logic {
         proofs::truth(m);
+        logic::projections(m)?;
         m.signature("True.rec", 0, &["?motive", "t", "intro", "t"])?;
     }
     if layer >= Order {

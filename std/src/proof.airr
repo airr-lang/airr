@@ -2,6 +2,11 @@ pub mod seq
 pub mod order
 pub mod iter
 pub mod bytes
+pub mod rules
+pub mod search
+pub mod tactic
+
+pub use crate::proof::search::{aesop, aesop_with}
 
 # Return the first local hypothesis whose type matches the goal.
 pub const fn find_assumption(goal: Goal) -> Option<Expr> {

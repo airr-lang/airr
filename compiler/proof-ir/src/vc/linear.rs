@@ -6,7 +6,9 @@ use super::*;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod hints;
+pub(super) mod cuts;
+pub(super) mod hints;
+pub(super) mod polynomial;
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Row {

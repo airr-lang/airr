@@ -62,6 +62,11 @@ pub(crate) struct Constants {
     values: RefCell<HashMap<Key, Value>>,
     resolving: RefCell<Vec<Key>>,
     active: RefCell<Vec<(usize, Position)>>,
+    // At most one checked standard strategy per source project.
+    search_program: RefCell<Option<proof::SearchProgram>>,
+    // Contract checking may need a theorem before the declaration pass.
+    // Only the current project's kernel solutions can cross that boundary.
+    contract_theorems: RefCell<HashMap<Key, Box<airr_proof_ir::Solution>>>,
     #[cfg(feature = "compiler")]
     compiled: RefCell<compiled::Cache>,
     pending: RefCell<Vec<Pending>>,
@@ -508,7 +513,7 @@ fn scalar_operator(op: &Operator) -> bool {
         Add | Sub | Mul | Div | Rem | WrappingAdd | WrappingSub | WrappingMul
         | SaturatingInteger(_) | BitAnd | BitOr | BitXor | BitNot | ShiftLeft | ShiftRight
         | LeadingZeros | TrailingZeros | ScalarCast(_) | Eq | Ne | Lt | Le | Gt | Ge
-        | Not | Neg | Pos
+        | Not | Neg | Pos | IsNan | IsFinite
     )
 }
 
@@ -1081,6 +1086,7 @@ fn apply(
                     Ty::U8 => Value::U8(bits as u8),
                     Ty::Usize => Value::Usize(bits as usize),
                     Ty::RustNumber(crate::value::RustNumber::U64) => Value::U64(bits),
+                    Ty::RustNumber(crate::value::RustNumber::U16) => Value::U16(bits as u16),
                     Ty::RustNumber(crate::value::RustNumber::U32) => Value::U32(bits as u32),
                     _ => return Err(unsupported(step)),
                 },
@@ -1089,7 +1095,13 @@ fn apply(
         return Ok(match (op, lhs) {
             (Not, Value::Bool(b)) => Value::Bool(!b),
             (Pos, x) => x.clone(),
+            (IsNan | IsFinite, Value::I64(_)) => Value::Bool(*op == IsFinite),
+            (IsNan, Value::F32(n)) => Value::Bool(f32::from_bits(*n).is_nan()),
+            (IsNan, Value::F64(n)) => Value::Bool(f64::from_bits(*n).is_nan()),
+            (IsFinite, Value::F32(n)) => Value::Bool(f32::from_bits(*n).is_finite()),
+            (IsFinite, Value::F64(n)) => Value::Bool(f64::from_bits(*n).is_finite()),
             (Neg, Value::I64(n)) => Value::I64(n.checked_neg().ok_or_else(overflow)?),
+            (Neg, Value::F32(n)) => Value::F32((-f32::from_bits(*n)).to_bits()),
             (Neg, Value::F64(n)) => Value::F64((-f64::from_bits(*n)).to_bits()),
             (Capture(i), Value::Closure(_, fields)) => fields.0[*i].clone(),
             (Field(name), Value::Struct(ty, fields)) => {
@@ -1129,6 +1141,7 @@ fn apply(
             Value::I64(n) => Value::I64(shift!(n)),
             Value::Usize(n) => Value::Usize(shift!(n)),
             Value::U64(n) => Value::U64(shift!(n)),
+            Value::U16(n) => Value::U16(shift!(n)),
             Value::U32(n) => Value::U32(shift!(n)),
             Value::U8(n) => Value::U8(shift!(n)),
             _ => return Err(unsupported(step)),
@@ -1193,12 +1206,22 @@ fn apply(
         (Value::I32(a), Value::I32(b)) => comparison(compare(op, a, b))?,
         (Value::Isize(a), Value::Isize(b)) => comparison(compare(op, a, b))?,
         (Value::I128(a), Value::I128(b)) => comparison(compare(op, a.signed(), b.signed()))?,
-        (Value::U16(a), Value::U16(b)) => comparison(compare(op, a, b))?,
         (Value::U128(a), Value::U128(b)) => comparison(compare(op, a.bits(), b.bits()))?,
         (Value::F32(a), Value::F32(b)) => {
-            comparison(compare(op, f32::from_bits(*a), f32::from_bits(*b)))?
+            let (a, b) = (f32::from_bits(*a), f32::from_bits(*b));
+            Value::F32(
+                match op {
+                    Add => a + b,
+                    Sub => a - b,
+                    Mul => a * b,
+                    Div => a / b,
+                    _ => return comparison(compare(op, a, b)),
+                }
+                .to_bits(),
+            )
         }
         (Value::U8(a), Value::U8(b)) => Value::U8(integer!(*a, *b, Value::U8)),
+        (Value::U16(a), Value::U16(b)) => Value::U16(integer!(*a, *b, Value::U16)),
         (Value::U32(a), Value::U32(b)) => Value::U32(integer!(*a, *b, Value::U32)),
         (Value::U64(a), Value::U64(b)) => Value::U64(integer!(*a, *b, Value::U64)),
         (Value::Char(a), Value::Char(b)) => comparison(compare(op, a.0, b.0))?,

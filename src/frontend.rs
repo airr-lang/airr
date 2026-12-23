@@ -1,4 +1,4 @@
-//! Check, run, test or translate one AirR script with the embedded libraries.
+//! Check, run, test or translate AirR source with the embedded libraries.
 //! The caller owns the source and receives diagnostics without any terminal I/O.
 use crate::{
     cfg::Cfg,
@@ -9,6 +9,8 @@ use crate::{
 };
 
 pub(crate) const ENTRY: &str = "main.airr";
+#[cfg(feature = "compiler")]
+pub use crate::aot::export_strict_proofs;
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, serde::Serialize)]

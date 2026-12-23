@@ -1,0 +1,32 @@
+# The two instances in Mathlib.Algebra.Group.Defs use the same proof.
+proof fn inv_eq_of_mul<G: Type(_)>(instance inst: Group<G>, implicit a b: G)
+    requires h: a * b == 1
+    ensures inv(a) == b
+by { exact(left_inv_eq_right_inv(inv_mul_cancel(a), h)) }
+
+proof fn inv_inv<G: Type(_)>(instance inst: Group<G>, a: G)
+    ensures inv(inv(a)) == a
+by { exact(inv_eq_of_mul(inv_mul_cancel(a))) }
+
+proof fn mul_inv_rev<G: Type(_)>(instance inst: Group<G>, a b: G)
+    ensures inv(a * b) == inv(b) * inv(a)
+by {
+    apply(inv_eq_of_mul)
+    rw(mul_assoc, mul_inv_cancel_left, mul_inv_cancel)
+}
+
+proof fn neg_eq_of_add<G: Type(_)>(instance inst: AddGroup<G>, implicit a b: G)
+    requires h: a + b == 0
+    ensures -a == b
+by { exact(left_neg_eq_right_neg(neg_add_cancel(a), h)) }
+
+proof fn neg_neg<G: Type(_)>(instance inst: AddGroup<G>, a: G)
+    ensures -(-a) == a
+by { exact(neg_eq_of_add(neg_add_cancel(a))) }
+
+proof fn neg_add_rev<G: Type(_)>(instance inst: AddGroup<G>, a b: G)
+    ensures -(a + b) == -b + -a
+by {
+    apply(neg_eq_of_add)
+    rw(add_assoc, add_neg_cancel_left, add_neg_cancel)
+}

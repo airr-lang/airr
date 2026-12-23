@@ -1,0 +1,58 @@
+# Public search API. The proof engine is only needed during refinement.
+mod engine
+use crate::proof::rules::{Rule, rule, erase, norm}
+
+pub struct Config {
+    pub max_depth: i64,
+    pub max_attempts: i64,
+    pub max_nodes: i64,
+    pub max_time_ms: i64,
+    pub max_bytes: i64,
+    pub simp: bool,
+    pub constructors: bool,
+    pub cases: bool,
+    pub local_rules: bool,
+}
+
+pub const fn defaults() -> Config {
+    Config {
+        max_depth: 12, max_attempts: 128, max_nodes: 64,
+        max_time_ms: 10000, max_bytes: 67108864,
+        simp: true, constructors: true, cases: true, local_rules: true,
+    }
+}
+
+pub const fn aesop(mut ctx: ProofContext, extra: Vec<Expr>) -> Result<Null, ProofError> {
+    cfg := defaults()
+    cfg.max_depth = ctx.search_option("max_depth", cfg.max_depth)?
+    cfg.max_nodes = ctx.search_option("max_nodes", cfg.max_nodes)?
+    cfg.max_attempts = ctx.search_option("max_attempts", cfg.max_attempts)?
+    cfg.max_bytes = ctx.search_option("max_bytes", cfg.max_bytes)?
+    cfg.max_time_ms = ctx.search_option("max_time_ms", cfg.max_time_ms)?
+    cfg.simp = ctx.search_option("simp", cfg.simp)?
+    cfg.cases = ctx.search_option("cases", cfg.cases)?
+    cfg.constructors = ctx.search_option("constructors", cfg.constructors)?
+    cfg.local_rules = ctx.search_option("local_rules", cfg.local_rules)?
+    # The call supplies one entry per resolved argument. Nonnegative
+    # entries are costs. Negative entries erase or orient a rewrite.
+    penalties := ctx.rule_penalties()?
+    rules: Vec<Rule<Expr>> := vec![]
+    for (i in 0..length(extra)) {
+        cost := if i < length(penalties) { penalties[i] } else { 10 }
+        if cost == -1 {
+            rules.push(erase(extra[i]))
+            next
+        }
+        if cost == -2 || cost == -3 {
+            rules.push(norm(extra[i]))
+        } else {
+            rules.push(rule(extra[i], cost))
+        }
+    }
+    aesop_with(mut ctx, rules, cfg)
+}
+
+pub const fn aesop_with(mut ctx: ProofContext, rules: Vec<Rule<Expr>>, cfg: Config)
+    -> Result<Null, ProofError> {
+    engine::run(mut ctx, rules, cfg)
+}

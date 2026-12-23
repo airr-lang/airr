@@ -10,6 +10,9 @@ mod http_server;
 mod lean;
 #[cfg(feature = "lsp")]
 mod lsp;
+mod plan;
+#[cfg(feature = "galactic")]
+mod galactic;
 mod plugins;
 #[cfg(feature = "lsp")]
 mod protocol;
@@ -34,6 +37,9 @@ use std::{
 use value::Value;
 
 fn usage() -> String {
+    let galactic = if cfg!(feature = "galactic") {
+        "  galactic                   Run coding agents, review drafts and apply changes\n"
+    } else { "" };
     let query = if cfg!(feature = "query") {
         "  query                      Inspect source, types, proof goals and references\n"
     } else {
@@ -49,9 +55,10 @@ fn usage() -> String {
   FILE.airr|- [ARGS...]
   run [--backend=bun] [--offline] [--sync-after-launch] FILE|- [-- ARGS...]
   check [--offline] [--locked] [--diagnostics=jsonl] FILE|-
+  plan [--json|--mermaid|--smoke] FILE|-  Preview tasks, dependencies and sample calls
   fmt [--check] [FILE|DIRECTORY ...]  Format AirR sources, or use - for stdin
   server start|status|stop   Manage the optional local compiler service
-{query}{lsp}  update --axiom PACKAGE::NAME [FILE]
+{galactic}{query}{lsp}  update --axiom PACKAGE::NAME [FILE]
   repl [OPTIONS] [--backend=bun] [-e CODE]...  (default on a terminal)
   -i FILE.airr               Run top-level statements and enter the REPL
   -m http.server [PORT] [--directory DIR]
@@ -148,6 +155,17 @@ fn script_source(
     } else {
         (Path::new(script_name), None)
     };
+    script_input(script_name, path, input, args, cfg, None)
+}
+
+fn script_input(
+    script_name: &OsStr,
+    path: &Path,
+    input: Option<String>,
+    args: Option<&[OsString]>,
+    cfg: &cfg::Cfg,
+    frozen: Option<plan::FrozenCheck<'_>>,
+) -> Result<ExitCode, String> {
     let source = path.to_string_lossy();
     let arena = typed_arena::Arena::new();
     let snapshot = if cfg.jsonl {
@@ -168,9 +186,11 @@ fn script_source(
             Err(error.at(&source))
         }
     };
-    let project = match modules::Project::open(
+    let batch = frozen.as_ref().and_then(|check| check.batch);
+    let project = match modules::Project::prepare_sources(
         path, input.or_else(|| snapshot.clone()), source.to_string(), &arena, false, cfg,
-    ) {
+        modules::RustInputs::Manifest, false,
+    ).and_then(|project| project.validate_preview(batch)) {
         Ok(project) => project,
         Err(error) => return fail(error),
     };
@@ -187,17 +207,25 @@ fn script_source(
         if let Err(message) = project.contracts.borrow().finish(&project) {
             return fail(diagnostic::Diagnostic::new("VerificationError", diagnostic::Position::START, message));
         }
+        if let Some(check) = frozen {
+            check.resolve(&project)?;
+        }
         return ts::cli::run(ts, script_name, args);
     }
-    let Some(args) = args else {
+    if args.is_none() || frozen.is_some() {
         if let Err(message) = project.contracts.borrow().finish(&project) {
             if cfg.jsonl {
                 return fail(diagnostic::Diagnostic::new("VerificationError", diagnostic::Position::START, message));
             }
             return Err(message);
         }
-        return Ok(ExitCode::SUCCESS);
-    };
+        // Check the real call edges before running any code. Keep the same
+        // project and program for the smoke run after successful resolution.
+        if let Some(check) = frozen {
+            check.resolve(&project)?;
+        }
+    }
+    let Some(args) = args else { return Ok(ExitCode::SUCCESS) };
     if let Some(cargo) = &project.rust.build {
         return aot::run_host(&project, cargo, program.as_ref(), script_name, args);
     }
@@ -314,6 +342,9 @@ fn dispatch(cancel: Option<cfg::ProofCancellation>) -> Result<ExitCode, CommandE
         [cmd, args @ ..] if cmd == "gpu" => gpu::command(args, &cfg),
         #[cfg(not(feature = "cuda"))]
         [cmd, ..] if cmd == "gpu" => Err(Usage("airr gpu requires --features cuda".into())),
+        #[cfg(feature = "galactic")]
+        [cmd, args @ ..] if cmd == "galactic" => galactic::command(args),
+        [cmd, args @ ..] if cmd == "plan" => plan::command(args, cfg),
         [cmd, args @ ..] if cmd == "bench" => {
             bench::command(args, &cfg).map(|()| ExitCode::SUCCESS)
         }
@@ -471,8 +502,8 @@ pub fn run(registry: Option<airr_plugin::Registry>) -> ExitCode {
     run_driver(registry, None)
 }
 
-/// Run the same command with cooperative cancellation for worker-backed
-/// proof strategies. Keep the flag set until the command returns.
+/// Run the same command with cooperative cancellation for native and
+/// worker-backed proof strategies on Linux. Keep the flag set until return.
 pub fn run_with_proof_cancellation(
     registry: Option<airr_plugin::Registry>,
     cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,

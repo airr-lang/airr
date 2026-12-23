@@ -427,6 +427,7 @@ impl Pending {
                     implicit_claims: Default::default(),
                     source_functions: Default::default(),
                     operators: Default::default(),
+                    native_operators: Default::default(),
                     names: env.names.clone(),
                     levels: env.levels.clone(),
                     exprs: env.exprs.clone(),
@@ -676,6 +677,7 @@ impl Pending {
                 b.library_terms = b.exprs.len();
             }
             b.operators.clone_from(&claim.operators);
+            b.native_operators.clear();
             b.source_functions.clear();
             for (key, function) in &claim.functions {
                 let template = b.source_function(function)?;
@@ -895,28 +897,119 @@ impl Pending {
                     &atom,
                 )
             };
+            let mut orders = BTreeMap::new();
+            let mut scalars = BTreeMap::new();
             for (key, domain) in &claim.binders {
                 let ty = if let Some(class) = domain[0].instance_class() {
-                    let [_, carrier] = domain.as_slice() else {
-                        anyhow::bail!("expected one type parameter for {class}")
+                    let [_, carrier, rest @ ..] = domain.as_slice() else {
+                        anyhow::bail!("expected a type parameter for {class}")
                     };
                     let &i = locals
                         .get(&carrier.text)
                         .context("missing instance type parameter")?;
-                    let id = b.path(class)?;
                     let Expr::Sort(sort) = b.exprs[telescope[i].1.0] else {
                         anyhow::bail!("expected a type parameter for {class}")
                     };
                     let Level::Succ(level) = b.levels[sort.0] else {
                         anyhow::bail!("expected a Type parameter for {class}")
                     };
+                    let arg = b.var(locals.len() - 1 - i);
+                    let mut args = vec![arg];
+                    let mut class_levels = vec![level];
+                    if domain[0].imported_class().is_none() {
+                        if matches!(class, "Semigroup" | "Monoid") {
+                            scalars
+                                .entry((class, i))
+                                .and_modify(|slot| *slot = None)
+                                .or_insert(Some(locals.len()));
+                        }
+                        b.bind_order_operators(class, i, key, domain[0].token);
+                        if let Some(path) = Builder::le_parent(class) {
+                            orders
+                                .entry(i)
+                                .and_modify(|p| *p = None)
+                                .or_insert(Some((locals.len(), path)));
+                        }
+                        match class {
+                            "SMul" | "SemigroupAction" | "MulAction" => {
+                                let [target] = rest else {
+                                    anyhow::bail!("expected an action target")
+                                };
+                                let &j =
+                                    locals.get(&target.text).context("missing action target")?;
+                                let Expr::Sort(sort) = b.exprs[telescope[j].1.0] else {
+                                    anyhow::bail!("expected an action target type")
+                                };
+                                let Level::Succ(v) = b.levels[sort.0] else {
+                                    anyhow::bail!("expected a Type for the action target")
+                                };
+                                class_levels.push(v);
+                                args.push(b.var(locals.len() - 1 - j));
+                                if class != "SMul" {
+                                    let parent = if class == "MulAction" {
+                                        "Monoid"
+                                    } else {
+                                        "Semigroup"
+                                    };
+                                    let &slot = scalars
+                                        .get(&(parent, i))
+                                        .with_context(|| {
+                                            format!("{class} requires an earlier {parent} instance")
+                                        })?
+                                        .as_ref()
+                                        .context("ambiguous scalar instance")?;
+                                    args.push(b.var(locals.len() - 1 - slot));
+                                }
+                                b.action_family(class)?;
+                                b.bind_algebra_operators(
+                                    class,
+                                    i,
+                                    vec![ProofPath {
+                                        text: key.to_string(),
+                                        arity: 0,
+                                        token: domain[0].token,
+                                    }],
+                                )?;
+                            }
+                            "LE" | "LT" => {}
+                            "Preorder" | "PartialOrder" => b.order_family(class)?,
+                            "SemilatticeSup" | "SemilatticeInf" | "Lattice" => {
+                                b.lattice_family(class)?
+                            }
+                            "OrderTop" | "OrderBot" => {
+                                let &(slot, path) = orders
+                                    .get(&i)
+                                    .with_context(|| {
+                                        format!("{class} requires an earlier LE instance")
+                                    })?
+                                    .as_ref()
+                                    .context("ambiguous LE instance for order bound")?;
+                                let witness = b.var(locals.len() - 1 - slot);
+                                args.push(b.project_le(level, arg, witness, path));
+                                b.bound_family(class)?;
+                            }
+                            _ if b.algebra_mixin(class, i, level, &locals, &mut args)? => {}
+                            _ => {
+                                b.algebra_family(class)?;
+                                b.bind_algebra_operators(
+                                    class,
+                                    i,
+                                    vec![ProofPath {
+                                        text: key.to_string(),
+                                        arity: 0,
+                                        token: domain[0].token,
+                                    }],
+                                )?;
+                            }
+                        }
+                    }
+                    let id = b.path(class)?;
                     ensure!(
-                        b.declarations[&id].level_params.len() == 1,
+                        b.declarations[&id].level_params.len() == class_levels.len(),
                         "expected a universe-polymorphic class over Type for {class}"
                     );
-                    let head = b.node(Expr::Const(id, Box::new([level])));
-                    let arg = b.node(Expr::BVar((locals.len() - 1 - i) as u64));
-                    b.node(Expr::App(head, arg))
+                    let head = b.node(Expr::Const(id, class_levels.into_boxed_slice()));
+                    b.apply(head, &args)
                 } else if domain[0].text == ProofPath::TYPE_PARAMETER {
                     next_sort(&mut b)?
                 } else if domain[0].text == ProofPath::FAMILY {

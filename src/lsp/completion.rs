@@ -9,7 +9,7 @@ use crate::{
     cfg::Cfg,
     modules::bundled,
     parser::{self, Kind},
-    repl::completion::{BUILTINS, common_methods, completion_prefix},
+    repl::completion::{BUILTINS, FLOAT_CONSTANTS, common_methods, completion_prefix},
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -38,7 +38,7 @@ fn builtin(name: &str) -> KindOfItem {
         "true" | "false" | "Inf" | "NaN" | "NULL" | "None" => Constant,
         "std" => Module,
         "Vec" | "Option" | "Result" | "String" | "Null" | "bool" | "char" | "i64" | "usize"
-        | "f64" => Struct,
+        | "f32" | "f64" => Struct,
         _ if name.ends_with('!') => Function,
         _ => Keyword,
     }
@@ -46,19 +46,64 @@ fn builtin(name: &str) -> KindOfItem {
 
 fn standard(path: &[&str], out: &mut Candidates) {
     let ["std", rest @ ..] = path else { return };
-    let base = if rest.is_empty() {
-        "std/src/lib".into()
-    } else {
-        format!("std/src/{}", rest.join("/"))
-    };
-    let Some(source) = bundled::source(Path::new(&format!("{base}.airr")))
-        .or_else(|| bundled::source(Path::new(&format!("{base}/mod.airr"))))
-    else {
+    // Include the optional backends available in this compiler. Some of
+    // their namespaces live inline, and the JS interface is built in memory.
+    #[cfg(feature = "ts")]
+    if rest.is_empty() {
+        out.insert("js".into(), (Module, None));
+    }
+    #[cfg(feature = "cpp")]
+    if rest.is_empty() {
+        out.insert("cpp".into(), (Module, None));
+    }
+    #[cfg(not(feature = "cpp"))]
+    if rest.first() == Some(&"cpp") {
         return;
+    }
+    #[cfg(feature = "ts")]
+    let js;
+    let (source, inline): (&str, &[&str]) = match rest {
+        #[cfg(feature = "ts")]
+        ["js", nested @ ..] => {
+            js = crate::ts::js::interface_source();
+            (js.as_str(), nested)
+        }
+        #[cfg(feature = "cpp")]
+        ["cpp", nested @ ..] => {
+            let Some(source) = bundled::source(Path::new("std/src/cpp.airr")) else {
+                return;
+            };
+            (source, nested)
+        }
+        _ => {
+            let base = if rest.is_empty() {
+                "std/src/lib".into()
+            } else {
+                format!("std/src/{}", rest.join("/"))
+            };
+            let Some(source) = bundled::source(Path::new(&format!("{base}.airr")))
+                .or_else(|| bundled::source(Path::new(&format!("{base}/mod.airr"))))
+            else {
+                return;
+            };
+            (source, &[])
+        }
     };
     let Ok(file) = parser::parse_from_line(source, 1, &Cfg::editor(), false) else {
         return;
     };
+    let mut file = &file;
+    for &part in inline {
+        let Some(child) = file
+            .modules
+            .iter()
+            .find(|m| m.public && m.name == part)
+            .and_then(|m| m.inline.as_ref())
+        else {
+            return;
+        };
+        file = child;
+    }
     let mut add = |name: &str, kind| {
         if name != "*" {
             out.insert(name.into(), (kind, None));
@@ -170,6 +215,11 @@ pub(super) fn items(
             }
         } else if *separator != "$" {
             if *separator == "::" && path.len() == 1 {
+                if matches!(*receiver, "f32" | "f64") {
+                    for &name in FLOAT_CONSTANTS {
+                        out.insert(name.into(), (Constant, None));
+                    }
+                }
                 for (name, token) in traits::associated(server, doc, &index, receiver) {
                     out.insert(name, (Method, token));
                 }

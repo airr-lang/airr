@@ -225,7 +225,7 @@ impl Step {
 }
 
 pub struct Step {
-    #[cfg(feature = "ts")]
+    #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
     pub(crate) binding_name: Option<Box<str>>,
     pub(crate) caller: Option<Rc<InlineSite>>,
     pub block: usize,
@@ -274,6 +274,16 @@ pub struct Block {
     pub end: Option<Terminator>,
     pub range_loop: Option<RangeLoop>,
     pub(crate) chunks_loop: Option<ChunksLoop>,
+    #[cfg(feature = "cpp-codegen")]
+    /// Final conditional block, including short-circuit conditions.
+    pub(crate) loop_test: Option<usize>,
+    #[cfg(feature = "cpp-codegen")]
+    /// Payload of a standard range or slice traversal.
+    pub(crate) iter_item: Option<usize>,
+    #[cfg(feature = "cpp-codegen")]
+    /// Value, module and line of an exit that can reuse a previous
+    /// definition without emitting a new instruction (e.g. `if flag { x }`).
+    pub(crate) exit_site: Option<(usize, usize, usize)>,
 }
 
 /// Checked single-block iterator body. The original CFG remains available
@@ -350,6 +360,8 @@ pub(crate) struct NativeCall {
 }
 
 pub struct Checked {
+    #[cfg(feature = "cpp-codegen")]
+    pub(crate) frame_definition: Option<FunctionId>,
     pub(crate) native_calls: Vec<NativeCall>,
     pub is_async: bool,
     pub(crate) sites: SourceSites,
@@ -376,8 +388,8 @@ impl Checked {
 
     // The host emitter can attach user impls to the generated Rust types.
     // Other backends must not silently use the equality of the field layout.
-    pub(crate) fn needs_key_impls(&self, project: &Project<'_>) -> bool {
-        self.frames().any(|frame| frame.steps.iter().any(|s| {
+    pub(crate) fn key_impl_site(&self, project: &Project<'_>) -> Option<&Step> {
+        self.frames().find_map(|frame| frame.steps.iter().find(|s| {
             let Instruction::Apply(op, args) = &s.instruction else { return false };
             let Some(&first) = args.first() else { return false };
             let ty = &frame.steps[first].ty;
@@ -412,7 +424,7 @@ impl Checked {
                 _ => false,
             }
         }
-        self.needs_key_impls(project) || self.frames().any(|p| {
+        self.key_impl_site(project).is_some() || self.frames().any(|p| {
             p.is_async
                 || p.has_panic()
                 || p.steps.iter().any(|s| {
@@ -487,8 +499,12 @@ pub(crate) fn named_constant(name: &str) -> Option<Value> {
         "NULL" => Value::Null,
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
-        "Inf" => Value::F64(f64::INFINITY.to_bits()),
-        "NaN" => Value::F64(f64::NAN.to_bits()),
+        "Inf" | "f64::INFINITY" => Value::F64(f64::INFINITY.to_bits()),
+        "f64::NEG_INFINITY" => Value::F64(f64::NEG_INFINITY.to_bits()),
+        "NaN" | "f64::NAN" => Value::F64(f64::NAN.to_bits()),
+        "f32::INFINITY" => Value::F32(f32::INFINITY.to_bits()),
+        "f32::NEG_INFINITY" => Value::F32(f32::NEG_INFINITY.to_bits()),
+        "f32::NAN" => Value::F32(f32::NAN.to_bits()),
         "i8::MAX" => Value::I8(i8::MAX),
         "i8::MIN" => Value::I8(i8::MIN),
         "i16::MAX" => Value::I16(i16::MAX),
@@ -1038,6 +1054,15 @@ pub fn native_entry(project: &Project<'_>, name: &str) -> Result<(Vec<Ty>, Check
             format!("unknown native entry {name}"),
         ));
     };
+    native_body(project, owner, index)
+}
+
+#[cfg(any(feature = "compiler", feature = "cpp-codegen"))]
+pub(crate) fn native_body(
+    project: &Project<'_>,
+    owner: usize,
+    index: usize,
+) -> Result<(Vec<Ty>, Checked), Diagnostic> {
     let function = &project.modules[owner].file.functions[index];
     if !function.contract.requires.is_empty() {
         return Err(Diagnostic::new(
@@ -1111,7 +1136,7 @@ pub fn native_entry(project: &Project<'_>, name: &str) -> Result<(Vec<Ty>, Check
         .iter()
         .map(|p| scalar(&p.ty, false))
         .collect::<Result<Vec<_>, _>>()?;
-    let checked = typed_entry(project, name, &inputs)?;
+    let checked = typed_body(project, FunctionId::Free(owner, index), None, &inputs)?;
     Ok((inputs, checked))
 }
 
@@ -1151,7 +1176,12 @@ pub(crate) fn typed_body(
     inputs: &[Ty],
 ) -> Result<Checked, Diagnostic> {
     let (_, function) = project.function(definition);
-    let (mut checked, functions) = functions::check(project, |compiler| {
+    // The synthetic caller of an exported definition has no independent
+    // source. Attribute its conversions to the definition's own module.
+    let caller_module = 0;
+    #[cfg(feature = "cpp-codegen")]
+    let caller_module = if project.cfg.cpp_debug { project.function(definition).0 } else { caller_module };
+    let checked = functions::program(project, |compiler| {
         compiler.script_panic = function.allow_panic;
         if function.is_async {
             compiler.defining = Some(definition);
@@ -1159,8 +1189,14 @@ pub(crate) fn typed_body(
         }
         let ids: Vec<_> = inputs
             .iter()
-            .map(|ty| compiler.parameter(0, ty.clone(), function.pos))
+            .map(|ty| compiler.parameter(caller_module, ty.clone(), function.pos))
             .collect();
+        #[cfg(feature = "cpp-codegen")]
+        if project.cfg.cpp_debug {
+            for (p, &id) in function.parameters.iter().zip(&ids) {
+                compiler.steps[id].binding_name = Some(p.name.into());
+            }
+        }
         let (mut caller, places) = compiler.caller_places(function, &ids);
         let labels: Vec<_> = function
             .parameters
@@ -1183,13 +1219,12 @@ pub(crate) fn typed_body(
         };
         compiler.checking_body = Some(definition);
         let result = match definition {
-            FunctionId::Free(m, i) => compiler.call(0, Some(Target::Item(Item::Function(m, i))), call, ids, &mut caller)?,
-            _ => compiler.call_function(0, definition, method, call, ids, &mut caller)?,
+            FunctionId::Free(m, i) => compiler.call(caller_module, Some(Target::Item(Item::Function(m, i))), call, ids, &mut caller)?,
+            _ => compiler.call_function(caller_module, definition, method, call, ids, &mut caller)?,
         };
-        compiler.finish(result, 0, &caller)
+        compiler.finish(result, 0, &caller).map(Some)
     })?;
-    checked.functions = functions;
-    Ok(checked)
+    Ok(checked.expect("a typed body always produces a program"))
 }
 
 struct Compiler<'p, 'a> {
@@ -1210,6 +1245,8 @@ struct Compiler<'p, 'a> {
     functions: functions::Functions,
     defining: Option<FunctionId>,
     checking_body: Option<FunctionId>,
+    // Only the generated missing-sample branch is outside the candidate's effects.
+    plan_messages: Vec<usize>,
     workers: Vec<Checked>,
     thread_depth: usize,
     scopes: Vec<scoped::Region>,
@@ -1238,7 +1275,8 @@ struct Compiler<'p, 'a> {
     success_tests: HashMap<usize, (usize, bool)>,
     decisions: HashMap<usize, (usize, usize)>,
     conjunctions: HashMap<usize, (usize, usize)>,
-    slice_lengths: HashMap<usize, usize>,
+    vector_lengths: HashMap<usize, (usize, contracts::LengthChange)>,
+    vector_field_lengths: HashMap<usize, HashMap<String, usize>>,
     safe_options: std::collections::HashSet<usize>,
     checked_unwraps: Vec<usize>,
     loops: Vec<flow::Loop>,
@@ -1282,6 +1320,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
             functions: Default::default(),
             defining: None,
             checking_body: None,
+            plan_messages: Vec::new(),
             workers: vec![],
             thread_depth: 0,
             scopes: vec![],
@@ -1326,7 +1365,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
             success_tests: HashMap::new(),
             decisions: HashMap::new(),
             conjunctions: HashMap::new(),
-            slice_lengths: HashMap::new(),
+            vector_lengths: HashMap::new(),
+            vector_field_lengths: HashMap::new(),
             safe_options: Default::default(),
             checked_unwraps: vec![],
             loops: vec![],
@@ -1467,6 +1507,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 .or_insert(Some(site));
         }
         let mut program = Checked {
+            #[cfg(feature = "cpp-codegen")]
+            frame_definition: self.defining.or(self.checking_body),
             native_calls: std::mem::take(&mut self.native_calls),
             is_async: self.async_entry,
             sites,
@@ -1663,6 +1705,12 @@ impl<'p, 'a> Compiler<'p, 'a> {
         };
         let id = self.step(module, instruction, ty, pos);
         self.add_to_empty_group(id, group);
+        if matches!(
+            self.steps[id].instruction,
+            Instruction::Apply(Operator::Construct(_), _)
+        ) {
+            self.check_record_invariant(module, id, pos)?;
+        }
         if let Instruction::Apply(Operator::Field(field), args) = &self.steps[id].instruction
             && let Some(frame) = self.calls.last_mut()
             && let Some(paths) = frame.receivers.get(&args[0])
@@ -1719,7 +1767,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
             _ => false,
         };
         self.steps.push(Step {
-            #[cfg(feature = "ts")]
+            #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
             binding_name: None,
             borrowed_slice,
             receiver_view,
@@ -1742,6 +1790,16 @@ impl<'p, 'a> Compiler<'p, 'a> {
             self.pending_types.push(id);
         }
         id
+    }
+
+    fn planned_body(&self) -> bool {
+        self.calls
+            .last()
+            .and_then(|frame| frame.function)
+            .is_some_and(|id| {
+                let (owner, f) = self.project.function(id);
+                self.project.cfg.planned(owner, f)
+            })
     }
 
     fn panic_allowed(&self) -> bool {
@@ -1854,7 +1912,7 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 continue;
             }
             let (op, count) = match expr {
-                Expr::Implies(_) | Expr::Iff => {
+                Expr::Implies(_) | Expr::Iff | Expr::Exists { .. } => {
                     return Err(Diagnostic::new(
                         "TypeError",
                         pos,
@@ -2170,7 +2228,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     continue;
                 }
                 Expr::Panic => {
-                    if !self.panic_allowed() {
+                    // Only the generated sample lookup may stop on a missing row.
+                    let generated = self.planned_body();
+                    if !self.panic_allowed() && !generated {
                         return Err(Diagnostic::new(
                             "EffectError",
                             pos,
@@ -2178,6 +2238,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
                         ));
                     }
                     let message = stack.pop().expect("parsed panic message");
+                    if generated {
+                        self.plan_messages.push(message);
+                    }
                     self.blocks[self.current].end = Some(Terminator::Panic(message));
                     return Ok(self.diverging_value(module, None, pos));
                 }
@@ -2665,7 +2728,9 @@ impl<'p, 'a> Compiler<'p, 'a> {
                     let mut fields = Vec::with_capacity(slots.len());
                     for (spec, &slot) in plan.specs().zip(slots) {
                         let id = args[slot];
-                        if spec.accepts(&self.steps[id].ty) {
+                        if spec.accepts(&self.steps[id].ty)
+                            || spec.diagnostic_value(&self.steps[id].ty) && self.planned_body()
+                        {
                             fields.push(id);
                         } else if matches!(self.steps[id].ty, Ty::Struct(_) | Ty::Enum(_))
                             && *spec == crate::value::FormatSpec::default()
@@ -3175,8 +3240,11 @@ impl<'p, 'a> Compiler<'p, 'a> {
     ) -> Result<usize, Diagnostic> {
         let temps = names.maps.temporaries.len();
         self.push_scope(true);
-        let result = self
-            .value_statement(module, statement, names, take, keep_result)
+        // A tactic can nest loops, matches and conditionals without making
+        // another function call. Guard this recursive descent as well.
+        let result = crate::with_stack(|| {
+            self.value_statement(module, statement, names, take, keep_result)
+        })
             .and_then(|value| {
                 if !keep_result {
                     self.warn_unused_result(module, statement, value);
@@ -3205,6 +3273,12 @@ impl<'p, 'a> Compiler<'p, 'a> {
             && self.blocks[self.current].end.is_none()
         {
             let pos = statement.position().unwrap_or(Position::START);
+            #[cfg(feature = "cpp-codegen")]
+            if self.project.cfg.cpp_debug && keep_result && statement.expression.len() == 1
+                && self.project.modules[module].owned
+            {
+                self.blocks[self.current].exit_site = Some((value, module, pos.line));
+            }
             self.leave_statement(module, keep_result.then_some(value), names, pos)?;
         }
         self.pop_owner_scope();
@@ -3286,12 +3360,12 @@ impl<'p, 'a> Compiler<'p, 'a> {
         }
         // A bare integer stored in a vector takes its element type, just
         // like the literal on the other side of a scalar comparison.
-        let literal = if let [(Expr::Name(base), _), (Expr::IndexBase(_), _), .., (Expr::Index { range: false }, _)] =
-            statement.destination.as_slice()
-            && let [(Expr::Number { digits, negative: false }, pos)] = statement.expression.as_slice()
+        let literal = if let [(Expr::Number { digits, negative: false }, pos)] =
+            statement.expression.as_slice()
             && !digits.contains(['.', 'e', 'E'])
-            && let Some(&id) = names.values.get(base.as_str())
-            && let Some(t) = self.steps[id].ty.vector_element()
+            && let Some(target) = statement.element_write()
+            && let Some(&id) = names.values.get(target.base)
+            && let Some(t) = target.element_type(&self.steps[id].ty)
             && t.unsigned_bits().is_some()
         {
             let value = unsigned_literal(&t, digits, *pos)?;
@@ -3688,8 +3762,8 @@ impl<'p, 'a> Compiler<'p, 'a> {
                 }
                 names.readonly.insert(name.into());
             }
-            #[cfg(feature = "ts")]
-            if self.project.cfg.is_ts()
+            #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
+            if self.project.cfg.keep_binding_names()
                 && self.project.modules[module].owned
                 && name != "_"
                 && !name.starts_with('#')

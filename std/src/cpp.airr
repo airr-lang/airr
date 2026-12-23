@@ -1,0 +1,36 @@
+# Standard C++ containers retain AirR ownership and value semantics.
+pub use std::collections::{HashMap as UnorderedMap, HashSet as UnorderedSet, MapOps, SetOps}
+pub use std::compat::{Deque, PriorityQueue, deque, priority_queue}
+pub use std::option::Option as Optional
+pub use std::vec::Vec
+pub use std::string::String
+
+pub mod algorithm {
+    use std::cmp::PartialEq
+
+    pub fn count<T: PartialEq>(ref values: Vec<T>, ref needle: T) -> i64 {
+        total := 0
+        for (i in 0..length(values)) {
+            if values[i].eq(needle) { total = total.wrapping_add(1) }
+        }
+        total
+    }
+
+    pub fn find<T: PartialEq>(ref values: Vec<T>, ref needle: T) -> Option<i64> {
+        for (i in 0..length(values)) {
+            if values[i].eq(needle) { return Some(i) }
+        }
+        None
+    }
+}
+
+pub mod string {
+    pub fn size(ref text: String) -> i64 { nchar(text, "bytes") }
+}
+
+pub mod cmath {
+    pub use sqrt
+    pub use abs
+    pub use is_finite as isfinite
+    pub use is_nan as isnan
+}

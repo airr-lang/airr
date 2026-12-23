@@ -188,7 +188,9 @@ impl Search {
         let _ = project;
         Self {
             #[cfg(all(feature = "compiler", target_os = "linux"))]
-            active: (!project.constants.workers.sessions.is_empty()).then(|| {
+            active: (project.cfg.proof_cancel.is_some()
+                || !project.constants.workers.sessions.is_empty())
+            .then(|| {
                 let timeout = Duration::from_secs(project.constants.limits.timeout as u64);
                 (project.constants.workers.clone(), Instant::now() + timeout)
             }),
@@ -206,7 +208,9 @@ impl Search {
             if workers.cancelled.load(Ordering::Acquire) {
                 return Err(Diagnostic::new("ProofError", pos, "proof search cancelled"));
             }
-            if Instant::now() >= *deadline {
+            // A cancellation flag alone does not impose the worker timeout
+            // on a native strategy. Search trees enforce their own limits.
+            if !workers.sessions.is_empty() && Instant::now() >= *deadline {
                 return Err(Diagnostic::new("ProofError", pos, "proof search timed out"));
             }
         }

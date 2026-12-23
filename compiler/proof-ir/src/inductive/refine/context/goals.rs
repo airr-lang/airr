@@ -23,10 +23,159 @@ impl Focus {
 }
 
 impl Refinement {
+    /// Slot IDs are append-only between successful child callbacks. Two
+    /// branches introducing a local at the same depth get distinct IDs.
+    pub fn search_scope(&self) -> Option<usize> {
+        self.slots.last().copied()
+    }
+
+    /// Link a previously solved sibling into the current proof graph.
+    /// No new assumption is made. The kernel checks the resulting term.
+    pub fn reuse_sibling(&mut self, ty: Id, proof: Id) -> Result<bool> {
+        self.check(ty)?;
+        self.check(proof)?;
+        self.with_attempt(|a, _| {
+            let &(goal, want) = a.goals.last().context("missing sibling goal")?;
+            if !a.identical(ty, want)? {
+                return Ok(false);
+            }
+            a.assign(goal, proof)?;
+            a.goals.pop();
+            Ok(true)
+        })
+    }
+
+    /// Specialize the declared recursor at the current proposition. Its
+    /// minor premises become ordinary focused goals, so they share the
+    /// search budget and no constructor-local proof can escape its branch.
+    pub fn induction_goals(&mut self, subject: Option<&str>) -> Result<Result<String, String>> {
+        self.trial(|a, slots| {
+            let (goal, want) = a.goals.pop().context("missing induction goal")?;
+            let mut used = HashSet::new();
+            a.visit_proof(want, |_, part| {
+                match part {
+                    Part::Local(i) => {
+                        used.insert(i);
+                    }
+                    Part::Hole(None) => bail!(Mismatch("induction requires a fixed target".into())),
+                    _ => {}
+                }
+                Ok(())
+            })?;
+            let mut choice = None;
+            for (i, &local) in slots.iter().enumerate() {
+                let name = a.locals.get_index(i).context("missing local")?.0.clone();
+                if subject.is_some_and(|n| n != name) || !used.contains(&i) {
+                    continue;
+                }
+                let ty = a.read(a.telescope[i].1, &slots[..i], 0)?;
+                let (family, params) = if a.named_leaf(ty, "Nat")? {
+                    (ty, vec![])
+                } else if let Some((head, elem)) = a.application(ty)?
+                    && a.named_leaf(head, "List")?
+                {
+                    (head, vec![elem])
+                } else {
+                    continue;
+                };
+                if choice.is_some() {
+                    bail!(Mismatch(
+                        "multiple induction variables, select induction(variable)".into()
+                    ));
+                }
+                choice = Some((name, local, ty, family, params));
+            }
+            let Some((subject, local, ty, family, mut args)) = choice else {
+                bail!(Mismatch(format!(
+                    "induction expects a Nat or List variable in the goal, got {}",
+                    subject.unwrap_or("none")
+                )));
+            };
+            let var = a.push(Part::Bound(0))?;
+            let motive = a.replace(want, local, var, var, 0)?.1;
+            args.push(a.push(Part::Lambda(ty, motive))?);
+            let family = a.root(family)?;
+            let Part::Leaf(id) = a.parts[family] else {
+                bail!("invalid induction family")
+            };
+            let Expr::Const(name, ref us) = a.b.exprs[id.0] else {
+                bail!("invalid induction family")
+            };
+            let mut levels = vec![LevelId(0)];
+            levels.extend(us.iter().copied());
+            let name = a.b.name(name, "rec");
+            let rec =
+                a.b.declarations
+                    .get(&name)
+                    .context("missing induction recursor")?;
+            let Kind::Recursor { rules, .. } = &rec.kind else {
+                bail!("expected a recursor")
+            };
+            let count = rules.len();
+            let mut template = implicit::Implicits {
+                level_params: rec.level_params.clone(),
+                levels: levels.clone(),
+                ..Default::default()
+            };
+            let mut ty = rec.ty;
+            let prefix = args.len();
+            let mut children = Vec::new();
+            for j in 0..prefix + count {
+                let Expr::Forall(binder) = &a.b.exprs[ty.0] else {
+                    bail!("missing recursor binder")
+                };
+                let domain = binder.domain;
+                ty = binder.body;
+                if j >= prefix {
+                    let premise = a.read_template(domain, &args, 0, 0, &mut template)?;
+                    let hole = a.push(Part::Hole(None))?;
+                    children.push((hole, premise));
+                    args.push(hole);
+                }
+            }
+            args.push(local);
+            let rec = a.leaf(Expr::Const(name, levels.into_boxed_slice()))?;
+            let proof = a.applications(rec, &args)?;
+            a.assign(goal, proof)?;
+            a.goals.extend(children.into_iter().rev());
+            Ok(subject)
+        })
+    }
+
     /// Keep a diagnostic for the failing premise before rolling back its
     /// assignments. The caller still observes the original state afterwards.
     pub fn describe_target(&mut self) -> Result<Option<String>> {
         self.with_attempt(|a, _| Ok(a.goals.last().map(|&(_, ty)| a.describe(ty))))
+    }
+
+    pub fn describe_term(&mut self, id: Id) -> Result<String> {
+        self.check(id)?;
+        self.with_attempt(|a, _| Ok(a.describe(id)))
+    }
+
+    /// Also show pending siblings inside this search, but never include
+    /// goals outside its outer focus. Bound diagnostic work on wide trees.
+    pub fn search_goals(&mut self, depth: usize, report: &mut crate::SearchReport) -> Result<()> {
+        let pending: Vec<_> = self
+            .goals
+            .iter()
+            .rev()
+            .chain(
+                self.focused
+                    .iter()
+                    .rev()
+                    .take(depth)
+                    .flat_map(|f| f.pending.iter().rev()),
+            )
+            .filter(|&&(g, _)| matches!(self.parts[g], Part::Hole(None)))
+            .map(|&(_, ty)| ty)
+            .take(9)
+            .collect();
+        self.with_attempt(|a, _| {
+            report.truncated = pending.len() > 8;
+            report.remaining_goals = pending.iter().take(8).map(|&ty| a.describe(ty)).collect();
+            Ok(())
+        })
     }
 
     pub fn unsolved_goals(&self) -> impl Iterator<Item = Id> + '_ {

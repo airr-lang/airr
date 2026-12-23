@@ -151,7 +151,20 @@ pub(crate) struct ContractSession {
     #[cfg(feature = "compiler")]
     validation_error: Option<String>,
     pub(super) checking: HashSet<(usize, Position)>,
+    // Sample checks can be shared inside one preview, never as verified bodies.
+    #[cfg(feature = "compiler")]
+    pub(super) previewed: HashSet<(usize, Position)>,
+    pub(super) proved_laws: HashSet<(usize, usize)>,
+    pub(crate) reviewing_axioms: bool,
     pub(super) orders_checked: bool,
+    pub(super) equality_trait: Option<crate::modules::TraitId>,
+    pub(super) equality_checked: bool,
+    pub(super) has_invariants: bool,
+    pub(in crate::check) observations: HashSet<(usize, Position)>,
+    pub(in crate::check) observed_calls:
+        HashMap<(crate::modules::FunctionId, Position), crate::modules::FunctionId>,
+    pub(super) methods: HashMap<(usize, Position), method::Method>,
+    pub(super) trait_reads: HashSet<(crate::modules::TraitId, usize)>,
     pub(super) track_costs: bool,
     resource_reports: Vec<String>,
     effect_reports: Vec<String>,
@@ -162,12 +175,18 @@ pub(crate) struct ContractSession {
     reuse: Option<Reuse>,
     output: VecDeque<Unit>,
     core: usize,
+    exact: usize,
     linear: usize,
     selected_read: bool,
     read_reports: Vec<String>,
     hinted: usize,
     lp_branches: usize,
     trusted: usize,
+    float_units: usize,
+    kernel_rne: usize,
+    exact_reals: usize,
+    real_intervals: usize,
+    float_reductions: usize,
     counting_steps: usize,
     range_sums: usize,
     traces: Vec<trace::Unit>,
@@ -212,6 +231,30 @@ impl ContractSession {
 
     pub(crate) fn uses_trusted_solver(&self) -> bool {
         self.trusted != 0
+    }
+
+    pub(crate) fn parallel_reduction(&self, owner: usize, f: &Function<'_>) -> bool {
+        self.verified(owner, f).is_some_and(|v| v.parallel_reduction)
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(crate) fn float_identity(
+        &self,
+        owner: usize,
+        caller: Position,
+        pos: Position,
+        format: super::Format,
+        op: &crate::value::Operator,
+        rhs: i128,
+    ) -> bool {
+        !self.uses_trusted_solver()
+            && self
+                .bodies
+                .get(&(owner, caller))
+                .and_then(|b| b.float_identities.get(&pos))
+                .is_some_and(
+                    |rule| matches!(rule, Some((f, o, r)) if *f == format && o == op && *r == rhs),
+                )
     }
 
     #[cfg(feature = "compiler")]
@@ -365,11 +408,34 @@ impl ContractSession {
             Json::Null
         };
         let read = &solver.read;
+        if !target.is_null() && !solver.floats.is_empty() {
+            target["float"] = json!({
+                "model": airr_proof_ir::vc::float::Model::VERSION,
+                "inputs": solver.floats.inputs,
+                "literals": solver.floats.literals,
+                "operations": solver.floats.steps,
+                "comparisons": solver.floats.comparisons,
+            });
+            if !solver.floats.reductions.is_empty() {
+                target["float"]["reductions"] = json!(solver.floats.reductions);
+            }
+        }
         if !solver.predicates.is_empty() && !target.is_null() {
             target["predicates"] = json!(solver.predicates);
         }
+        if !solver.views.columns.is_empty() && !target.is_null() {
+            target["element_fields"] = json!(solver.views.columns);
+        }
         if !solver.lemmas.is_empty() && !target.is_null() {
             target["lemmas"] = json!(solver.lemmas);
+        }
+        if !solver.integer_theorems.is_empty() && !target.is_null() {
+            target["integer_theorems"] = json!(solver.integer_theorems);
+        }
+        if let Some(theorem) = &solver.theorem
+            && !target.is_null()
+        {
+            target["theorem"] = json!(theorem);
         }
         if !solver.calls.is_empty() && !target.is_null() {
             target["calls"] = json!(solver.calls);
@@ -385,18 +451,74 @@ impl ContractSession {
         {
             target["comparison"] = json!(instance);
         }
+        if let Some(instance) = &solver.record_law
+            && !target.is_null()
+        {
+            target["record_law"] = json!(instance);
+        }
         if let Some(request) = read
             && !target.is_null()
         {
             target["entry_read"] = json!(request);
         }
         self.profile.target += elapsed(started);
+        if !solver.floats.is_empty() {
+            let started = self.profile.clock();
+            self.float_units += 1;
+            self.float_reductions += solver.floats.reductions.len();
+            // Reconstruct the arithmetic before using any candidate proof,
+            // including replay and runs without a report.
+            self.kernel_rne += solver
+                .floats
+                .check_closed(|index, report| {
+                    if project.cfg.proof_report {
+                        let mut row = json!(report);
+                        row["function"] = json!(name);
+                        row["float_operation"] = json!(index);
+                        eprintln!("axioms {row}");
+                    }
+                })
+                .map_err(|why| fail(&format!("float validation failed ({why:#})")))?;
+            for c in &solver.floats.comparisons {
+                if c.inputs.is_empty() && !c.uses_reduction {
+                    self.exact_reals += 1;
+                } else {
+                    self.real_intervals += 1;
+                }
+            }
+            self.kernel_rne += solver
+                .floats
+                .check_reals(vc, |i, report| {
+                    if project.cfg.proof_report {
+                        let mut row = json!(report);
+                        row["function"] = json!(name);
+                        row["real_comparison"] = json!(i);
+                        eprintln!("axioms {row}");
+                    }
+                })
+                .map_err(|why| fail(&format!("real validation failed ({why:#})")))?;
+            self.profile
+                .verify
+                .set(self.profile.verify.get() + elapsed(started));
+        }
         let source = self
-            .verify_unit(project, name, f.pos, vc, target, None, Some((&solver, f)))
+            .verify_unit(
+                project,
+                name,
+                f.pos,
+                vc,
+                target,
+                None,
+                Some((&solver, Some(f))),
+            )
             .map_err(|mut e| {
                 predicate::explain(project, &solver, &mut e);
                 e
             })?;
+        if solver.theorem.is_some() {
+            self.exact += 1;
+        }
+        self.exact += solver.integer_theorems.len();
         if project.cfg.vc_trace
             && let Some(plan) = solver.trace
         {
@@ -435,6 +557,40 @@ impl ContractSession {
             .map(drop)
     }
 
+    pub(super) fn check_invariant(
+        &mut self,
+        project: &Project<'_>,
+        owner: usize,
+        name: &str,
+        position: Position,
+        solver: Solver,
+    ) -> Result<(), Diagnostic> {
+        self.profile.emit += solver.emit_ns;
+        let vc = &solver.conditions;
+        let target = if project.cfg.vc_trace
+            || project.cfg.vc_output.is_some()
+            || project.cfg.vc_input.is_some()
+        {
+            json!({"module":owner, "struct":name, "position":position, "conditions":vc,
+                "predicates":solver.predicates})
+        } else {
+            Json::Null
+        };
+        self.verify_unit(
+            project,
+            name,
+            position,
+            vc,
+            target,
+            None,
+            Some((&solver, None)),
+        )?;
+        if project.cfg.vc_trace {
+            self.traces.last_mut().expect("trace for checked unit").plan = solver.trace;
+        }
+        Ok(())
+    }
+
     fn verify_unit(
         &mut self,
         project: &Project<'_>,
@@ -443,7 +599,7 @@ impl ContractSession {
         vc: &Conditions,
         mut target: Json,
         numeric: Option<&gpu::Target>,
-        body: Option<(&Solver, &Function<'_>)>,
+        body: Option<(&Solver, Option<&Function<'_>>)>,
     ) -> Result<Option<trace::Source>, Diagnostic> {
         let host = body.map(|(solver, _)| solver);
         let observe = host
@@ -456,11 +612,14 @@ impl ContractSession {
         let mut lemma_cases = None;
         // A trait law can authorize every generic client. Even when Z3 is
         // requested as a comparison, independently validate its evidence.
-        let law = host.is_some_and(|s| s.comparison.is_some());
+        let law = host.is_some_and(|s| s.comparison.is_some() || s.record_law.is_some());
         let mode = if law || project.cfg.editor || project.cfg.resident { VcMode::Native } else { project.cfg.vc };
         let fail = |why: &str| error(position, format!("{name}: {why}"));
         let started = self.profile.clock();
-        let checked = vc.validated().map_err(|e| fail(&e.to_string()))?;
+        let mut checked = vc.validated().map_err(|e| fail(&e.to_string()))?;
+        if project.cfg.vc_profile {
+            checked = checked.with_profile(&self.profile.cases);
+        }
         self.profile.validate += elapsed(started);
         let started = self.profile.clock();
         let recording = project.cfg.vc_output.is_some();
@@ -545,6 +704,36 @@ impl ContractSession {
             .vc_trace
             .then(|| vec![trace::Source::TrustedZ3; vc.goals.len()]);
         for (i, g) in vc.goals.iter().enumerate() {
+            #[cfg(feature = "compiler")]
+            let probe = project.cfg.preview.costs.as_ref().map(|log| {
+                log.begin(
+                    name,
+                    g,
+                    checked.goal_size(i),
+                    &project.cfg.preview.columns,
+                    |id, x| {
+                        let origin = host.and_then(|s| {
+                            s.shifts.values().find_map(|(v, pos)| {
+                                matches!(v.node(), airr_proof_ir::vc::Node::Var(i, _) if *i == id)
+                                    .then(|| project.cfg.preview.columns.original(*pos))
+                            })
+                        });
+                        (super::goals::profile_term(vc, host, x), origin)
+                    },
+                )
+            });
+            #[cfg(feature = "compiler")]
+            let checked = match &probe {
+                Some(probe) => checked.with_profile(&probe.counters),
+                None => checked,
+            };
+            let mode = if mode == VcMode::Z3WithoutNative
+                && host.is_some_and(|s| s.native_steps.contains(&i))
+            {
+                VcMode::Native
+            } else {
+                mode
+            };
             let pos = Position {
                 line: g.line,
                 column: g.column,
@@ -552,8 +741,10 @@ impl ContractSession {
             let verify = |proof: &Proof| {
                 let started = self.profile.clock();
                 let verified = if project.cfg.proof_report
-                    && matches!(proof, Proof::Core(_) | Proof::ReadBound(_))
-                {
+                    && matches!(
+                        proof,
+                        Proof::Core(_) | Proof::ReadBound(_) | Proof::FloatDecide
+                    ) {
                     let emit = |part: Option<usize>, report: airr_proof_ir::AxiomReport| {
                         let mut row = json!(report);
                         row["function"] = json!(name);
@@ -600,6 +791,10 @@ impl ContractSession {
                 verify(&p)?;
                 p
             } else if let Some((_, proof)) = selected.take_if(|(id, _)| *id == i) {
+                verify(&proof)?;
+                proof
+            } else if g.kind == airr_proof_ir::vc::float::DECIDE {
+                let proof = Proof::FloatDecide;
                 verify(&proof)?;
                 proof
             } else if mode == VcMode::Z3Only {
@@ -659,6 +854,15 @@ impl ContractSession {
                                 if let Some(example) = example {
                                     why.push_str(&format!("\n  counterexample: {example}"));
                                 }
+                                #[cfg(feature = "compiler")]
+                                let pos = if let Some(at) = host.and_then(|s| s.sample_at) {
+                                    if let Some(bounds) = super::sample::comparison(vc, &g.conclusion) {
+                                        why.push_str(&format!("\n  required {bounds}"));
+                                    }
+                                    at
+                                } else {
+                                    pos
+                                };
                                 return Err(error(pos, why)
                                     .with_proof_state(super::goals::state(vc, host, g)));
                             }
@@ -675,7 +879,7 @@ impl ContractSession {
                 lemma_cases = Some((owner, proof.clone()));
             }
             let source = match &proof {
-                Proof::Core(_) => trace::Source::Core,
+                Proof::Core(_) | Proof::FloatDecide => trace::Source::Core,
                 Proof::ReadBound(_) => trace::Source::ReadBound,
                 Proof::Cases(_) => trace::Source::LinearCases,
             };
@@ -686,7 +890,7 @@ impl ContractSession {
                 sources[i] = source;
             }
             match &proof {
-                Proof::Core(_) => self.core += 1,
+                Proof::Core(_) | Proof::FloatDecide => self.core += 1,
                 Proof::Cases(_) => self.linear += 1,
                 #[cfg(not(feature = "compiler"))]
                 Proof::ReadBound(_) => return Err(error(pos, "external proof evidence requires the native compiler")),
@@ -1059,6 +1263,22 @@ impl ContractSession {
                 "VC core={} linear_cases={} trusted_z3={}",
                 self.core, self.linear, self.trusted
             );
+            if self.float_units != 0 {
+                eprintln!(
+                    "VC trusted_float_model={} units={} kernel_rne={} kernel_exact={} interval_checks={}",
+                    airr_proof_ir::vc::float::Model::VERSION,
+                    self.float_units,
+                    self.kernel_rne,
+                    self.exact_reals,
+                    self.real_intervals
+                );
+                if self.float_reductions != 0 {
+                    eprintln!("VC float_reductions={}", self.float_reductions);
+                }
+            }
+            if self.exact != 0 {
+                eprintln!("VC exact={}", self.exact);
+            }
             if project.cfg.vc == VcMode::Smt {
                 eprintln!("VC checked_smt_hints={}", self.hinted);
             }

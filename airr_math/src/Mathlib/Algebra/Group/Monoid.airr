@@ -195,3 +195,148 @@ by {
     intro(x, k)
     exact(M::npow_succ(k, x))
 }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_zero<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, a: M)
+    ensures a + 0 == a
+by {
+    exact(std::proof::AddZeroClass::add_zero(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_one<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, a: M)
+    ensures a * 1 == a
+by {
+    exact(std::proof::MulOneClass::mul_one(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_mul<M: Type(_)>(instance inst: std::proof::MulOneClass<M>, a: M)
+    ensures 1 * a == a
+by {
+    exact(std::proof::MulOneClass::one_mul(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_add<M: Type(_)>(instance inst: std::proof::AddZeroClass<M>, a: M)
+    ensures 0 + a == a
+by {
+    exact(std::proof::AddZeroClass::zero_add(inst, a))
+}
+
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Semigroup::{add_assoc, mul_assoc}
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_inv_eq_right_inv<M: Type(_)>(instance inst: std::proof::Monoid<M>, implicit a b c: M)
+    requires hba: b * a == 1
+    requires hac: a * c == 1
+    ensures b == c
+by { rw(one_mul(c).symm(), hba.symm(), mul_assoc, hac, mul_one(b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn left_neg_eq_right_neg<M: Type(_)>(instance inst: std::proof::AddMonoid<M>, implicit a b c: M)
+    requires hba: b + a == 0
+    requires hac: a + c == 0
+    ensures b == c
+by { rw(zero_add(c).symm(), hba.symm(), add_assoc, hac, add_zero(b)) }
+
+#[cfg(feature = "mathlib")]
+pub mod Powers {
+    use std::proof::rfl
+    use super::{mul_one, one_mul}
+    use crate::Mathlib::Algebra::Group::Semigroup::mul_assoc
+
+    pub proof fn pow_zero<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 0) == 1
+    by { exact(std::proof::Monoid::npow_zero(inst, a)) }
+
+    pub proof fn pow_succ<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, n: Nat)
+        ensures pow(a, n + 1) == pow(a, n) * a
+    by { exact(std::proof::Monoid::npow_succ(inst, n, a)) }
+
+    pub proof fn pow_one<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 1) == a
+    by { rw(pow_succ, pow_zero, one_mul) }
+
+    pub proof fn pow_succ_prime<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, n: Nat)
+        ensures pow(a, n + 1) == a * pow(a, n)
+    by {
+        induction(n) {
+            zero => { simp_only(pow_succ, pow_zero, one_mul, mul_one) },
+            succ(k, ih) => { rw(pow_succ(a, k), pow_succ, ih, mul_assoc) },
+        }
+    }
+
+    pub proof fn mul_pow_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, b: M, n: Nat)
+        ensures pow(a * b, n) * a == a * pow(b * a, n)
+    by {
+        induction(n) {
+            zero => { simp_only(pow_zero, one_mul, mul_one) },
+            succ(k, ih) => { simp_only(pow_succ_prime, ih.symm(), mul_assoc) },
+        }
+    }
+
+    pub proof fn npow_eq_pow<M: Type(_)>(instance inst: std::proof::Monoid<M>, n: Nat, x: M)
+        ensures std::proof::NPow::npow(std::proof::Monoid::toNPow(inst), n, x) == pow(x, n)
+    by { rfl() }
+
+    pub proof fn one_pow<M: Type(_)>(instance inst: std::proof::Monoid<M>, n: Nat)
+        ensures pow(1, n) == 1
+    by {
+        induction(n) {
+            zero => { rw(pow_zero) },
+            succ(k, ih) => { rw(pow_succ, ih, one_mul) },
+        }
+    }
+
+    pub proof fn pow_add<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, m: Nat, n: Nat)
+        ensures pow(a, m + n) == pow(a, m) * pow(a, n)
+    by {
+        induction(n) {
+            zero => { rw(Nat::add_zero, pow_zero, mul_one) },
+            succ(k, ih) => { rw(pow_succ, mul_assoc.symm(), ih.symm(), pow_succ.symm(), Nat::add_assoc) },
+        }
+    }
+
+    pub proof fn pow_mul<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, m: Nat, n: Nat)
+        ensures pow(a, m * n) == pow(pow(a, m), n)
+    by {
+        induction(n) {
+            zero => { rw(Nat::mul_zero, pow_zero, pow_zero) },
+            succ(k, ih) => { rw(Nat::mul_succ, pow_add, pow_succ, ih) },
+        }
+    }
+
+    pub proof fn pow_mul_prime<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, m: Nat, n: Nat)
+        ensures pow(a, m * n) == pow(pow(a, n), m)
+    by { rw(Nat::mul_comm, pow_mul) }
+
+    pub proof fn pow_mul_comm<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, m: Nat, n: Nat)
+        ensures pow(a, m) * pow(a, n) == pow(a, n) * pow(a, m)
+    by { rw(pow_add.symm(), pow_add.symm(), Nat::add_comm) }
+
+    pub proof fn pow_mul_comm_prime<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, n: Nat)
+        ensures pow(a, n) * a == a * pow(a, n)
+    by { rw(pow_succ.symm(), pow_succ_prime) }
+
+    pub proof fn pow_right_comm<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M, m: Nat, n: Nat)
+        ensures pow(pow(a, m), n) == pow(pow(a, n), m)
+    by { rw(pow_mul.symm(), Nat::mul_comm, pow_mul) }
+
+    pub proof fn pow_two<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 2) == a * a
+    by { rw(pow_succ, pow_one) }
+
+    pub proof fn pow_three<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 3) == a * (a * a)
+    by { rw(pow_succ_prime, pow_two) }
+
+    pub proof fn pow_three_prime<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 3) == a * a * a
+    by { rw(pow_succ, pow_two) }
+
+    pub proof fn sq<M: Type(_)>(instance inst: std::proof::Monoid<M>, a: M)
+        ensures pow(a, 2) == a * a
+    by { exact(pow_two(a)) }
+}

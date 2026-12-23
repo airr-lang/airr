@@ -101,3 +101,26 @@ by { exact(Iff::rfl) }
 pub proof fn mem_univ<α: Type(_)>(x: α)
     ensures member(x, Set::univ(α))
 by { exact(True::intro) }
+
+pub proof fn mapsTo_image<α: Type(_), β: Type(_)>(f: fn(α) -> β, s: Set<α>)
+    ensures (forall |implicit x: α| member(x, s) -> member(f(x), image(f, s)))
+by {
+    intro(x, hx)
+    exact(Exists::intro(x, And::intro(hx, Eq::refl(f(x)))))
+}
+
+pub proof fn mapsTo_preimage<α: Type(_), β: Type(_)>(f: fn(α) -> β, t: Set<β>)
+    ensures (forall |implicit x: α| member(x, inverse_image(f, t)) -> member(f(x), t))
+by {
+    intro(x, hx)
+    exact(hx)
+}
+
+pub mod Membership {
+    pub mod mem {
+        pub proof fn out<α: Type(_)>(implicit a: α, implicit p: fn(α) -> Prop)
+            requires arg: member(a, Set::ofPred(p))
+            ensures p(a)
+        by { exact(arg) }
+    }
+}

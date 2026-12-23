@@ -573,13 +573,7 @@ impl Sets<'_> {
                 if r.ty.sets == 0
                     && let Base::Function(_) = r.ty.base
                 {
-                    let (a, b) = self.signature(r.ty)?;
-                    let (mid, c) = self.signature(s.ty)?;
-                    ensure!(mid == b, "comp requires matching intermediate types");
-                    return Ok(Term {
-                        ty: self.arrow(a, c),
-                        value: Value::Composition(Rc::new(s), Rc::new(r)),
-                    });
+                    return self.compose_functions(s, r);
                 }
                 let (a, b) = self.components(r.ty.element()?)?;
                 let (mid, c) = self.components(s.ty.element()?)?;

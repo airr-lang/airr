@@ -521,6 +521,10 @@ impl<'a> Compiler<'_, 'a> {
         self.prepare_owner_flags(module, names, &written, pos)?;
         let then_block = self.new_block();
         let else_block = self.new_block();
+        #[cfg(feature = "cpp-codegen")]
+        if self.project.cfg.cpp_debug && self.project.modules[module].owned {
+            self.blocks[self.current].exit_site = Some((condition, module, pos.line));
+        }
         self.blocks[self.current].end = Some(Terminator::Branch {
             condition,
             yes: then_block,
@@ -720,6 +724,8 @@ impl<'a> Compiler<'_, 'a> {
             return Ok(test);
         }
         self.require_type(Some(Ty::Bool), test, pos, "while condition")?;
+        #[cfg(feature = "cpp-codegen")]
+        let test_block = self.current;
         let exit = self.enter_loop_body(test);
         let mut loop_names = names.clone();
         self.enter_owner_scope();
@@ -740,6 +746,10 @@ impl<'a> Compiler<'_, 'a> {
             self.next_iteration(module, &loop_names, pos)?;
         }
         self.pop_owner_scope();
+        #[cfg(feature = "cpp-codegen")]
+        if self.loops.last().unwrap().break_exit.is_none() {
+            self.blocks[header].loop_test = Some(test_block);
+        }
         self.finish_loop(module, exit, names, pos)?;
         self.push(module, Instruction::Literal(Value::Null), pos)
     }
@@ -818,12 +828,18 @@ impl<'a> Compiler<'_, 'a> {
             Instruction::Apply(Operator::Eq, vec![tag, some_tag]),
             pos,
         )?;
+        #[cfg(feature = "cpp-codegen")]
+        let test_block = self.current;
         let exit = self.enter_loop_body(test);
         let item = self.push(
             module,
             Instruction::Apply(Operator::Payload(some, 0), vec![option]),
             pos,
         )?;
+        #[cfg(any(feature = "ts", feature = "cpp-codegen"))]
+        if self.project.cfg.keep_binding_names() && self.project.modules[module].owned && element != "_" {
+            self.steps[item].binding_name = Some(element.into());
+        }
         let mut loop_names = names.clone();
         loop_names.bind_scoped(element, item);
         let body_block = self.current;
@@ -850,6 +866,18 @@ impl<'a> Compiler<'_, 'a> {
             self.next_iteration(module, &loop_names, pos)?;
         }
         self.pop_owner_scope();
+        #[cfg(feature = "cpp-codegen")]
+        if self.loops.last().unwrap().break_exit.is_none() {
+            self.blocks[header].loop_test = Some(test_block);
+            if matches!(&self.steps[initial].ty, Ty::Struct(s) if s.is_slice_iter()
+                    || s.0.module == "std/src/slice.airr" && s.0.name == "ByteIter")
+                || is_range && self.steps[item].ty == Ty::I64
+                    && self.steps[initial].ty == self.steps[iterable].ty
+                    && matches!(&self.steps[initial].ty, Ty::Struct(s) if s.0.arguments == [Ty::I64])
+            {
+                self.blocks[header].iter_item = Some(item);
+            }
+        }
         if is_range
             && self.steps[item].ty == Ty::I64
             && self.steps[initial].ty == self.steps[iterable].ty

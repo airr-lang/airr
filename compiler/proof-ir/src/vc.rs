@@ -3,14 +3,19 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 mod balance;
+mod congruence;
 pub mod contracts;
 mod core;
 pub mod counting;
+pub mod float;
+mod focus;
 pub mod gpu;
 pub mod prefix;
 mod range_cost;
 mod read_bound;
+mod sign;
 mod smt;
 pub mod storage;
 pub use range_cost::RangeCost;
@@ -180,7 +185,14 @@ impl V {
     }
 
     fn sort(&self, scope: &[Binding], depth: usize, fuel: &mut usize) -> Result<Sort> {
-        ensure!(depth < 96 && *fuel > 0, "VC expression limit exceeded");
+        ensure!(
+            depth < 96,
+            "VC expression limit exceeded (nesting depth): {depth}/96"
+        );
+        ensure!(
+            *fuel > 0,
+            "VC expression limit exceeded (node budget): no nodes left"
+        );
         *fuel -= 1;
         let mut ty = |x: &V| x.sort(scope, depth + 1, fuel);
         let mut expect = |x: &V, s: Sort| -> Result<()> {
@@ -283,6 +295,10 @@ pub struct Goal {
     pub kind: String,
     pub facts: Vec<V>,
     pub conclusion: V,
+    // Instantiation hints only. These indices are ordinary in-scope integer
+    // variables and every instantiated premise keeps its guards.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub introduced: Vec<usize>,
     scope: usize,
 }
 
@@ -337,15 +353,19 @@ impl Conditions {
             kind: kind.into(),
             facts: facts.to_vec(),
             conclusion: goal.clone(),
+            introduced: Vec::new(),
             scope: self.bindings.len(),
         });
     }
     pub fn validate(&self) -> Result<()> {
-        let mut fuel = 1_000_000;
+        const NODES: usize = 1_000_000;
+        let mut fuel = NODES;
         for (i, b) in self.bindings.iter().enumerate() {
             if let Some(v) = &b.value {
                 ensure!(
-                    v.sort(&self.bindings[..i], 0, &mut fuel)? == b.sort,
+                    v.sort(&self.bindings[..i], 0, &mut fuel).map_err(|e| {
+                        anyhow::anyhow!("{e} at binding {i}, used {}/{} nodes", NODES - fuel, NODES)
+                    })? == b.sort,
                     "ill-typed VC definition"
                 );
             }
@@ -353,9 +373,27 @@ impl Conditions {
         for (i, g) in self.goals.iter().enumerate() {
             ensure!(i == g.operation, "invalid VC operation order");
             ensure!(g.scope <= self.bindings.len(), "invalid scope");
+            ensure!(
+                g.introduced.len() <= 32
+                    && g.introduced.iter().all(|&i| i < g.scope
+                        && self.bindings[i].sort == Sort::Int
+                        && self.bindings[i].value.is_none()),
+                "invalid introduced index"
+            );
             for x in g.facts.iter().chain([&g.conclusion]) {
                 ensure!(
-                    x.sort(&self.bindings[..g.scope], 0, &mut fuel)? == Sort::Bool,
+                    x.sort(&self.bindings[..g.scope], 0, &mut fuel)
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                "{e} at {}:{} ({}), used {}/{} nodes",
+                                g.line,
+                                g.column,
+                                g.kind,
+                                NODES - fuel,
+                                NODES
+                            )
+                        })?
+                        == Sort::Bool,
                     "expected proposition"
                 );
             }
@@ -365,6 +403,7 @@ impl Conditions {
 }
 
 mod linear;
+pub(crate) use linear::cuts::derive;
 mod reduce;
 use reduce::{Branch, Budget};
 
@@ -373,23 +412,119 @@ use reduce::{Branch, Budget};
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub enum Proof {
     Core(Vec<String>),
+    /// Reconstruct and check a closed Nat reduction in the strict kernel.
+    FloatDecide,
     Cases(Vec<Step>),
     ReadBound(ReadBound),
 }
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub enum Step {
     Split,
+    /// Direct hypotheses, literal bounds and substitution from integer equalities.
+    Congruence,
+    /// Recompute signs from unconditional integer facts and definitions.
+    Sign,
+    /// Use only unconditional linear inequalities. Keep the full conclusion.
+    LinearFacts,
+    /// Project scalar premises or establish bounds before splitting a conditional equality.
+    Focused,
+    /// Substitute unconditional integer equalities before arithmetic.
+    Substitute,
+    /// Keep integer conditionals opaque for this entire derivation.
+    OpaqueIntegers,
     Linear(Vec<(usize, u64)>),
+    /// Each row is a nonnegative combination of earlier inequalities,
+    /// tightened by the gcd of its nonconstant integer coefficients.
+    Cuts(Vec<Vec<(usize, u64)>>),
+    /// A positive combination or integer cuts after expanding products.
+    Products(Vec<Vec<(usize, u64)>>),
 }
 
 /// Validate a whole function once. The immutable borrow keeps the goal
 /// order, scopes and sorts fixed throughout search and replay.
-pub struct Validated<'a>(&'a Conditions);
+#[derive(Clone, Copy)]
+pub struct Validated<'a>(&'a Conditions, Option<&'a CaseProfile>);
+
+/// Count attempted branches, including discarded search strategies. These
+/// counters are optional and have no influence on the proof or its budget.
+#[derive(Default, Serialize)]
+pub struct CaseProfile {
+    search: CaseCounts,
+    replay: CaseCounts,
+    #[serde(skip)]
+    definitions: Option<std::sync::Mutex<std::collections::BTreeMap<usize, (V, usize)>>>,
+}
+
+impl CaseProfile {
+    /// Binding IDs are local to one VC. Whole-session profiles keep counts only.
+    pub fn per_goal() -> Self {
+        Self {
+            definitions: Some(Default::default()),
+            ..Default::default()
+        }
+    }
+
+    fn expansion(&self, id: usize, term: &V, steps: usize) {
+        if let Some(data) = &self.definitions {
+            let mut rows = data.lock().unwrap();
+            if rows.len() < 4096 || rows.contains_key(&id) {
+                rows.entry(id).or_insert_with(|| (term.clone(), 0)).1 += steps;
+            }
+        }
+    }
+
+    /// Inclusive reduction steps for the most expensive shared definition.
+    pub fn hottest_definition(&self) -> Option<(usize, V, usize)> {
+        let rows = self.definitions.as_ref()?.lock().unwrap();
+        rows.iter()
+            .max_by_key(|(_, (_, steps))| *steps)
+            .map(|(id, (v, n))| (*id, v.clone(), *n))
+    }
+}
+
+#[derive(Default, Serialize)]
+struct CaseCounts {
+    reduction_steps: AtomicUsize,
+    cache_hits: AtomicUsize,
+    proof_steps: AtomicUsize,
+    peak_branches: AtomicUsize,
+}
+
+impl CaseCounts {
+    fn record(&self, reductions: usize, depth: usize) {
+        self.reduction_steps
+            .fetch_add(reductions, Ordering::Relaxed);
+        self.proof_steps.fetch_add(1, Ordering::Relaxed);
+        self.peak_branches.fetch_max(depth, Ordering::Relaxed);
+    }
+}
+
+// A variable shift produces a tree of integer choices. A bound on its
+// result can often be proved from the operand's range alone. Keep the
+// entire tree in the conclusion, dropping only non-linear premises.
+fn can_use_linear_facts(goal: &V) -> bool {
+    match goal.node() {
+        And(a, b) | Or(a, b) => can_use_linear_facts(a) && can_use_linear_facts(b),
+        Eq(a, b) => linear::hints::inequalities(&a.le(b)),
+        Le(a, b) | Lt(a, b)
+            if matches!((a.node(), b.node()), (Int(_), If(..)) | (If(..), Int(_))) =>
+        {
+            true
+        }
+        _ => linear::hints::inequalities(goal),
+    }
+}
+
+fn linear_goal(g: &Goal) -> Goal {
+    let mut simple = g.clone();
+    simple.facts.retain(linear::hints::inequalities);
+    simple
+}
 
 impl Conditions {
     pub fn validated(&self) -> Result<Validated<'_>> {
         self.validate()?;
-        Ok(Validated(self))
+        Ok(Validated(self, None))
     }
 
     pub fn prove(&self, id: usize) -> Result<Proof> {
@@ -401,11 +536,42 @@ impl Conditions {
     }
 }
 
-impl Validated<'_> {
+impl<'a> Validated<'a> {
+    /// Count nodes as in validate(), without recharging shared definitions.
+    /// Return the index and size of the largest premise for diagnostics.
+    pub fn goal_size(&self, id: usize) -> Option<(usize, usize, Option<(usize, usize)>)> {
+        let g = self.0.goals.get(id)?;
+        let nodes = |x: &V| {
+            let mut fuel = usize::MAX;
+            x.sort(&self.0.bindings[..g.scope], 0, &mut fuel).ok()?;
+            Some(usize::MAX - fuel)
+        };
+        let conclusion = nodes(&g.conclusion)?;
+        let mut total = conclusion;
+        let mut largest = None;
+        for (index, fact) in g.facts.iter().enumerate() {
+            let n = nodes(fact)?;
+            total += n;
+            if largest.is_none_or(|(_, old)| n > old) {
+                largest = Some((index, n));
+            }
+        }
+        Some((total, conclusion, largest))
+    }
+
+    pub fn with_profile(mut self, profile: &'a CaseProfile) -> Self {
+        self.1 = Some(profile);
+        self
+    }
+
     /// Keep a direct kernel proof ahead of any branch certificate, including
     /// one supplied as a search hint by a more general lemma.
     pub fn prove_core(&self, id: usize) -> Result<Option<Proof>> {
         let g = self.0.goals.get(id).context("unknown VC goal")?;
+        if g.kind == float::DECIDE {
+            float::check_goal(self.0, g)?;
+            return Ok(Some(Proof::FloatDecide));
+        }
         Ok(core::prove(self.0, g)?.map(Proof::Core))
     }
 
@@ -438,17 +604,142 @@ impl Validated<'_> {
         mut find: impl FnMut(&[linear::Row]) -> Result<Option<linear::Combination>>,
     ) -> Result<Proof> {
         let g = self.0.goals.get(id).context("unknown VC goal")?;
+        ensure!(
+            g.kind != float::DECIDE,
+            "float_decide requires a kernel proof"
+        );
+        if congruence::closes(self.0, g) {
+            if let Some(stats) = self.1 {
+                stats.search.record(0, 1);
+            }
+            return Ok(Proof::Cases(vec![Step::Congruence]));
+        }
+        if sign::closes(self.0, g) {
+            if let Some(stats) = self.1 {
+                stats.search.record(0, 1);
+            }
+            return Ok(Proof::Cases(vec![Step::Sign]));
+        }
+        // Avoid enumerating unrelated control-flow and variable shifts to prove
+        // a simple range. Replay reconstructs the exact same subset of premises.
+        if can_use_linear_facts(&g.conclusion) {
+            let simple = linear_goal(g);
+            if simple.facts.len() != g.facts.len()
+                && let Ok(Proof::Cases(mut steps)) = self.derive_cases(
+                    &|| Branch::with_linear_facts(self.0, &simple),
+                    false,
+                    &mut |rows| Ok(linear::find(rows)),
+                )
+                && steps.len() < 4096
+            {
+                steps.insert(0, Step::LinearFacts);
+                return Ok(Proof::Cases(steps));
+            }
+        }
+        if let Some(subset) = focus::select(self.0, g)
+            && let Ok(Proof::Cases(mut steps)) = self.derive_cases(
+                &|| Branch::with_linear_facts(self.0, &subset),
+                false,
+                &mut |rows| Ok(linear::find(rows)),
+            )
+            && steps.len() < 4096
+        {
+            steps.insert(0, Step::Focused);
+            return Ok(Proof::Cases(steps));
+        }
+        if let Some(rewritten) = congruence::rewrite(self.0, g) {
+            // A quotient or variable shift may now be a named local. Try its
+            // range before expanding unrelated contracts in the full context.
+            if can_use_linear_facts(&rewritten.conclusion) {
+                let simple = linear_goal(&rewritten);
+                if simple.facts.len() != rewritten.facts.len()
+                    && let Ok(Proof::Cases(mut steps)) = self.derive_cases(
+                        &|| Branch::with_linear_facts(self.0, &simple),
+                        false,
+                        &mut |rows| Ok(linear::find(rows)),
+                    )
+                    && steps.len() + 2 <= 4096
+                {
+                    steps.splice(0..0, [Step::Substitute, Step::LinearFacts]);
+                    return Ok(Proof::Cases(steps));
+                }
+            }
+            if let Ok(Proof::Cases(mut steps)) =
+                self.derive_cases(&|| Branch::start(self.0, &rewritten), false, &mut |rows| {
+                    Ok(linear::find(rows))
+                })
+                && steps.len() < 4096
+            {
+                steps.insert(0, Step::Substitute);
+                return Ok(Proof::Cases(steps));
+            }
+        }
+        self.derive_cases(&|| Branch::start(self.0, g), false, &mut find)
+    }
+
+    fn derive_cases(
+        &self,
+        start: &impl Fn() -> Branch,
+        opaque: bool,
+        find: &mut impl FnMut(&[linear::Row]) -> Result<Option<linear::Combination>>,
+    ) -> Result<Proof> {
         let mut budget = Budget::new(self.0);
-        let mut steps = vec![];
-        let mut stack = vec![Branch::start(self.0, g)];
+        budget.profile = self.1;
+        budget.opaque_integers = opaque;
+        let mut steps = if opaque {
+            vec![Step::OpaqueIntegers]
+        } else {
+            vec![]
+        };
+        let mut stack = vec![start()];
+        let step_limit = if opaque { 64 } else { 4096 };
         while let Some(mut branch) = stack.pop() {
             ensure!(
-                steps.len() < 4096 && stack.len() < 96,
-                "VC proof limit exceeded"
+                steps.len() < step_limit,
+                "VC proof limit exceeded (proof steps): {}/{step_limit}",
+                steps.len()
             );
-            let decision = branch.reduce(&mut budget)?;
-            if let Some(combination) = find(&branch.linear_rows())? {
+            ensure!(
+                stack.len() < 96,
+                "VC proof limit exceeded (pending branches): {}/96",
+                stack.len()
+            );
+            let before = budget.remaining;
+            let hits = budget.cache_hits;
+            let decision = branch.reduce(&mut budget);
+            if let Some(stats) = self.1 {
+                stats
+                    .search
+                    .cache_hits
+                    .fetch_add(budget.cache_hits - hits, Ordering::Relaxed);
+                stats
+                    .search
+                    .record(before - budget.remaining, stack.len() + 1);
+            }
+            let decision = decision?;
+            // Before enumerating shifts, try a short derivation independent
+            // of their values. Replay needs only the successful derivation.
+            if steps.is_empty()
+                && budget.integer_choice
+                && let Ok(proof) = self.derive_cases(start, true, find)
+            {
+                return Ok(proof);
+            }
+            let rows = branch.linear_rows();
+            let combination = if opaque {
+                linear::find(&rows)
+            } else {
+                find(&rows)?
+            };
+            if let Some(combination) = combination {
                 steps.push(Step::Linear(combination));
+            } else if decision.is_none()
+                && !branch.has_logical_split()
+                && let Some(cuts) = linear::cuts::find(&rows)
+            {
+                steps.push(Step::Cuts(cuts));
+            } else if let Some(proof) = linear::polynomial::find(&rows) {
+                steps.push(Step::Products(proof));
             } else if let Some((a, b)) = branch.split(decision) {
                 steps.push(Step::Split);
                 stack.extend([b, a]);
@@ -459,53 +750,131 @@ impl Validated<'_> {
         Ok(Proof::Cases(steps))
     }
 
-    /// One strict kernel result per conjunct. Branch certificates have
-    /// no kernel theorem and must never be reported as axiom-free proofs.
+    /// Direct proofs give one strict result per conjunct. A float decision
+    /// reduces the entire proposition. Branch certificates have no theorem.
     pub fn verify_with_reports(&self, id: usize, proof: &Proof) -> Result<Vec<crate::AxiomReport>> {
-        if let Proof::ReadBound(bound) = proof {
-            return self.verify_read_bound(id, bound).map(|report| vec![report]);
-        }
-        if let Proof::Core(proofs) = proof {
-            let g = self
-                .0
-                .goals
-                .get(id)
-                .ok_or_else(|| anyhow::anyhow!("unknown VC goal"))?;
-            return core::verify(self.0, g, proofs, true);
-        }
-        self.verify(id, proof)?;
-        Ok(Vec::new())
+        self.verify_evidence(id, proof, true)
     }
 
     /// Check evidence against the caller's goal. No search or SMT invocation
     /// occurs here. A branch without a derivation is never accepted.
     pub fn verify(&self, id: usize, proof: &Proof) -> Result<()> {
-        let g = self
-            .0
-            .goals
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("unknown VC goal"))?;
-        let steps = match proof {
-            Proof::Core(proofs) => return core::verify(self.0, g, proofs, false).map(drop),
-            Proof::ReadBound(bound) => return self.verify_read_bound(id, bound).map(drop),
-            Proof::Cases(steps) => steps,
-        };
-        ensure!(steps.len() <= 4096, "VC proof limit exceeded");
+        self.verify_evidence(id, proof, false).map(drop)
+    }
+
+    fn verify_evidence(
+        &self,
+        id: usize,
+        proof: &Proof,
+        reports: bool,
+    ) -> Result<Vec<crate::AxiomReport>> {
+        let g = self.0.goals.get(id).context("unknown VC goal")?;
+        match proof {
+            Proof::FloatDecide => Ok(vec![float::check_goal(self.0, g)?]),
+            _ if g.kind == float::DECIDE => bail!("missing float_decide evidence"),
+            Proof::Core(proofs) => core::verify(self.0, g, proofs, reports),
+            Proof::ReadBound(bound) => Ok(vec![self.verify_read_bound(id, bound)?]),
+            Proof::Cases(steps) => {
+                self.verify_cases(g, steps)?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn verify_cases(&self, g: &Goal, steps: &[Step]) -> Result<()> {
+        ensure!(
+            steps.len() <= 4096,
+            "VC proof limit exceeded (replay steps): {}/4096",
+            steps.len()
+        );
+        if matches!(steps, [Step::Sign]) {
+            ensure!(sign::closes(self.0, g), "invalid sign proof");
+            if let Some(stats) = self.1 {
+                stats.replay.record(0, 1);
+            }
+            return Ok(());
+        }
+        if matches!(steps, [Step::Congruence]) {
+            if let Some(stats) = self.1 {
+                stats.replay.record(0, 1);
+            }
+            ensure!(
+                congruence::closes(self.0, g),
+                "invalid equality substitution"
+            );
+            return Ok(());
+        }
         let mut budget = Budget::new(self.0);
-        let mut stack = vec![Branch::start(self.0, g)];
+        budget.profile = self.1;
+        let rewritten;
+        let (g, steps) = if let [Step::Substitute, rest @ ..] = steps {
+            rewritten = congruence::rewrite(self.0, g).context("no integer substitution")?;
+            (&rewritten, rest)
+        } else {
+            (g, steps)
+        };
+        let (start, steps) = if let [Step::LinearFacts, rest @ ..] = steps {
+            ensure!(
+                can_use_linear_facts(&g.conclusion),
+                "expected a linear or conditional bound"
+            );
+            (Branch::with_linear_facts(self.0, &linear_goal(g)), rest)
+        } else if let [Step::Focused, rest @ ..] = steps {
+            let subset = focus::select(self.0, g).context("no scalar premise slice")?;
+            (Branch::with_linear_facts(self.0, &subset), rest)
+        } else {
+            (Branch::start(self.0, g), steps)
+        };
+        let steps = if let [Step::OpaqueIntegers, rest @ ..] = steps {
+            budget.opaque_integers = true;
+            rest
+        } else {
+            steps
+        };
+        let mut stack = vec![start];
         for step in steps {
-            ensure!(stack.len() < 96, "VC proof depth exceeded");
+            ensure!(
+                stack.len() < 96,
+                "VC proof limit exceeded (pending branches): {}/96",
+                stack.len()
+            );
             let Some(mut branch) = stack.pop() else {
                 bail!("extra VC proof step")
             };
-            let decision = branch.reduce(&mut budget)?;
+            let before = budget.remaining;
+            let hits = budget.cache_hits;
+            let decision = branch.reduce(&mut budget);
+            if let Some(stats) = self.1 {
+                stats
+                    .replay
+                    .cache_hits
+                    .fetch_add(budget.cache_hits - hits, Ordering::Relaxed);
+                stats
+                    .replay
+                    .record(before - budget.remaining, stack.len() + 1);
+            }
+            let decision = decision?;
             match step {
+                Step::Congruence => bail!("expected a standalone congruence proof"),
+                Step::Sign => bail!("expected a standalone sign proof"),
+                Step::LinearFacts => bail!("expected premise selection only at the start"),
+                Step::Focused => bail!("expected scalar projection only at the start"),
+                Step::Substitute => bail!("expected integer substitution only at the start"),
+                Step::OpaqueIntegers => bail!("expected opacity only at the start"),
                 Step::Split => {
                     let Some((a, b)) = branch.split(decision) else {
                         bail!("invalid VC split")
                     };
                     stack.extend([b, a]);
                 }
+                Step::Cuts(cuts) => ensure!(
+                    linear::cuts::check(&branch.linear_rows(), cuts),
+                    "invalid integer cuts"
+                ),
+                Step::Products(proof) => ensure!(
+                    linear::polynomial::check(&branch.linear_rows(), proof),
+                    "invalid polynomial combination"
+                ),
                 Step::Linear(terms) => ensure!(
                     linear::check(&branch.linear_rows(), terms),
                     "invalid linear combination"

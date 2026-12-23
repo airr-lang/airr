@@ -1,7 +1,7 @@
 //! Law-bearing, borrowed comparisons. Check the law statements before using
 //! their finite-rank model, and prove each instance with its own method body.
 use super::*;
-use crate::modules::{Item, Project, TraitId};
+use crate::modules::{FunctionId, Item, Project, TraitId};
 use crate::parser::{Trait, TraitImpl};
 
 // Signature preflight also runs before name resolution for Cargo stubs.
@@ -37,10 +37,10 @@ pub(crate) fn ordered_sequence(f: &Function<'_>) -> bool {
 
 #[derive(serde::Serialize)]
 pub(super) struct Instance {
-    declaration: (usize, Position),
-    receiver: String,
-    field: Option<String>,
-    laws: Vec<(String, Position, Position)>,
+    pub(super) declaration: (usize, Position),
+    pub(super) receiver: String,
+    pub(super) field: Option<String>,
+    pub(super) laws: Vec<(String, Position, Position)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,7 @@ enum Law {
     Transitive,
 }
 
-fn signature(f: &Function<'_>, receiver: Option<&TypeName>) -> bool {
+fn signature(f: &Function<'_>, accepts: impl Fn(usize, &TypeName) -> bool) -> bool {
     let mut names = HashSet::new();
     !f.is_generic()
         && !f.is_async
@@ -57,15 +57,13 @@ fn signature(f: &Function<'_>, receiver: Option<&TypeName>) -> bool {
         && !f.infer_raises
         && f.raises.is_none()
         && f.returns.is_none()
-        && f.parameters.iter().all(|p| {
+        && f.parameters.iter().enumerate().all(|(i, p)| {
             !p.mutable
                 && !p.reference
                 && p.default.is_none()
                 && names.insert(p.name)
                 && p.name != "self"
-                && p.ty.as_ref().is_some_and(|ty| {
-                    matches!(ty, TypeName::Named(n) if n == "Self") || Some(ty) == receiver
-                })
+                && p.ty.as_ref().is_some_and(|ty| accepts(i, ty))
         })
 }
 
@@ -78,7 +76,9 @@ fn schema(project: &Project<'_>, owner: usize, law: &Function<'_>) -> Result<Law
             "expected a totality or transitivity law over Self::le",
         )
     };
-    if !signature(law, None) || !matches!(law.parameters.len(), 2 | 3) {
+    if !signature(law, |_, ty| matches!(ty, TypeName::Named(n) if n == "Self"))
+        || !matches!(law.parameters.len(), 2 | 3)
+    {
         return Err(bad());
     }
     let mut v = Verifier::new(project, owner);
@@ -146,7 +146,19 @@ fn schemas(project: &Project<'_>, id: TraitId) -> Result<Vec<Law>, Diagnostic> {
         .collect()
 }
 
-fn match_laws(decl: &Trait<'_>, imp: &TraitImpl<'_>) -> Result<(), Diagnostic> {
+pub(super) fn match_laws(
+    project: &Project<'_>,
+    owner: usize,
+    decl: &Trait<'_>,
+    imp: &TraitImpl<'_>,
+    item: Option<&TypeName>,
+) -> Result<(), Diagnostic> {
+    // Both spellings occur in the implementation's scope. An imported
+    // alias and a qualified path can name the same receiver or Item.
+    let same = |a: &TypeName, b: &TypeName| {
+        let resolve = |ty| record::resolve(project, owner, ty, &imp.generics, imp.pos);
+        a == b || matches!((resolve(a), resolve(b)), (Ok(x), Ok(y)) if x == y)
+    };
     for law in &decl.laws {
         let Some(proof) = imp.laws.iter().find(|f| f.name == law.name) else {
             return Err(error(
@@ -154,7 +166,18 @@ fn match_laws(decl: &Trait<'_>, imp: &TraitImpl<'_>) -> Result<(), Diagnostic> {
                 format!("missing proof of {}::{}", decl.name, law.name),
             ));
         };
-        if !signature(proof, Some(&imp.receiver)) || proof.parameters.len() != law.parameters.len()
+        if proof.parameters.len() != law.parameters.len()
+            || !signature(proof, |i, ty| {
+                let expected = law.parameters[i].ty.as_ref();
+                expected == Some(ty)
+                    || match expected {
+                        Some(TypeName::Named(n)) if n == "Self" => same(ty, &imp.receiver),
+                        Some(TypeName::Named(n)) if n == "Self::Item" => {
+                            item.is_some_and(|t| same(ty, t))
+                        }
+                        _ => false,
+                    }
+            })
         {
             return Err(error(
                 proof.pos,
@@ -170,13 +193,35 @@ fn match_laws(decl: &Trait<'_>, imp: &TraitImpl<'_>) -> Result<(), Diagnostic> {
 
 pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
     let mut laws = HashMap::new();
+    let mut observations = HashMap::new();
+    let equality = equality::standard_trait(project)?;
+    project.contracts.borrow_mut().equality_trait = equality;
     for (owner, module) in project.modules.iter().enumerate() {
         for (index, tr) in module.file.traits.iter().enumerate() {
             let id = TraitId { owner, index };
+            if Some(id) == equality {
+                continue;
+            }
             if crate::modules::instances::algebraic(tr) {
-                project
+                let required = project
                     .validate_algebraic(id)
                     .map_err(|e| error(tr.pos, format!("{e:#}")).in_file(&module.source))?;
+                if !required.is_empty() {
+                    for law in &tr.laws {
+                        if !signature(law, |_, ty| {
+                            matches!(ty, TypeName::Named(n)
+                            if matches!(n.as_str(), "Self" | "Self::Item" | "i64" | "bool"))
+                        }) || !law
+                            .parameters
+                            .iter()
+                            .any(|p| matches!(&p.ty, Some(TypeName::Named(n)) if n == "Self"))
+                        {
+                            return Err(error(law.pos, "expected law parameters of type Self and optional i64, bool or Self::Item arguments")
+                                .in_file(&module.source));
+                        }
+                    }
+                    observations.insert(id, required);
+                }
             } else if !tr.laws.is_empty() {
                 laws.insert(
                     id,
@@ -184,11 +229,41 @@ pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
                 );
             }
         }
+        // A law can use a helper from a later impl, including one in a
+        // different file. Register public preconditions before expanding it.
+        for (index, imp) in module.file.inherent.iter().enumerate() {
+            method::register(project, owner, &imp.receiver, &imp.methods, index, None)
+                .map_err(|e| e.in_file(&module.source))?;
+        }
+        for (index, imp) in module.file.implementations.iter().enumerate() {
+            let id = project.trait_id(owner, &imp.trait_name, imp.pos)?;
+            method::register(project, owner, &imp.receiver, &imp.methods, index, Some(id))
+                .map_err(|e| e.in_file(&module.source))?;
+        }
     }
     for (owner, module) in project.modules.iter().enumerate() {
-        for imp in &module.file.implementations {
+        for (block, imp) in module.file.implementations.iter().enumerate() {
             let id = project.trait_id(owner, &imp.trait_name, imp.pos)?;
             let decl = project.trait_decl(id);
+            if Some(id) == equality {
+                match_laws(project, owner, decl, imp, None)
+                    .map_err(|e| e.in_file(&module.source))?;
+                if !project.is_standard(owner) || module.owned {
+                    equality::prove(project, owner, imp, id)
+                        .map_err(|e| e.in_file(&module.source))?;
+                }
+                continue;
+            }
+            if let Some(required) = observations.get(&id) {
+                observations::prove(project, owner, imp, id, required)
+                    .map_err(|e| e.in_file(&module.source))?;
+                project
+                    .contracts
+                    .borrow_mut()
+                    .proved_laws
+                    .insert((owner, block));
+                continue;
+            }
             if crate::modules::instances::algebraic(decl) {
                 return Err(error(
                     imp.pos,
@@ -199,7 +274,7 @@ pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
             if decl.laws.is_empty() && imp.laws.is_empty() {
                 continue;
             }
-            match_laws(decl, imp).map_err(|e| e.in_file(&module.source))?;
+            match_laws(project, owner, decl, imp, None).map_err(|e| e.in_file(&module.source))?;
             // As with other contracts, check implicit std on first proof use.
             if !project.is_standard(owner) || module.owned {
                 prove(project, owner, imp, id, &laws[&id])
@@ -210,10 +285,13 @@ pub(super) fn validate(project: &Project<'_>) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-// The comparison must be a terminating expression over integer operands or
-// one common integer field. Reject calls, effects and arithmetic (including
-// potentially overflowing operations) before evaluating any logical branch.
-fn inspect(body: &Statement<'_>, field: &mut Option<String>) -> Result<(), Diagnostic> {
+// Reject calls, effects and arithmetic before evaluating any logical branch.
+// Order uses a single key. Equality may need every field of a record.
+pub(super) fn inspect(
+    body: &Statement<'_>,
+    equality: bool,
+    field: &mut impl FnMut(&str) -> bool,
+) -> Result<(), Diagnostic> {
     if body.binding.is_some()
         || body.pattern.is_some()
         || !body.destination.is_empty()
@@ -224,11 +302,15 @@ fn inspect(body: &Statement<'_>, field: &mut Option<String>) -> Result<(), Diagn
             "expected a pure comparison expression",
         ));
     }
-    inspect_nodes(&body.expression, field)
+    inspect_nodes(&body.expression, equality, field)
 }
 
-fn inspect_nodes(nodes: &Nodes<'_>, field: &mut Option<String>) -> Result<(), Diagnostic> {
-    for (expr, pos) in nodes {
+fn inspect_nodes(
+    nodes: &Nodes<'_>,
+    equality: bool,
+    field: &mut impl FnMut(&str) -> bool,
+) -> Result<(), Diagnostic> {
+    for (i, (expr, pos)) in nodes.iter().enumerate() {
         match expr {
             Expr::Name(_)
             | Expr::Number { .. }
@@ -241,12 +323,37 @@ fn inspect_nodes(nodes: &Nodes<'_>, field: &mut Option<String>) -> Result<(), Di
                 | Operator::Eq
                 | Operator::Ne,
             ) => (),
-            Expr::Field(name) if field.as_deref().is_none_or(|s| s == *name) => {
-                *field = Some((*name).into())
+            Expr::Field(name) => {
+                if !field(name) {
+                    return Err(error(*pos, "expected a pure comparison on one integer key"));
+                }
             }
-            Expr::DottedName { projection, .. } => inspect_nodes(projection, field)?,
-            Expr::Logical { rhs, .. } => inspect(rhs, field)?,
-            _ => return Err(error(*pos, "expected a pure comparison on one integer key")),
+            Expr::DottedName { projection, .. } => inspect_nodes(projection, equality, field)?,
+            Expr::Logical { rhs, .. } => inspect(rhs, equality, field)?,
+            Expr::Callee { dotted: true, .. } | Expr::ArgumentValue(_) if equality => (),
+            Expr::Method {
+                name: "beq",
+                field_first: false,
+                arguments,
+                ..
+            } if equality
+                && arguments.len() == 1
+                && let [rest @ .., (Expr::ArgumentValue(n), _)] = &nodes[..i]
+                && matches!(
+                    &rest[..rest.len().saturating_sub(*n)],
+                    [
+                        ..,
+                        (Expr::Field(_) | Expr::DottedName { .. }, _),
+                        (Expr::ArgumentValue(_), _)
+                    ]
+                ) =>
+            {
+                ()
+            }
+            Expr::Call {
+                name, dotted: true, ..
+            } if equality && name.ends_with("::beq") && name.split("::").count() == 3 => (),
+            _ => return Err(error(*pos, "expected a pure comparison expression")),
         }
     }
     Ok(())
@@ -288,7 +395,9 @@ fn prove(
         return Err(bad());
     }
     let mut v = Verifier::new(project, owner);
-    inspect(body, &mut v.projection)?;
+    inspect(body, false, &mut |name| {
+        v.projection.get_or_insert_with(|| name.to_owned()) == name
+    })?;
     let ty = project.resolve_type(owner, &imp.receiver, imp.pos, None)?;
     let key = if let Some(name) = &v.projection {
         project.check_field(owner, &ty, name, f.pos)?;
@@ -402,11 +511,86 @@ impl Compiler<'_, '_> {
     }
 }
 
-impl Verifier<'_, '_> {
-    pub(super) fn declare_orders(&mut self, f: &Function<'_>) -> Result<(), Diagnostic> {
+impl<'p, 'a> Verifier<'p, 'a> {
+    pub(super) fn method_id(&self, f: &Function<'_>) -> Option<FunctionId> {
+        self.method.or_else(|| {
+            self.project
+                .contracts
+                .borrow()
+                .methods
+                .get(&(self.owner, f.pos))
+                .map(|m| m.definition)
+        })
+    }
+
+    // Associated bounds are declared in the trait's module. Use the
+    // projection (or its known substitution), never the receiver itself.
+    fn comparison_bounds(
+        &self,
+        f: &Function<'_>,
+        s: &State,
+    ) -> Result<Vec<(String, TraitId)>, Diagnostic> {
         let project = self.project;
-        for (name, bound) in &f.bounds {
+        let method = self.method_id(f);
+        let enclosing: &[_] = match method {
+            Some(FunctionId::Override(m, b, _)) => {
+                &project.modules[m].file.implementations[b].bounds
+            }
+            Some(FunctionId::Inherent(m, b, _)) => &project.modules[m].file.inherent[b].bounds,
+            _ => &[],
+        };
+        let mut bounds = vec![];
+        let mut projections = vec![];
+        let actual = |name: &str| s.elements.get(name).cloned().unwrap_or_else(|| name.into());
+        for &(name, ref bound) in f.bounds.iter().chain(enclosing) {
             let id = project.trait_id(self.owner, bound, f.pos)?;
+            if bound.arguments.is_empty() && bound.equalities.is_empty() && !bound.call_signature {
+                bounds.push((actual(name), id));
+            }
+            if project.trait_decl(id).has_single_item() {
+                projections.push((actual(&format!("{name}::Item")), id));
+            }
+        }
+        let current = match method {
+            Some(FunctionId::Default(id, _)) => Some(id),
+            Some(FunctionId::Override(m, b, _)) => {
+                let imp = &project.modules[m].file.implementations[b];
+                Some(project.trait_id(m, &imp.trait_name, imp.pos)?)
+            }
+            _ => None,
+        };
+        if let Some(id) = current
+            && project.trait_decl(id).has_single_item()
+        {
+            projections.push((actual("Self::Item"), id));
+        }
+        for (item, id) in projections {
+            let tr = project.trait_decl(id);
+            for bound in &tr.associated[0].bounds {
+                if bound.arguments.is_empty()
+                    && bound.equalities.is_empty()
+                    && !bound.call_signature
+                {
+                    bounds.push((item.clone(), project.trait_id(id.owner, bound, tr.pos)?));
+                }
+            }
+        }
+        Ok(bounds)
+    }
+
+    pub(super) fn declare_comparisons(
+        &mut self,
+        f: &Function<'_>,
+        s: &State,
+    ) -> Result<(), Diagnostic> {
+        let project = self.project;
+        let equality = project.contracts.borrow().equality_trait;
+        for (name, id) in self.comparison_bounds(f, s)? {
+            if Some(id) == equality {
+                self.equality_types.insert(name);
+                self.check_standard_equality(id)?;
+                continue;
+            }
             if project
                 .std_item(&["cmp", "TotalPreorder", "le"], f.pos)
                 .ok()
@@ -434,8 +618,10 @@ impl Verifier<'_, '_> {
                 }
                 project.contracts.borrow_mut().orders_checked = true;
             }
-            let rank = self.solver.fresh(Sort::Array);
-            self.solver.orders.insert((*name).into(), rank);
+            if !self.solver.orders.contains_key(&name) {
+                let rank = self.solver.fresh(Sort::Array);
+                self.solver.orders.insert(name, rank);
+            }
         }
         Ok(())
     }
@@ -449,22 +635,32 @@ impl Verifier<'_, '_> {
     ) -> Result<Term, Diagnostic> {
         // The standard i64 preorder is integer <=. Executable method
         // dispatch still requires its own checked implementation.
-        if logic && let (Term::Int(x), Term::Int(y)) = (a, b) {
+        if (logic || self.solver.orders.contains_key("i64"))
+            && let (Term::Int(x), Term::Int(y)) = (a, b)
+        {
+            return Ok(Term::Bool(x.le(y)));
+        }
+        if logic
+            && self.solver.orders.contains_key("u8")
+            && let (Term::Word(Ty::U8, x), Term::Word(Ty::U8, y)) = (a, b)
+        {
             return Ok(Term::Bool(x.le(y)));
         }
         // On any finite input the equivalence classes of a total preorder
         // admit integer ranks. This map need not be injective. Permutations
         // and equality continue to use whole element identities.
-        if let (Term::Element(ty, x), Term::Element(other, y)) = (a, b)
-            && ty == other
-            && let Some(rank) = self.solver.orders.get(ty)
+        if matches!(a, Term::Element(..) | Term::Word(..))
+            && let Some(ty) = a.element_type()
+            && a.same_sort(b, pos).is_ok()
+            && let Some(rank) = self.solver.orders.get(ty.as_ref())
         {
+            let (x, y) = (a.scalar(pos)?, b.scalar(pos)?);
             let result = rank.read(x).le(rank.read(y));
             if !logic && let Some(trace) = &mut self.solver.trace {
                 trace.call(
                     pos,
                     trace::Operation::Compare {
-                        element: ty.clone(),
+                        element: ty.into_owned(),
                         left: x.clone(),
                         right: y.clone(),
                         result: result.clone(),

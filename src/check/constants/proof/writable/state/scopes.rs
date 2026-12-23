@@ -6,7 +6,7 @@ use ProofOp::*;
 pub(super) struct Scope {
     pub(super) op: ProofOp,
     pub(super) mark: usize,
-    retry: bool,
+    retries: usize,
     pub(super) failure: Option<hints::Failure>,
 }
 
@@ -27,7 +27,11 @@ impl Writable {
         self.scopes.push(Scope {
             op,
             mark,
-            retry: op == OrElse,
+            retries: if op == TrySolvers {
+                self.options.solvers.len().saturating_sub(1)
+            } else {
+                usize::from(op == OrElse)
+            },
             failure: (!ready && op != AllGoals)
                 .then(|| hints::Failure::plain("no remaining proof goal")),
         });
@@ -65,7 +69,7 @@ impl Writable {
                     .map_err(hints::Failure::plain))
             }
             ("Ok", [Value::Null]) if op != LiftMetaTactic => {
-                if matches!(op, FocusAndDone | IntrosAndDone)
+                if matches!(op, FocusAndDone | IntrosAndDone | TrySolvers)
                     && self.steps()?.unsolved_goals().next().is_some()
                 {
                     return Ok(Err(hints::Failure::plain(if op == IntrosAndDone {
@@ -90,23 +94,34 @@ impl Writable {
             }
         }
         let scope = self.scopes.last_mut().unwrap();
+        if op == TrySolvers && self.tracing && self.report.len() < 32768 {
+            let index = self.solver_names.len() - scope.retries - 1;
+            let result = outcome
+                .as_ref()
+                .map_or_else(|e| e.message.as_str(), |_| "closed");
+            self.report.push_str(&format!(
+                "  solver {} -> {result}\n",
+                self.solver_names[index]
+            ));
+        }
         if let Err(mut why) = outcome {
-            if scope.retry {
-                scope.retry = false;
+            if scope.retries > 0 {
+                scope.retries -= 1;
                 let mark = scope.mark;
+                if op == TrySolvers {
+                    self.steps()?.end_focus();
+                }
                 self.restore(mark)?;
+                if op == TrySolvers {
+                    ensure!(self.steps()?.begin_focus(), "missing solver goal");
+                }
                 return Ok(true);
             }
-            if matches!(op, AllGoals | SearchTree)
+            if op == AllGoals
                 && let Backend::Steps(steps) = &mut self.backend
                 && let Some(goal) = steps.describe_target()?
             {
-                let context = if op == AllGoals {
-                    "all_goals"
-                } else {
-                    "search"
-                };
-                why.message.push_str(&format!("\n  {context}: ⊢ {goal}"));
+                why.message.push_str(&format!("\n  all_goals: ⊢ {goal}"));
             }
             scope.failure = Some(why);
             return Ok(false);
@@ -138,10 +153,46 @@ impl Writable {
     }
 
     pub(super) fn end_scope(&mut self) -> Checked<Result<(), String>> {
-        let scope = self.scopes.pop().context("missing proof callback")?;
+        let mut scope = self.scopes.pop().context("missing proof callback")?;
         if scope.op == SearchTree {
             let tree = self.tree.take().context("missing search tree")?;
-            for _ in 0..tree.depth {
+            // The final callback can finish several cached siblings without
+            // calling back into the interpreter for another rule.
+            if scope.failure.is_none()
+                && let Some(reason) = tree.exhausted
+            {
+                scope.failure = Some(hints::Failure::plain(reason));
+            }
+            let timing = self
+                .options
+                .config
+                .iter()
+                .any(|(k, v)| k == "timing" && *v == 1);
+            let depth = tree.depth;
+            let mut search = self.search.take().unwrap_or_default();
+            tree.stats(&mut search);
+            if timing || self.tracing {
+                self.report.push_str(&format!(
+                    "  nodes={} attempts={} cache_hits={} peak_bytes={}\n",
+                    search.nodes, search.attempts, search.cache_hits, search.peak_bytes
+                ));
+            }
+            if timing {
+                let ns = tree.start.elapsed().as_nanos() as u64;
+                self.report.push_str(&format!("  search_ns={ns}\n"));
+                search.search_ns = Some(ns);
+            }
+            if let Some(why) = &mut scope.failure {
+                tree.failure(&mut search, &why.message);
+                self.steps()?.search_goals(depth, &mut search)?;
+                why.message.push_str(&search.to_string());
+                if self.tracing {
+                    self.report
+                        .push_str(&format!("  failed: {}\n", why.message));
+                }
+            }
+            self.search = Some(search);
+            for _ in 0..depth {
                 self.steps()?.end_focus();
             }
         }

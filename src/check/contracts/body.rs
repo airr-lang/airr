@@ -5,12 +5,19 @@ pub(in crate::check) fn verify(
     owner: usize,
     f: &Function<'_>,
 ) -> Result<(), Diagnostic> {
-    if !f.contract.active() || project.contracts.borrow().verified(owner, f).is_some() {
-        return Ok(());
-    }
     let key = (owner, f.pos);
+    let visited = |session: &ContractSession, function: &Function<'_>| {
+        #[cfg(feature = "compiler")]
+        if session.previewed.contains(&(owner, function.pos)) {
+            return true;
+        }
+        session.verified(owner, function).is_some()
+    };
     {
         let mut session = project.contracts.borrow_mut();
+        if (!f.contract.active() && !session.methods.contains_key(&key)) || visited(&session, f) {
+            return Ok(());
+        }
         if session.checking.len() >= 32 || !session.checking.insert(key) {
             return Err(error(
                 f.pos,
@@ -32,8 +39,9 @@ pub(in crate::check) fn verify(
             .iter()
             .filter(|other| {
                 other.contract.active()
+                    && !project.cfg.planned(owner, other)
                     && !session.checking.contains(&(owner, other.pos))
-                    && session.verified(owner, other).is_none()
+                    && !visited(&session, other)
             })
             .map(|other| other.name);
         let names = pending.by_ref().take(5).collect::<Vec<_>>();
@@ -75,9 +83,6 @@ fn verify_body(
         return Ok(());
     }
     let mut v = Verifier::new(project, owner);
-    if let Some(ty) = &f.returns {
-        v.output = v.choice_type(owner, ty, f.pos)?;
-    }
     #[cfg(feature = "compiler")]
     if project.cfg.prefix_rewrites && owner == 0 && !f.bounds.is_empty() {
         v.footprint = Some(prefix::Footprint::default());
@@ -86,23 +91,53 @@ fn verify_body(
         v.solver.trace.get_or_insert_default();
         v.solver.locals.get_or_insert_default();
     }
-    v.declare_orders(f)?;
     let mut s = State::default();
+    v.declare_bounds(&mut s, f)?;
     for p in &f.parameters {
-        let term = v.input(
-            &mut s,
-            p.ty.as_ref()
-                .ok_or_else(|| error(f.pos, "contract needs input types"))?,
-            f.pos,
-        )?;
+        let term = v.parameter(&mut s, f, p)?;
+        v.entry_invariants(&mut s, &term)?;
         if p.name == "result" || s.vars.insert(p.name.into(), term).is_some() {
             return Err(error(f.pos, "invalid contract parameter"));
         }
     }
+    v.output = v.return_choice(f)?;
     v.conditions(f, &mut s, None)?;
     v.track_stability(f, &s)?;
+    #[cfg(feature = "compiler")]
+    if owner == 0 && project.cfg.preview.active {
+        sample::check_rows(project, owner, f)?;
+    }
+    #[cfg(feature = "compiler")]
+    if project.cfg.planned(owner, f) {
+        // Check the signature, including clauses for a task with no samples.
+        // Never put this hypothetical summary in the verified body cache.
+        // Check the signature in the same order as apply_summary. The
+        // caller gets fresh outputs and earlier clauses may bound the
+        // arguments of a later predicate. This state is preview-only.
+        for p in f.parameters.iter().filter(|p| p.mutable) {
+            let value = v.parameter(&mut s, f, p)?;
+            s.vars.insert(p.name.into(), value);
+        }
+        // A writeback-only procedure has no result symbol, just as in apply_summary.
+        if let Some(ty) = &f.returns {
+            let output = v.result_input(&mut s, f, ty, f.pos)?;
+            s.vars.insert("result".into(), output);
+        }
+        for clause in &f.contract.ensures {
+            let post = v.post(&s, clause)?;
+            s.assume(post, None);
+        }
+        v.solver.check(project, owner, f, None)?;
+        project
+            .contracts
+            .borrow_mut()
+            .previewed
+            .insert((owner, f.pos));
+        return Ok(());
+    }
     let start = v.solver.mark();
-    v.checked.scalar_result = true;
+    v.checked.typed_result = true;
+    v.local_proofs = Some(&f.contract.proofs);
     let result = v.block(f, &mut s, &f.body)?;
     v.solver.read = read::EntryRead::request(&v, f, &s, start);
     v.solver.labels.reassigned(&v.checked.reassigned);
@@ -110,6 +145,9 @@ fn verify_body(
         v.solver.replay = counterexample::Snapshot::capture(f, start, &v, &s.vars, &result);
     }
     if result != Term::Exit {
+        if !v.early_exit {
+            v.checked.reduction = v.reduction_summary(f, &result);
+        }
         v.postconditions(f, &mut s, result)?;
     }
     if !f.return_origins.parameters().is_empty() && f.is_generic() {
@@ -219,53 +257,256 @@ fn push<'a>(nodes: &'a Nodes<'_>) -> Option<(&'a str, &'a Nodes<'a>, Position)> 
     Some((name.strip_suffix("::push")?, value, *at))
 }
 
-fn writes(body: &[Statement<'_>], out: &mut HashSet<String>, grows: &mut HashSet<String>) {
-    for stmt in body {
-        if let Some((name, _)) = stmt.binding {
-            out.insert(name.into());
-        }
-        if let Some((name, _, _)) = swap(&stmt.expression) {
-            out.insert(name.into());
-        }
-        if let Some((name, _, _)) = push(&stmt.expression) {
-            out.insert(name.into());
-            grows.insert(name.into());
-        }
-        let mut expr = stmt.expression.as_slice();
-        while let [inner @ .., (Expr::Propagate | Expr::Return, _)] = expr {
-            expr = inner;
-        }
-        if let Some(call) = call::direct(expr) {
-            for (arg, nodes) in call.args {
-                if arg.access == crate::parser::Access::Mut
-                    && let [(Expr::Name(n), _)] = nodes
-                {
-                    out.insert(n.clone());
+#[derive(Default)]
+struct LoopWrites<'a> {
+    bindings: HashSet<&'a str>,
+    grows: HashSet<&'a str>,
+    fields: HashMap<&'a str, HashSet<&'a str>>,
+    resized_fields: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> LoopWrites<'a> {
+    fn collect(&mut self, body: &'a [Statement<'a>]) {
+        for stmt in body {
+            if let [(Expr::Name(base), _), (Expr::Field(field), _)] = &stmt.destination[..] {
+                self.fields.entry(base).or_default().insert(field);
+                self.resized_fields.insert((base, field));
+            } else if let Some(target) = stmt.element_write()
+                && let Some(field) = target.field
+            {
+                self.fields.entry(target.base).or_default().insert(field);
+            } else if let Some((name, _)) = stmt.binding {
+                self.bindings.insert(name);
+            }
+            if let Some((name, _, _)) = swap(&stmt.expression) {
+                self.bindings.insert(name);
+            }
+            if let Some((name, _, _)) = push(&stmt.expression) {
+                self.bindings.insert(name);
+                self.grows.insert(name);
+            }
+            let mut expr = stmt.expression.as_slice();
+            while let [inner @ .., (Expr::Propagate | Expr::Return, _)] = expr {
+                expr = inner;
+            }
+            if let Some((base, field, call)) = sequence::field_update(expr) {
+                self.fields.entry(base).or_default().insert(field);
+                if call.name != "swap" {
+                    self.resized_fields.insert((base, field));
                 }
             }
-        }
-        match expr.last().map(|n| &n.0) {
-            Some(Expr::If { yes, no }) => {
-                writes(yes, out, grows);
-                if let Some(no) = no {
-                    writes(no, out, grows);
+            if let Some((call, _)) = call::typed_direct(expr) {
+                for (arg, nodes) in call.args {
+                    if arg.access == crate::parser::Access::Mut
+                        && let [(Expr::Name(n), _)] = nodes
+                    {
+                        self.bindings.insert(n);
+                    }
                 }
             }
-            Some(Expr::While { body, .. }) => writes(body, out, grows),
-            _ => (),
+            match expr.last().map(|n| &n.0) {
+                Some(Expr::If { yes, no }) => {
+                    self.collect(yes);
+                    if let Some(no) = no {
+                        self.collect(no);
+                    }
+                }
+                Some(Expr::While { body, .. } | Expr::For { body, .. }) => self.collect(body),
+                _ => (),
+            }
         }
     }
 }
 
 impl Verifier<'_, '_> {
-    fn block(
+    fn local_proof(&mut self, s: &mut State, pos: Position) -> Result<bool, Diagnostic> {
+        let Some(goals) = self.local_proofs.and_then(|proofs| proofs.get(&pos)) else {
+            return Ok(false);
+        };
+        for clause in goals {
+            let start = self.solver.mark();
+            if clause.tactic.is_float() {
+                let (goal, id) = self.float_claim(s, clause)?;
+                self.solver.site(start, clause.pos, "local proof");
+                s.assume(goal, self.solver.trace.as_ref().map(|_| Origin::Goal(id)));
+                continue;
+            }
+            let before = self.solver.predicates.len();
+            let goal = self.clause(s, clause)?;
+            self.open_contract_goal(s, clause, &goal)?;
+            let origin = if let ContractTactic::Arithmetic(tactic, at) = clause.tactic {
+                self.lift_arithmetic(s, &goal, tactic, at)?
+            } else if let Some(application) = &clause.apply {
+                self.apply_lemma(s, clause, &goal, before, application)?
+            } else if let Some(search) = &clause.search {
+                Origin::Goal(self.search_lemmas(s, clause, &goal, before, search)?)
+            } else {
+                Origin::Goal(self.solver.prove(s, clause.pos, "local proof", &goal))
+            };
+            if clause.tactic == ContractTactic::Native {
+                self.solver.native_steps.extend(start..self.solver.mark());
+            }
+            self.solver.site(start, clause.pos, "local proof");
+            s.assume(goal, self.solver.trace.as_ref().map(|_| origin));
+        }
+        Ok(true)
+    }
+
+    pub(super) fn on_branch(
+        &mut self,
+        edge: &mut State,
+        guard: V,
+        run: impl FnOnce(&mut Self, &mut State) -> Result<Term, Diagnostic>,
+    ) -> Result<Term, Diagnostic> {
+        edge.facts.push(guard.clone());
+        if let Some(trace) = &mut self.solver.trace {
+            trace.path.push(guard);
+        }
+        let value = crate::with_stack(|| run(self, edge));
+        if let Some(trace) = &mut self.solver.trace {
+            trace.path.pop();
+        }
+        value
+    }
+
+    pub(super) fn arm_if<'a>(
+        &mut self,
+        s: &mut State,
+        (test, pos): (&V, Position),
+        (yes, no): (&[Statement<'a>], Option<&[Statement<'a>]>),
+        writable: &[&'a str],
+        target: Option<&Term>,
+        hint: Option<&TypeName>,
+    ) -> Result<Term, Diagnostic> {
+        let mut a = s.clone();
+        let mut b = s.clone();
+        let left = self.on_branch(&mut a, test.clone(), |v, edge| {
+            v.arm_block(edge, yes, writable, target, hint)
+        })?;
+        let right = self.on_branch(&mut b, test.not(), |v, edge| {
+            v.arm_block(edge, no.unwrap_or_default(), writable, target, hint)
+        })?;
+        for &name in writable {
+            if a.vars[name] != s.vars[name] || b.vars[name] != s.vars[name] {
+                let mut merged = join(test, &a.vars[name], &b.vars[name], pos)?;
+                self.solver.share(&mut merged);
+                s.vars.insert(name.into(), merged);
+            }
+        }
+        if no.is_some() {
+            join(test, &left, &right, pos)
+        } else {
+            Ok(Term::Unit)
+        }
+    }
+
+    // A match is evaluated as an expression. Only locals declared in this
+    // arm may change, and only its final value reaches the enclosing state.
+    pub(super) fn arm_block<'a>(
+        &mut self,
+        s: &mut State,
+        body: &[Statement<'a>],
+        inherited: &[&'a str],
+        target: Option<&Term>,
+        result: Option<&TypeName>,
+    ) -> Result<Term, Diagnostic> {
+        let mut writable = inherited.to_vec();
+        let mut value = Term::Unit;
+        for (index, stmt) in body.iter().enumerate() {
+            let pos = stmt.position().unwrap_or(Position::START);
+            if !stmt.destination.is_empty() {
+                return Err(error(
+                    pos,
+                    "field and element writes are unsupported in verified match arms",
+                ));
+            }
+            if stmt.reference || stmt.pattern.is_some() {
+                return Err(error(
+                    pos,
+                    "expected a simple local binding in a verified match arm",
+                ));
+            }
+            if self.local_proof(s, pos)? {
+                value = Term::Unit;
+                continue;
+            }
+            let previous;
+            let (target, hint) = match stmt.binding {
+                None if index + 1 == body.len() => (target, result),
+                Some((name, _)) if stmt.binding_kind == BindingKind::Update => {
+                    if !writable.contains(&name) {
+                        return Err(error(
+                            pos,
+                            "can only update writable locals declared in this match arm",
+                        ));
+                    }
+                    previous = s.get(name, pos)?;
+                    (Some(&previous), None)
+                }
+                _ => (None, stmt.annotation.as_ref()),
+            };
+            value = match &stmt.expression[..] {
+                [condition @ .., (Expr::If { yes, no }, at)] => {
+                    let test = self.eval(s, condition, false)?;
+                    self.arm_if(
+                        s,
+                        (test.bool(*at)?, *at),
+                        (yes, no.as_deref()),
+                        &writable,
+                        target,
+                        hint,
+                    )?
+                }
+                nodes => self.eval_as(s, nodes, false, target, hint)?,
+            };
+            if let Some((name, _)) = stmt.binding {
+                if matches!(value, Term::Record(_)) {
+                    self.restore_receiver(s)?;
+                }
+                if name == "_" && stmt.binding_kind == BindingKind::Let {
+                    value = Term::Unit;
+                    continue;
+                }
+                if name == "result" || self.implicit.as_deref() == Some(name) {
+                    return Err(error(pos, "reserved contract binding"));
+                }
+                if stmt.binding_kind == BindingKind::Update {
+                    s.vars[name].same_sort(&value, pos)?;
+                } else if s.vars.contains_key(name) {
+                    return Err(error(pos, "cannot shadow a verified binding"));
+                } else if stmt.binding_kind == BindingKind::Declare {
+                    writable.push(name);
+                }
+                if let Some(obs) = &mut self.footprint {
+                    obs.bindings.entry(name.into()).or_default().push(pos);
+                    obs.unsupported |= matches!(value, Term::Seq(_));
+                }
+                self.solver.share(&mut value);
+                s.vars.insert(name.into(), value);
+                value = Term::Unit;
+            }
+        }
+        Ok(value)
+    }
+
+    pub(super) fn block(
         &mut self,
         f: &Function<'_>,
         s: &mut State,
         body: &[Statement<'_>],
     ) -> Result<Term, Diagnostic> {
+        self.block_as(f, s, body, None)
+    }
+
+    fn block_as(
+        &mut self,
+        f: &Function<'_>,
+        s: &mut State,
+        body: &[Statement<'_>],
+        target: Option<&Term>,
+    ) -> Result<Term, Diagnostic> {
         let mut result = Term::Unit;
-        for stmt in body {
+        for (index, stmt) in body.iter().enumerate() {
             let pos = stmt.position().unwrap_or(f.pos);
             let nodes = &stmt.expression[..];
             if stmt.reference || stmt.pattern.is_some() {
@@ -274,19 +515,14 @@ impl Verifier<'_, '_> {
                     "unsupported local borrow or pattern in verified code",
                 ));
             }
-            if let Some(goals) = f.contract.proofs.get(&pos) {
-                for clause in goals {
-                    let start = self.solver.mark();
-                    let before = self.solver.predicates.len();
-                    let goal = self.clause(s, clause)?;
-                    let id = if clause.apply.is_some() {
-                        self.apply_lemma(s, clause, &goal, before)?
-                    } else {
-                        self.solver.prove(s, clause.pos, "local proof", &goal)
-                    };
-                    self.solver.site(start, clause.pos, "local proof");
-                    s.assume(goal, self.solver.trace.as_ref().map(|_| Origin::Goal(id)));
-                }
+            if self.local_proof(s, pos)? {
+                result = Term::Unit;
+                continue;
+            }
+            if stmt.binding.is_none()
+                && stmt.destination.is_empty()
+                && self.reduction_loop(f, s, nodes)?
+            {
                 result = Term::Unit;
                 continue;
             }
@@ -302,7 +538,7 @@ impl Verifier<'_, '_> {
                 }
                 let mut xs = s.get(name, pos)?.seq(pos)?.clone();
                 let start = self.solver.mark();
-                let value = self.eval(s, item, false)?;
+                let value = self.eval(s, item, false)?.into_element();
                 xs.at(&xs.len).same_sort(&value, pos)?;
                 self.solver
                     .prove(s, at, "vector length after push", &xs.len.lt(i64::MAX));
@@ -318,7 +554,6 @@ impl Verifier<'_, '_> {
                 continue;
             }
             if let Some((name, a, b)) = swap(nodes) {
-                self.checked.sites.insert((pos, Operator::Index));
                 if f.parameters.iter().any(|p| p.name == name && p.reference) {
                     return Err(error(pos, "slice is read-only"));
                 }
@@ -326,27 +561,7 @@ impl Verifier<'_, '_> {
                     return Err(error(pos, "expected a swap statement"));
                 }
                 let mut xs = s.get(name, pos)?.seq(pos)?.clone();
-                let start = self.solver.mark();
-                let (i, j) = (self.eval(s, a, false)?, self.eval(s, b, false)?);
-                let (i, j) = (i.int(pos)?, j.int(pos)?);
-                xs.check(&mut self.solver, s, pos, i);
-                xs.check(&mut self.solver, s, pos, j);
-                if let Some(obs) = &mut self.footprint {
-                    obs.access(pos, prefix::Access::Swap(i.clone(), j.clone()));
-                }
-                self.stable_swap(name, &xs, i, j, s, pos)?;
-                self.solver.site(start, pos, "swap");
-                if let Some(trace) = &mut self.solver.trace {
-                    trace.call(
-                        pos,
-                        trace::Operation::Swap {
-                            data: xs.data.clone(),
-                            left: i.clone(),
-                            right: j.clone(),
-                        },
-                    );
-                }
-                xs.swap(i, j, pos)?;
+                self.swap_elements(s, &mut xs, Some(name), (a, b), pos)?;
                 self.solver.share_sequence(&mut xs);
                 s.vars.insert(name.into(), Term::Seq(xs));
                 result = Term::Unit;
@@ -369,12 +584,28 @@ impl Verifier<'_, '_> {
                 }
                 self.early_exit = true;
             }
-            result = if stmt.destination.is_empty()
-                && let Some(call) = call::direct(nodes)
-                && let Some(value) = self.invoke(f, s, call)?
+            result = if let Some(value) = self.vector_field_call(f, s, nodes)? {
+                value
+            } else if let Some(value) = self.receiver_call(f, s, nodes)? {
+                value
+            } else if stmt.destination.is_empty()
+                && let Some((call, types)) = call::typed_direct(nodes)
+                && let Some(value) = self.invoke(f, s, call, types)?
             {
                 value
             } else {
+                // Only a branch's final value flows into the enclosing
+                // assignment. Early returns and ? still use the function type.
+                let target = match &stmt.destination[..] {
+                    _ if exit || propagate => None,
+                    [(Expr::Name(base), _), (Expr::Field(field), _)]
+                        if let Some(Term::Record(r)) = s.vars.get(base) =>
+                    {
+                        r.fields.get(*field)
+                    }
+                    [] if stmt.binding.is_none() && index + 1 == body.len() => target,
+                    _ => None,
+                };
                 match nodes {
                     [(Expr::While { condition, body }, at)] => {
                         self.repeat(f, s, *at, condition, body)?;
@@ -385,20 +616,12 @@ impl Verifier<'_, '_> {
                         let cond = cond.bool(pos)?;
                         let mut a = s.clone();
                         let mut b = s.clone();
-                        a.facts.push(cond.clone());
-                        b.facts.push(cond.not());
-                        if let Some(trace) = &mut self.solver.trace {
-                            trace.path.push(cond.clone());
-                        }
-                        let left = self.block(f, &mut a, yes)?;
-                        if let Some(trace) = &mut self.solver.trace {
-                            trace.path.pop();
-                            trace.path.push(cond.not());
-                        }
-                        let right = self.block(f, &mut b, no.as_deref().unwrap_or_default())?;
-                        if let Some(trace) = &mut self.solver.trace {
-                            trace.path.pop();
-                        }
+                        let left = self.on_branch(&mut a, cond.clone(), |v, edge| {
+                            v.block_as(f, edge, yes, target)
+                        })?;
+                        let right = self.on_branch(&mut b, cond.not(), |v, edge| {
+                            v.block_as(f, edge, no.as_deref().unwrap_or_default(), target)
+                        })?;
                         if left == Term::Exit || right == Term::Exit {
                             if left == Term::Exit && right == Term::Exit {
                                 return Ok(Term::Exit);
@@ -428,12 +651,26 @@ impl Verifier<'_, '_> {
                             s.assume(cond.not().implies(&b.facts[i]), b.origins.get(&i).copied());
                         }
                         for (n, x) in &mut s.vars {
+                            // Unchanged scalars already have a shared SSA value.
+                            // Rebinding them here creates spurious choices at
+                            // the next join, even for an empty proof branch.
+                            if matches!(x, Term::Int(_) | Term::Word(..))
+                                && *x == a.vars[n] && *x == b.vars[n]
+                            {
+                                continue;
+                            }
                             *x = join(cond, &a.vars[n], &b.vars[n], pos)?;
                             self.solver.share(x);
                         }
+                        s.dirty = a.dirty.or(b.dirty);
                         join(cond, &left, &right, pos)?
                     }
-                    _ => self.eval(s, nodes, false)?,
+                    _ => {
+                        let result = f.returns.as_ref().filter(|_| {
+                            exit || (stmt.binding.is_none() && index + 1 == body.len())
+                        });
+                        self.eval_as(s, nodes, false, target, result)?
+                    }
                 }
             };
             if propagate {
@@ -444,6 +681,9 @@ impl Verifier<'_, '_> {
                 return Ok(Term::Exit);
             }
             if let Some((name, _)) = stmt.binding {
+                if matches!(result, Term::Record(_)) {
+                    self.restore_receiver(s)?;
+                }
                 if let Some(obs) = &mut self.footprint {
                     obs.bindings.entry(name.into()).or_default().push(pos);
                 }
@@ -462,19 +702,29 @@ impl Verifier<'_, '_> {
                     obs.unsupported = true;
                 }
                 if !stmt.destination.is_empty() {
+                    if let [(Expr::Name(base), _), (Expr::Field(field), _)] = &stmt.destination[..]
+                    {
+                        self.assign_field(f, s, base, field, result, pos)?;
+                        result = Term::Unit;
+                        continue;
+                    }
                     if f.parameters.iter().any(|p| p.name == name && p.reference) {
                         return Err(error(pos, "slice is read-only"));
                     }
-                    let [
-                        (Expr::Name(base), _),
-                        (Expr::IndexBase(_), _),
-                        index @ ..,
-                        (Expr::Index { range: false }, site),
-                    ] = &stmt.destination[..]
-                    else {
+                    let Some(target) = stmt.element_write() else {
                         return Err(error(pos, "expected a single element write"));
                     };
-                    let mut xs = s.get(base, pos)?.seq(pos)?.clone();
+                    let mut xs = if let Some(field) = target.field {
+                        let Some(Term::Record(record)) = s.vars.get(target.base) else {
+                            return Err(error(pos, "expected a struct receiver"));
+                        };
+                        let Term::Seq(xs) = self.record_field(record, field, pos)? else {
+                            return Err(error(pos, "expected a vector field"));
+                        };
+                        xs
+                    } else {
+                        s.get(target.base, pos)?.seq(pos)?.clone()
+                    };
                     if let [
                         (
                             Expr::Number {
@@ -489,24 +739,31 @@ impl Verifier<'_, '_> {
                         let literal = super::super::unsigned_literal(&t, digits, *at)?;
                         result = Term::Word(t, V::from(i128::from(literal.unsigned().unwrap())));
                     }
-                    if self.checked.stable.contains(base.as_str()) {
+                    if self.checked.stable.contains(target.base) {
                         return Err(error(
                             pos,
                             "stable permutation requires verified swaps or calls",
                         ));
                     }
                     let start = self.solver.mark();
-                    let index = self.eval(s, index, false)?;
+                    let index = self.eval(s, target.index, false)?;
                     let i = index.index(pos)?;
                     xs.check(&mut self.solver, s, pos, i);
-                    self.solver.site(start, *site, "write");
-                    self.checked.sites.insert((*site, Operator::Index));
-                    xs.write(i, &result, pos)?;
-                    self.solver.share_sequence(&mut xs);
-                    s.vars.insert(name.into(), Term::Seq(xs));
+                    self.solver.site(start, target.site, "write");
+                    self.checked.sites.insert((target.site, Operator::Index));
+                    xs.write(i, &result.into_element(), pos)?;
+                    if let Some(field) = target.field {
+                        self.assign_field(f, s, target.base, field, Term::Seq(xs), pos)?;
+                    } else {
+                        self.solver.share_sequence(&mut xs);
+                        s.vars.insert(name.into(), Term::Seq(xs));
+                    }
                 } else {
                     if stmt.binding_kind == BindingKind::Update {
                         let previous = s.get(name, pos)?;
+                        if matches!(previous, Term::Record(_) | Term::Abstract(_)) {
+                            return Err(error(pos, "cannot replace a verified receiver"));
+                        }
                         if matches!(previous, Term::Seq(_)) {
                             return Err(error(
                                 pos,
@@ -551,17 +808,58 @@ impl Verifier<'_, '_> {
         }
         // A push changes length as well as storage. Entry facts must keep
         // their original symbols, including the old length.
-        let mut modified = HashSet::new();
-        let mut grows = HashSet::new();
-        writes(body, &mut modified, &mut grows);
+        let mut writes = LoopWrites::default();
+        writes.collect(body);
+        let mut closed = vec![];
         for (name, value) in &mut s.vars {
-            if !modified.contains(name) {
+            if writes.bindings.contains(name.as_str()) {
+                if writes.grows.contains(name.as_str()) {
+                    self.solver.fresh_length(value, &mut s.facts, pos)?;
+                }
+                self.solver.fresh_version(name, value, &mut s.facts, pos)?;
+            }
+            let Some(fields) = writes.fields.get(name.as_str()) else {
                 continue;
+            };
+            let Term::Record(record) = value else {
+                return Err(error(pos, "expected a struct receiver"));
+            };
+            // Element writes and swaps preserve length. Any replacement
+            // or resize, even in one branch, needs a fresh length too.
+            for (field, term) in &mut record.fields {
+                if fields.contains(field.as_str()) {
+                    if matches!(term, Term::Seq(_))
+                        && writes
+                            .resized_fields
+                            .contains(&(name.as_str(), field.as_str()))
+                    {
+                        self.solver.fresh_length(term, &mut s.facts, pos)?;
+                    }
+                    self.solver.fresh_version(
+                        &format!("{name}.{field}"),
+                        term,
+                        &mut s.facts,
+                        pos,
+                    )?;
+                }
             }
-            if grows.contains(name) {
-                self.solver.fresh_length(value, &mut s.facts, pos)?;
+            let (m, i) = record.decl;
+            if !self.project.modules[m].file.structs[i]
+                .invariants
+                .is_empty()
+            {
+                if name == "self" && self.method.is_some() {
+                    // The loop can span an unfinished update. Never assume
+                    // the receiver invariant until it has been restored.
+                    s.dirty = Some(pos);
+                } else {
+                    // Other mutable records must close after every write.
+                    closed.push(value.clone());
+                }
             }
-            self.solver.fresh_version(name, value, &mut s.facts, pos)?;
+        }
+        for record in closed {
+            self.invariants(s, &record, None)?;
         }
         for (inv, &entry) in invariants.iter().zip(&entries) {
             let goal = self.clause(s, inv)?;
@@ -645,6 +943,44 @@ pub(super) fn join(cond: &V, a: &Term, b: &Term, pos: Position) -> Result<Term, 
         }
     };
     Ok(match (a, b) {
+        (Term::Tuple(xs), Term::Tuple(ys)) => Term::Tuple(
+            xs.iter()
+                .zip(ys)
+                .map(|(x, y)| join(cond, x, y, pos))
+                .collect::<Result<_, _>>()?,
+        ),
+        (Term::Abstract(x), Term::Abstract(y)) => {
+            let mut merged = x.clone();
+            for (name, value) in &mut merged.fields {
+                *value = join(cond, value, &y.fields[name], pos)?;
+            }
+            for (name, data) in &mut merged.indexed {
+                *data = choose(data, &y.indexed[name]);
+            }
+            Term::Abstract(merged)
+        }
+        (Term::Record(x), Term::Record(y)) => {
+            let mut merged = x.clone();
+            merged.identity = x
+                .identity
+                .as_ref()
+                .zip(y.identity.as_ref())
+                .map(|(a, b)| choose(a, b));
+            for (name, value) in &mut merged.fields {
+                *value = join(cond, value, &y.fields[name], pos)?;
+            }
+            Term::Record(merged)
+        }
+        (Term::Enum(x), Term::Enum(y)) => {
+            let mut merged = x.clone();
+            merged.tag = choose(&x.tag, &y.tag);
+            for (fields, other) in merged.variants.iter_mut().zip(&y.variants) {
+                for (field, rhs) in fields.iter_mut().zip(other) {
+                    *field = join(cond, field, rhs, pos)?;
+                }
+            }
+            Term::Enum(merged)
+        }
         (Term::Seq(x), Term::Seq(y)) => Term::Seq(Seq {
             data: choose(&x.data, &y.data),
             len: choose(&x.len, &y.len),
@@ -652,6 +988,9 @@ pub(super) fn join(cond: &V, a: &Term, b: &Term, pos: Position) -> Result<Term, 
             counts: choose(&x.counts, &y.counts),
         }),
         (Term::Int(x), Term::Int(y)) => Term::Int(choose(x, y)),
+        (Term::Float(fmt, x, a), Term::Float(_, y, b)) => {
+            Term::Float(*fmt, choose(x, y), choose(a, b))
+        }
         (
             Term::Outcome {
                 ty,
@@ -696,6 +1035,20 @@ pub(super) fn join(cond: &V, a: &Term, b: &Term, pos: Position) -> Result<Term, 
         }
         (Term::Bool(x), Term::Bool(y)) => Term::Bool(choose(x, y)),
         (Term::Element(t, x), Term::Element(_, y)) => Term::Element(t.clone(), choose(x, y)),
+        (
+            Term::ElementOption {
+                element,
+                some: a,
+                value: x,
+            },
+            Term::ElementOption {
+                some: b, value: y, ..
+            },
+        ) => Term::ElementOption {
+            element: element.clone(),
+            some: choose(a, b),
+            value: choose(x, y),
+        },
         _ => return Err(error(pos, "unsupported conditional result")),
     })
 }

@@ -28,6 +28,7 @@ pub enum ProofOp {
     SameTarget,
     Lemma,
     NormalizeNat,
+    IntegerElimination,
     NatLinearRows,
     NatCombination,
     NatLpCombination,
@@ -87,6 +88,12 @@ pub enum ProofOp {
     ResumeNode,
     SimpRule,
     IsSimpRule,
+    RulePenalties,
+    SearchOption,
+    TrySolvers,
+    SameTerm,
+    NextRule,
+    NatPolynomialElimination,
 }
 
 fn handle(ty: &Ty, name: &str) -> bool {
@@ -255,6 +262,7 @@ impl ProofOp {
             (Self::Finish, [t]) => expr(t) && list("MVarId"),
             (
                 Self::Focus
+                | Self::TrySolvers
                 | Self::FocusAndDone
                 | Self::IntrosAndDone
                 | Self::AllGoals
@@ -275,9 +283,14 @@ impl ProofOp {
                   matches!(&e.0.arguments[..], [h] if handle(h, "Hypothesis")))
             }
             (Self::AsEq, []) => *ok == Ty::Struct(RecordType::tuple(vec![receiver.clone(); 2])),
-            (Self::DefEq | Self::DefEqReadonly | Self::CanUnify | Self::SameRule, [a, b]) => {
-                expr(a) && expr(b) && *ok == Ty::Bool
-            }
+            (
+                Self::DefEq
+                | Self::DefEqReadonly
+                | Self::CanUnify
+                | Self::SameRule
+                | Self::SameTerm,
+                [a, b],
+            ) => expr(a) && expr(b) && *ok == Ty::Bool,
             (Self::AsApp, [x]) => {
                 expr(x) && *ok == Ty::Struct(RecordType::tuple(vec![x.clone(); 2]))
             }
@@ -295,7 +308,10 @@ impl ProofOp {
             (Self::Simplify, []) => *ok == Ty::Bool,
             (Self::Lemma | Self::MkConst, [Ty::String, Ty::String]) => expr(ok),
             (Self::MkConst, [Ty::String, Ty::String, Ty::Vector(e)]) => expr(&e.ty()) && expr(ok),
-            (Self::NormalizeNat, [Ty::Vector(e)]) => expr(&e.ty()) && *ok == Ty::Null,
+            (
+                Self::NormalizeNat | Self::IntegerElimination | Self::NatPolynomialElimination,
+                [Ty::Vector(e)],
+            ) => expr(&e.ty()) && *ok == Ty::Null,
             (Self::NatLinearRows, []) => *ok == Ty::Vector(Element::I64),
             (
                 Self::NatCombination | Self::NatScaledCombination,
@@ -320,9 +336,24 @@ impl ProofOp {
             (Self::SameGoals, [x]) => handle(x, "SavedState") && *ok == Ty::Bool,
             (Self::HasMVars, [x]) => expr(x) && *ok == Ty::Bool,
             (Self::SearchTree, [Ty::I64, Ty::I64, Ty::I64, Ty::I64]) => *ok == Ty::Bool,
+            (Self::RulePenalties, []) => *ok == Ty::Vector(Element::I64),
+            (Self::SearchOption, [Ty::String, default]) => {
+                matches!(default, Ty::Bool | Ty::I64) && ok == default
+            }
             (Self::IndexRules, [Ty::Vector(e), Ty::Vector(Element::Bool), Ty::I64]) => {
                 expr(&e.ty()) && *ok == Ty::Null
             }
+            (
+                Self::IndexRules,
+                [
+                    Ty::Vector(e),
+                    Ty::Vector(Element::Bool),
+                    Ty::I64,
+                    Ty::Vector(Element::I64),
+                    Ty::I64,
+                ],
+            ) => expr(&e.ty()) && *ok == Ty::Null,
+            (Self::NextRule, [Ty::Bool]) => *ok == Ty::I64,
             (Self::SearchNode, [Ty::I64, Ty::I64]) => {
                 *ok == Ty::Struct(RecordType::tuple(vec![Ty::I64, Ty::Vector(Element::I64)]))
             }

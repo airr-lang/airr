@@ -149,7 +149,7 @@ impl Project<'_> {
         for m in &shape.methods {
             methods.insert(m.name, operation_signature(m)?);
         }
-        let template = law_type(law, &methods, &shape.forwards, "#self", &domain, 0)?;
+        let template = law_type(law, &methods, &shape.forwards, "#self", &domain, None, 0)?;
         let mut actual = vec![];
         ensure!(
             args.len() == law.parameters.len() + law.contract.requires.len(),

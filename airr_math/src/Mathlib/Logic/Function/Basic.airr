@@ -91,6 +91,78 @@ pub mod Bijective {
         requires hf: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
         ensures (forall |y: β| exists |x: α| f(x) == y)
     by { exact(And::right(hf)) }
+
+    pub proof fn of_comp_iff<α: Sort(_), β: Sort(_), γ: Sort(_)>(f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hg: ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y))
+        ensures ((forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y) && (forall |y: β| exists |x: γ| f(g(x)) == y)) <-> ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+    by {
+        apply(Iff::intro)
+        intro(h)
+        apply(And::intro)
+        intro(x, y, e)
+        apply(Exists::elim, And::right(hg)(x))
+        intro(a, ha)
+        apply(Exists::elim, And::right(hg)(y))
+        intro(b, hb)
+        rw(ha.symm(), hb.symm(), at = e)
+        rw(ha.symm(), hb.symm(), And::left(h)(e))
+        intro(y1)
+        apply(Exists::elim, And::right(h)(y1))
+        intro(x1, e1)
+        exact(Exists::intro(g(x1), e1))
+        intro(h1)
+        apply(And::intro)
+        intro(x2, y2, e2)
+        exact(And::left(hg)(And::left(h1)(e2)))
+        intro(z)
+        apply(Exists::elim, And::right(h1)(z))
+        intro(y3, eq)
+        apply(Exists::elim, And::right(hg)(y3))
+        intro(x3, e3)
+        apply(Exists::intro, x3)
+        rw(e3, eq)
+    }
+
+    pub proof fn of_comp_iff_prime<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β)
+        requires hf: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+        ensures forall |g: fn(γ) -> α| ((forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y) && (forall |y: β| exists |x: γ| f(g(x)) == y)) <-> ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y))
+    by {
+        intro(g)
+        apply(Iff::intro)
+        intro(h)
+        apply(And::intro)
+        intro(x, y, e)
+        exact(And::left(h)(congrArg(f, e)))
+        intro(y1)
+        apply(Exists::elim, And::right(h)(f(y1)))
+        intro(x1, e1)
+        exact(Exists::intro(x1, And::left(hf)(e1)))
+        intro(h1)
+        apply(And::intro)
+        intro(x2, y2, e2)
+        exact(And::left(h1)(And::left(hf)(e2)))
+        intro(z)
+        apply(Exists::elim, And::right(hf)(z))
+        intro(y3, eq)
+        apply(Exists::elim, And::right(h1)(y3))
+        intro(x3, e3)
+        apply(Exists::intro, x3)
+        rw(e3, eq)
+    }
+
+    pub proof fn of_comp_left<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hfg: ((forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y) && (forall |y: β| exists |x: γ| f(g(x)) == y))
+        requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+        ensures ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y))
+    by {
+        apply(And::intro)
+        intro(x, y, e)
+        exact(And::left(hfg)(congrArg(f, e)))
+        intro(y1)
+        apply(Exists::elim, And::right(hfg)(f(y1)))
+        intro(x1, e1)
+        exact(Exists::intro(x1, hf(e1)))
+    }
 }
 
 pub mod Injective {
@@ -100,6 +172,73 @@ pub mod Injective {
     by {
         intro(x, y, e)
         exact(I(congrArg(f, e)))
+    }
+
+    pub proof fn of_comp_right<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires I: (forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y)
+        requires hg: (forall |y: α| exists |x: γ| g(x) == y)
+        ensures (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    by {
+        intro(x, y, e)
+        apply(Exists::elim, hg(x))
+        intro(a, ha)
+        apply(Exists::elim, hg(y))
+        intro(b, hb)
+        rw(ha.symm(), hb.symm(), at = e)
+        rw(ha.symm(), hb.symm(), I(e))
+    }
+
+    pub proof fn of_comp_iff_prime<α: Sort(_), β: Sort(_), γ: Sort(_)>(f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hg: ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y))
+        ensures (forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y) <-> (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    by {
+        apply(Iff::intro)
+        intro(h)
+        intro(x, y, e)
+        apply(Exists::elim, And::right(hg)(x))
+        intro(a, ha)
+        apply(Exists::elim, And::right(hg)(y))
+        intro(b, hb)
+        rw(ha.symm(), hb.symm(), at = e)
+        rw(ha.symm(), hb.symm(), h(e))
+        intro(h1)
+        intro(x1, y1, e1)
+        exact(And::left(hg)(h1(e1)))
+    }
+
+    pub proof fn of_comp_iff<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β)
+        requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+        ensures forall |g: fn(γ) -> α| (forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y) <-> (forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y)
+    by {
+        intro(g)
+        apply(Iff::intro)
+        intro(h)
+        intro(x, y, e)
+        exact(h(congrArg(f, e)))
+        intro(h1)
+        intro(x1, y1, e1)
+        exact(h1(hf(e1)))
+    }
+
+    pub proof fn bijective₂_of_surjective<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+        requires hg: (forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y)
+        requires S: (forall |y: β| exists |x: γ| f(g(x)) == y)
+        ensures (((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y)) && ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y)))
+    by {
+        apply(And::intro)
+        apply(And::intro)
+        exact(hf)
+        intro(y)
+        apply(Exists::elim, S(y))
+        intro(x, e)
+        exact(Exists::intro(g(x), e))
+        apply(And::intro)
+        exact(hg)
+        intro(y1)
+        apply(Exists::elim, S(f(y1)))
+        intro(x1, e1)
+        exact(Exists::intro(x1, hf(e1)))
     }
 }
 
@@ -112,5 +251,374 @@ pub mod Surjective {
         apply(Exists::elim, S(y))
         intro(x, e)
         exact(Exists::intro(g(x), e))
+    }
+
+    pub proof fn forall<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β) -> Prop,
+    )
+        ensures (forall |y: β| p(y)) <-> (forall |x: α| p(f(x)))
+    by {
+        apply(Iff::intro)
+        intro(h, i)
+        exact(h(f(i)))
+        intro(k, y)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        rw(hx.symm())
+        exact(k(x))
+    }
+
+    pub proof fn forall₂<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β, β) -> Prop,
+    )
+        ensures (forall |y₁: β| (forall |y₂: β| p(y₁, y₂))) <-> (forall |x₁: α| (forall |x₂: α| p(f(x₁), f(x₂))))
+    by {
+        apply(Iff::intro)
+        intro(h, i, i1)
+        exact(h(f(i), f(i1)))
+        intro(k, y, y1)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        apply(Exists::elim, hf(y1))
+        intro(x1, hx1)
+        rw(hx.symm(), hx1.symm())
+        exact(k(x, x1))
+    }
+
+    pub proof fn forall₃<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β, β, β) -> Prop,
+    )
+        ensures (forall |y₁: β| (forall |y₂: β| (forall |y₃: β| p(y₁, y₂, y₃)))) <-> (forall |x₁: α| (forall |x₂: α| (forall |x₃: α| p(f(x₁), f(x₂), f(x₃)))))
+    by {
+        apply(Iff::intro)
+        intro(h, i, i1, i2)
+        exact(h(f(i), f(i1), f(i2)))
+        intro(k, y, y1, y2)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        apply(Exists::elim, hf(y1))
+        intro(x1, hx1)
+        apply(Exists::elim, hf(y2))
+        intro(x2, hx2)
+        rw(hx.symm(), hx1.symm(), hx2.symm())
+        exact(k(x, x1, x2))
+    }
+
+    pub proof fn exists<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β) -> Prop,
+    )
+        ensures (exists |h: β| p(h)) <-> (exists |x: α| p(f(x)))
+    by {
+        apply(Iff::intro)
+        intro(h)
+        apply(Exists::elim, h)
+        intro(y, hit)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        rw(hx.symm(), at = hit)
+        exact(Exists::intro(x, hit))
+        intro(k)
+        apply(Exists::elim, k)
+        intro(i, hit1)
+        exact(Exists::intro(f(i), hit1))
+    }
+
+    pub proof fn exists₂<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β, β) -> Prop,
+    )
+        ensures (exists |y₁: β| (exists |y₂: β| p(y₁, y₂))) <-> (exists |x₁: α| (exists |x₂: α| p(f(x₁), f(x₂))))
+    by {
+        apply(Iff::intro)
+        intro(h)
+        apply(Exists::elim, h)
+        intro(y, hit)
+        apply(Exists::elim, hit)
+        intro(y1, hit1)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        apply(Exists::elim, hf(y1))
+        intro(x1, hx1)
+        rw(hx.symm(), hx1.symm(), at = hit1)
+        exact(Exists::intro(x, Exists::intro(x1, hit1)))
+        intro(k)
+        apply(Exists::elim, k)
+        intro(i, hit2)
+        apply(Exists::elim, hit2)
+        intro(i1, hit3)
+        exact(Exists::intro(f(i), Exists::intro(f(i1), hit3)))
+    }
+
+    pub proof fn exists₃<α: Sort(_), β: Sort(_)>(
+        implicit f: fn(α) -> β,
+        hf: forall |y: β| exists |x: α| f(x) == y,
+        implicit p: fn(β, β, β) -> Prop,
+    )
+        ensures (exists |y₁: β| (exists |y₂: β| (exists |y₃: β| p(y₁, y₂, y₃)))) <-> (exists |x₁: α| (exists |x₂: α| (exists |x₃: α| p(f(x₁), f(x₂), f(x₃)))))
+    by {
+        apply(Iff::intro)
+        intro(h)
+        apply(Exists::elim, h)
+        intro(y, hit)
+        apply(Exists::elim, hit)
+        intro(y1, hit1)
+        apply(Exists::elim, hit1)
+        intro(y2, hit2)
+        apply(Exists::elim, hf(y))
+        intro(x, hx)
+        apply(Exists::elim, hf(y1))
+        intro(x1, hx1)
+        apply(Exists::elim, hf(y2))
+        intro(x2, hx2)
+        rw(hx.symm(), hx1.symm(), hx2.symm(), at = hit2)
+        exact(Exists::intro(x, Exists::intro(x1, Exists::intro(x2, hit2))))
+        intro(k)
+        apply(Exists::elim, k)
+        intro(i, hit3)
+        apply(Exists::elim, hit3)
+        intro(i1, hit4)
+        apply(Exists::elim, hit4)
+        intro(i2, hit5)
+        exact(Exists::intro(f(i), Exists::intro(f(i1), Exists::intro(f(i2), hit5))))
+    }
+
+    pub proof fn of_comp_iff<α: Sort(_), β: Sort(_), γ: Sort(_)>(f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hg: (forall |y: α| exists |x: γ| g(x) == y)
+        ensures (forall |y: β| exists |x: γ| f(g(x)) == y) <-> (forall |y: β| exists |x: α| f(x) == y)
+    by {
+        apply(Iff::intro)
+        intro(h)
+        intro(y)
+        apply(Exists::elim, h(y))
+        intro(x, e)
+        exact(Exists::intro(g(x), e))
+        intro(h1)
+        intro(z)
+        apply(Exists::elim, h1(z))
+        intro(y1, eq)
+        apply(Exists::elim, hg(y1))
+        intro(x1, e1)
+        apply(Exists::intro, x1)
+        rw(e1, eq)
+    }
+
+    pub proof fn of_comp_left<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires S: (forall |y: β| exists |x: γ| f(g(x)) == y)
+        requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+        ensures (forall |y: α| exists |x: γ| g(x) == y)
+    by {
+        intro(y)
+        apply(Exists::elim, S(f(y)))
+        intro(x, e)
+        exact(Exists::intro(x, hf(e)))
+    }
+
+    pub proof fn of_comp_iff_prime<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β)
+        requires hf: ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y))
+        ensures forall |g: fn(γ) -> α| (forall |y: β| exists |x: γ| f(g(x)) == y) <-> (forall |y: α| exists |x: γ| g(x) == y)
+    by {
+        intro(g)
+        apply(Iff::intro)
+        intro(h)
+        intro(y)
+        apply(Exists::elim, h(f(y)))
+        intro(x, e)
+        exact(Exists::intro(x, And::left(hf)(e)))
+        intro(h1)
+        intro(z)
+        apply(Exists::elim, And::right(hf)(z))
+        intro(y1, eq)
+        apply(Exists::elim, h1(y1))
+        intro(x1, e1)
+        apply(Exists::intro, x1)
+        rw(e1, eq)
+    }
+
+    pub proof fn bijective₂_of_injective<α: Sort(_), β: Sort(_), γ: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(γ) -> α)
+        requires hf: (forall |y: β| exists |x: α| f(x) == y)
+        requires hg: (forall |y: α| exists |x: γ| g(x) == y)
+        requires I: (forall |implicit x: γ, implicit y: γ| f(g(x)) == f(g(y)) -> x == y)
+        ensures (((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: β| exists |x: α| f(x) == y)) && ((forall |implicit x: γ, implicit y: γ| g(x) == g(y) -> x == y) && (forall |y: α| exists |x: γ| g(x) == y)))
+    by {
+        apply(And::intro)
+        apply(And::intro)
+        intro(x, y, e)
+        apply(Exists::elim, hg(x))
+        intro(a, ha)
+        apply(Exists::elim, hg(y))
+        intro(b, hb)
+        rw(ha.symm(), hb.symm(), at = e)
+        rw(ha.symm(), hb.symm(), I(e))
+        exact(hf)
+        apply(And::intro)
+        intro(x1, y1, e1)
+        exact(I(congrArg(f, e1)))
+        exact(hg)
+    }
+}
+
+pub mod LeftInverse {
+    pub proof fn eq<α: Sort(_), β: Sort(_)>(implicit g: fn(β) -> α, implicit f: fn(α) -> β)
+        requires h: (forall |x: α| g(f(x)) == x)
+        ensures forall |x: α| g(f(x)) == x
+    by { intro(x) exact(h(x)) }
+
+    pub proof fn comp<α: Sort(_), β: Sort(_), γ: Sort(_)>(
+        implicit f: fn(α) -> β, implicit g: fn(β) -> α,
+        implicit h: fn(β) -> γ, implicit i: fn(γ) -> β,
+    )
+        requires hf: (forall |x: β| f(g(x)) == x)
+        requires hh: (forall |x: γ| h(i(x)) == x)
+        ensures (forall |x: γ| h(f(g(i(x)))) == x)
+    by {
+        intro(x)
+        rw(hf, hh)
+    }
+
+    pub proof fn rightInverse<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: α| g(f(x)) == x)
+        ensures (forall |x: α| g(f(x)) == x)
+    by { exact(h) }
+
+    pub proof fn surjective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: β| f(g(x)) == x)
+        ensures (forall |y: β| exists |x: α| f(x) == y)
+    by {
+        intro(x)
+        exact(Exists::intro(g(x), h(x)))
+    }
+
+    pub proof fn rightInverse_of_injective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: β| f(g(x)) == x)
+        requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+        ensures (forall |x: α| g(f(x)) == x)
+    by {
+        intro(x)
+        exact(hf(h(f(x))))
+    }
+
+    pub proof fn rightInverse_of_surjective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: β| f(g(x)) == x)
+        requires hg: (forall |y: α| exists |x: β| g(x) == y)
+        ensures (forall |x: α| g(f(x)) == x)
+    by {
+        intro(x)
+        apply(Exists::elim, hg(x))
+        intro(y, e)
+        rw(e.symm(), h)
+    }
+}
+
+pub mod RightInverse {
+    pub proof fn eq<α: Sort(_), β: Sort(_)>(implicit g: fn(β) -> α, implicit f: fn(α) -> β)
+        requires h: (forall |x: β| f(g(x)) == x)
+        ensures forall |x: β| f(g(x)) == x
+    by { intro(x) exact(h(x)) }
+
+    pub proof fn comp<α: Sort(_), β: Sort(_), γ: Sort(_)>(
+        implicit f: fn(α) -> β, implicit g: fn(β) -> α,
+        implicit h: fn(β) -> γ, implicit i: fn(γ) -> β,
+    )
+        requires hf: (forall |x: α| g(f(x)) == x)
+        requires hh: (forall |x: β| i(h(x)) == x)
+        ensures (forall |x: α| g(i(h(f(x)))) == x)
+    by {
+        intro(x)
+        rw(hh, hf)
+    }
+
+    pub proof fn leftInverse<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: β| f(g(x)) == x)
+        ensures (forall |x: β| f(g(x)) == x)
+    by { exact(h) }
+
+    pub proof fn injective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires h: (forall |x: α| g(f(x)) == x)
+        ensures (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    by {
+        intro(x, y, e)
+        rw(h(x).symm(), h(y).symm(), e)
+    }
+
+    pub proof fn leftInverse_of_surjective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires arg: (forall |x: α| g(f(x)) == x)
+        requires arg1: (forall |y: β| exists |x: α| f(x) == y)
+        ensures (forall |x: β| f(g(x)) == x)
+    by {
+        intro(x)
+        apply(Exists::elim, arg1(x))
+        intro(y, e)
+        rw(e.symm(), arg)
+    }
+
+    pub proof fn leftInverse_of_injective<α: Sort(_), β: Sort(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+        requires arg: (forall |x: α| g(f(x)) == x)
+        requires arg1: (forall |implicit x: β, implicit y: β| g(x) == g(y) -> x == y)
+        ensures (forall |x: β| f(g(x)) == x)
+    by {
+        intro(x)
+        exact(arg1(arg(g(x))))
+    }
+}
+
+pub mod Involutive {
+    pub proof fn leftInverse<α: Sort(_)>(implicit f: fn(α) -> α)
+        requires h: (forall |x: α| f(f(x)) == x)
+        ensures (forall |x: α| f(f(x)) == x)
+    by {
+        exact(h)
+    }
+
+    pub proof fn injective<α: Sort(_)>(implicit f: fn(α) -> α)
+        requires h: (forall |x: α| f(f(x)) == x)
+        ensures (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    by {
+        intro(x, y, e)
+        rw(h(x).symm(), h(y).symm(), e)
+    }
+
+    pub proof fn surjective<α: Sort(_)>(implicit f: fn(α) -> α)
+        requires h: (forall |x: α| f(f(x)) == x)
+        ensures (forall |y: α| exists |x: α| f(x) == y)
+    by {
+        intro(z)
+        exact(Exists::intro(f(z), h(z)))
+    }
+
+    pub proof fn bijective<α: Sort(_)>(implicit f: fn(α) -> α)
+        requires h: (forall |x: α| f(f(x)) == x)
+        ensures ((forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y) && (forall |y: α| exists |x: α| f(x) == y))
+    by {
+        apply(And::intro)
+        intro(x, y, e)
+        rw(h(x).symm(), h(y).symm(), e)
+        intro(z)
+        exact(Exists::intro(f(z), h(z)))
+    }
+
+    pub proof fn eq_iff<α: Sort(_)>(implicit f: fn(α) -> α, h: forall |x: α| f(f(x)) == x, implicit x: α, implicit y: α)
+        ensures (f(x) == y) <-> (x == f(y))
+    by {
+        apply(Iff::intro)
+        intro(e)
+        rw(e.symm(), h(x))
+        intro(d)
+        rw(d, h(y))
+    }
+
+    pub proof fn rightInverse<α: Sort(_)>(implicit f: fn(α) -> α)
+        requires h: (forall |x: α| f(f(x)) == x)
+        ensures (forall |x: α| f(f(x)) == x)
+    by {
+        exact(h)
     }
 }

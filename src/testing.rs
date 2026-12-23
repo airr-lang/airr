@@ -135,7 +135,29 @@ fn run(
             }
         };
         for (index, module) in project.modules.iter().enumerate().filter(|(_, m)| m.owned) {
-            for case in &module.file.tests {
+            // Generate tests only in this runner. A normal build never
+            // appends assertion code to the script or function body.
+            let mut samples = Vec::new();
+            for f in &module.file.functions {
+                for (i, row) in f.contract.samples.iter().enumerate() {
+                    let input = arena.alloc(row.assertion(f));
+                    let body = crate::parser::parse_from_line(input, row.pos.line, cfg, true)
+                        .map(|file| file.script.statements)
+                        .map_err(|e| e.diagnostic);
+                    samples.push(crate::parser::TestCase {
+                        name: arena.alloc(format!("{}::plan[{}]", f.name, i + 1)),
+                        pos: row.pos,
+                        is_async: false,
+                        returns: None,
+                        ignored: false,
+                        doc: false,
+                        expected_error: None,
+                        imports: vec![],
+                        body,
+                    });
+                }
+            }
+            for case in module.file.tests.iter().chain(&samples) {
                 let name = format!("{}.{}", module.name, case.name);
                 if (options.doc && !case.doc)
                     || (options.ignored == Ignored::Only && !case.ignored)

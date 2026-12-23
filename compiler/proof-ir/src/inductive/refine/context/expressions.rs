@@ -10,11 +10,22 @@ impl Refinement {
 
     /// Unlike hypotheses(), this includes data and type parameters.
     pub fn local_decls(&mut self) -> Result<Vec<(Id, Id)>> {
+        let visible = self
+            .locals
+            .iter()
+            .filter_map(|(name, &i)| (!shadowed_name(name)).then_some(i))
+            .collect::<Vec<_>>();
+        self.local_decls_at(&visible)
+    }
+
+    /// Instance slots refer to the original telescope, before shadowed
+    /// proofs are filtered out of the list visible to a tactic.
+    pub fn local_decls_at(&mut self, indices: &[usize]) -> Result<Vec<(Id, Id)>> {
         self.with_attempt(|a, slots| {
-            slots
+            indices
                 .iter()
-                .enumerate()
-                .map(|(i, &slot)| {
+                .map(|&i| {
+                    let &slot = slots.get(i).context("missing local declaration")?;
                     let ty = a.read(a.telescope[i].1, &slots[..i], 0)?;
                     Ok((ty, slot))
                 })

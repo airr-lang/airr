@@ -1,3 +1,33 @@
+#[cfg(feature = "mathlib")]
+pub proof fn and_congr(implicit a: Prop, implicit c: Prop, implicit b: Prop, implicit d: Prop)
+    requires h₁: a <-> c
+    requires h₂: b <-> d
+    ensures (a && b) <-> (c && d)
+by {
+    rw(h₁, h₂)
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn or_congr(implicit a: Prop, implicit c: Prop, implicit b: Prop, implicit d: Prop)
+    requires h₁: a <-> c
+    requires h₂: b <-> d
+    ensures (a || b) <-> (c || d)
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Or::elim, h)
+    intro(x)
+    exact(Or::inl(Iff::mp(h₁, x)))
+    intro(y)
+    exact(Or::inr(Iff::mp(h₂, y)))
+    intro(k)
+    apply(Or::elim, k)
+    intro(z)
+    exact(Or::inl(Iff::mpr(h₁, z)))
+    intro(w)
+    exact(Or::inr(Iff::mpr(h₂, w)))
+}
+
 pub proof fn not_or(P: Prop, Q: Prop)
     ensures !(P || Q) <-> !P && !Q
 by {

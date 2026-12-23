@@ -151,12 +151,9 @@ impl<'a> Grammar<'_, 'a> {
         let mut discard = false;
         if conditional {
             arms.push((Some(ConstLiteral::Bool(true)), self.body()?));
-            let rest = self.rest;
-            self.newlines();
-            let no = if self.eat("else") {
-                self.body()?
+            let no = if let Some(body) = self.else_body(true)? {
+                body
             } else {
-                self.rest = rest;
                 discard = true;
                 vec![]
             };

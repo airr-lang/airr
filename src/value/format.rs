@@ -2,6 +2,23 @@ use super::{Ty, Value};
 use std::borrow::Borrow;
 use std::fmt::{self, Formatter, Write};
 
+#[cfg(feature = "frontend")]
+pub(crate) struct LimitedText<'a> {
+    pub text: &'a mut String,
+    pub limit: usize,
+}
+
+#[cfg(feature = "frontend")]
+impl Write for LimitedText<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.text.len().saturating_add(s.len()) > self.limit {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+
 #[cfg_attr(feature = "compiler", pliron::derive::format)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PrintMacro {
@@ -64,6 +81,12 @@ pub struct FormatSpec {
 }
 
 impl FormatSpec {
+    // A generated plan miss uses the same structural rendering as print.
+    // User-written format strings still require the normal format traits.
+    pub(crate) fn diagnostic_value(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Vector(_) | Ty::Struct(_) | Ty::Enum(_)) && *self == Self::default()
+    }
+
     pub fn accepts(&self, ty: &Ty) -> bool {
         if *ty == Ty::Null {
             return matches!(self.kind.as_str(), "?" | "x?" | "X?");
@@ -201,6 +224,9 @@ impl FormatPlan {
                 Value::U64(v) => integer(v, kind, f),
                 Value::F32(bits) => number(&f32::from_bits(*bits), kind, f),
                 Value::F64(bits) => number(&f64::from_bits(*bits), kind, f),
+                v @ (Value::Vector(..) | Value::Struct(..) | Value::Variant(..)) => {
+                    fmt::Display::fmt(v, f)
+                }
                 _ => unreachable!("checked format operand"),
             }?;
         }

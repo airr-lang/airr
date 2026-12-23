@@ -1,16 +1,39 @@
 //! Diagnostics only. Re-evaluate the exact SSA definitions, entry facts and
 //! failed goal. Never turn exhaustion or an unknown value into proof.
 use super::*;
+use crate::value::RustNumber;
+use airr_proof_ir::vc::float::Step;
 use airr_proof_ir::vc::{Goal, Node::*};
 
 const MAX_CASES: usize = 16_384;
+
+struct Parameter {
+    ty: Ty,
+    old: V,
+    new: Option<V>,
+}
+
+fn scalar(t: &Term, pos: Position) -> Option<(&Ty, &V)> {
+    match t {
+        Term::Float(Format::F32, x, _) => Some((&Ty::RustNumber(RustNumber::F32), x)),
+        Term::Float(Format::F64, x, _) => Some((&Ty::F64, x)),
+        _ => machine::integer(t, pos).ok(),
+    }
+}
+
+fn display(ty: &Ty, x: i128) -> String {
+    match float::width(ty) {
+        Some(fmt) => fmt.display(x),
+        None => x.to_string(),
+    }
+}
 
 // Only loop-free bodies without calls have a concrete expression for every
 // write. A fresh loop or call symbol might describe an unreachable state.
 pub(super) struct Snapshot {
     start: usize,
-    parameters: Vec<(V, Option<V>)>,
-    result: Option<V>,
+    parameters: Vec<Parameter>,
+    result: Option<(Ty, V)>,
 }
 
 impl Snapshot {
@@ -22,22 +45,29 @@ impl Snapshot {
         result: &Term,
     ) -> Option<Self> {
         let result = match result {
-            Term::Bool(x) | Term::Int(x) => Some(x.clone()),
+            Term::Bool(x) => Some((Ty::Bool, x.clone())),
             Term::Unit => None,
-            _ => return None,
+            _ => {
+                let (ty, x) = scalar(result, f.pos)?;
+                Some((ty.clone(), x.clone()))
+            }
         };
         let parameters = f
             .parameters
             .iter()
             .map(|p| {
-                let (Term::Int(old), Term::Int(new)) =
-                    (verifier.old.get(p.name)?, exit.get(p.name)?)
-                else {
+                let (ty, old) = scalar(verifier.old.get(p.name)?, f.pos)?;
+                let (exit_ty, new) = scalar(exit.get(p.name)?, f.pos)?;
+                if ty != exit_ty {
                     return None;
-                };
+                }
                 // Joins may introduce a new SSA alias even for an unchanged input.
                 let written = p.mutable || verifier.checked.reassigned.contains(p.name);
-                Some((old.clone(), written.then(|| new.clone())))
+                Some(Parameter {
+                    ty: ty.clone(),
+                    old: old.clone(),
+                    new: written.then(|| new.clone()),
+                })
             })
             .collect::<Option<_>>()?;
         Some(Self {
@@ -49,9 +79,10 @@ impl Snapshot {
 
     fn describe(&self, run: &mut Replay<'_>, f: &Function<'_>, goal: &Goal) -> Option<String> {
         let mut args = Vec::new();
-        for ((p, (_, new)), (_, x)) in f.parameters.iter().zip(&self.parameters).zip(&run.values) {
+        for ((p, param), (_, x)) in f.parameters.iter().zip(&self.parameters).zip(&run.values) {
             let name = p.name;
-            if new.is_some() {
+            let x = display(&param.ty, *x);
+            if param.new.is_some() {
                 args.push(format!("old({name})={x}"));
             } else {
                 args.push(format!("{name}={x}"));
@@ -68,18 +99,28 @@ impl Snapshot {
         }
         // A failing operation has no return value or final write-back.
         if goal.kind == "ensures" {
-            for (p, (_, new)) in f.parameters.iter().zip(&self.parameters) {
-                if let Some(new) = new {
-                    let value = i64::try_from(run.eval(new, 96)?).ok()?;
+            for (p, param) in f.parameters.iter().zip(&self.parameters) {
+                if let Some(new) = &param.new {
+                    let value = run.scalar(&param.ty, new)?;
                     args.push(format!("{}={value}", p.name));
                 }
             }
-            if let Some(result) = &self.result {
-                let value = i64::try_from(run.eval(result, 96)?).ok()?;
-                if result.ty() == Sort::Bool {
-                    args.push(format!("result={}", value != 0));
+            if let Some((ty, result)) = &self.result {
+                if *ty == Ty::Bool {
+                    args.push(format!("result={}", run.eval(result, 96)? != 0));
                 } else {
-                    args.push(format!("result={value}"));
+                    args.push(format!("result={}", run.scalar(ty, result)?));
+                }
+            }
+            for step in run.steps.iter().take(6) {
+                if let Some(value) = run.eval(&step.result, 96) {
+                    args.push(format!(
+                        "{:?} RNE at {}:{} = {}",
+                        step.op,
+                        step.line,
+                        step.column,
+                        step.format.display(value)
+                    ));
                 }
             }
         }
@@ -89,11 +130,37 @@ impl Snapshot {
 
 struct Replay<'a> {
     vc: &'a Conditions,
+    steps: &'a [Step],
     values: Vec<(usize, i128)>,
     fuel: usize,
 }
 
+// Diagnostics only. A symbolic operand has no concrete sample value.
+#[cfg(feature = "compiler")]
+pub(super) fn closed_integer(vc: &Conditions, term: &V) -> Option<i128> {
+    if term.ty() != Sort::Int {
+        return None;
+    }
+    Replay {
+        vc,
+        steps: &[],
+        values: vec![],
+        fuel: 512,
+    }
+    .eval(term, 96)
+}
+
 impl Replay<'_> {
+    fn scalar(&mut self, ty: &Ty, x: &V) -> Option<String> {
+        let value = self.eval(x, 96)?;
+        if let Some(fmt) = float::width(ty) {
+            return Some(fmt.display(value));
+        }
+        (machine::min(ty)..=machine::max(ty))
+            .contains(&value)
+            .then(|| value.to_string())
+    }
+
     // All terms have already been sort checked. Encode booleans as 0 and 1.
     fn eval(&mut self, x: &V, depth: u8) -> Option<i128> {
         self.fuel = self.fuel.checked_sub(1)?;
@@ -103,7 +170,25 @@ impl Replay<'_> {
         Some(match term.node() {
             Int(n) => *n,
             Bool(b) => i128::from(*b),
-            Var(id, _) => self.values.iter().find(|(i, _)| i == id)?.1,
+            Var(id, _) => {
+                if let Some((_, n)) = self.values.iter().find(|(i, _)| i == id) {
+                    *n
+                } else {
+                    // A symbolic class constraint can overapproximate the
+                    // result. Only report an actual, stepwise rounded witness.
+                    let step = self.steps.iter().find(|s| s.result == *term)?;
+                    let a = self.eval(&step.left, depth)?;
+                    let b = match &step.right {
+                        Some(value) => self.eval(value, depth)?,
+                        None => 0,
+                    };
+                    if let Some(c) = &step.addend {
+                        step.format.fused(a, b, self.eval(c, depth)?)
+                    } else {
+                        step.format.evaluate(step.op, a, b)
+                    }
+                }
+            }
             Add(a, b) => get(a)?.checked_add(get(b)?)?,
             Sub(a, b) => get(a)?.checked_sub(get(b)?)?,
             Mul(a, b) => get(a)?.checked_mul(get(b)?)?,
@@ -190,8 +275,40 @@ enum Candidates {
 }
 
 impl Candidates {
-    fn new(x: &V, goal: &Goal, samples: &[i128]) -> Option<Self> {
-        let (lo, hi) = machine::literal_bounds(x, &goal.facts, i64::MIN.into(), i64::MAX.into());
+    fn new(param: &Parameter, goal: &Goal, samples: &[i128]) -> Option<Self> {
+        if let Some(fmt) = float::width(&param.ty) {
+            let inf = fmt.infinity();
+            let (one, midpoint) = match fmt {
+                Format::F32 => (0x3f80_0000, 0x4b80_0000),
+                Format::F64 => (0x3ff0_0000_0000_0000, 0x4340_0000_0000_0000),
+            };
+            let mut xs = vec![
+                0,
+                -1,
+                inf + 1,
+                inf,
+                -inf - 1,
+                one,
+                -one - 1,
+                midpoint,
+                inf - 1,
+                -inf,
+                1,
+                -2,
+            ];
+            for &n in samples {
+                if (-inf - 1..=inf + 1).contains(&n) && !xs.contains(&n) {
+                    xs.push(n);
+                }
+            }
+            return Some(Self::Samples(xs));
+        }
+        let (lo, hi) = machine::literal_bounds(
+            &param.old,
+            &goal.facts,
+            machine::min(&param.ty),
+            machine::max(&param.ty),
+        );
         if lo > hi {
             return None;
         }
@@ -222,8 +339,10 @@ impl Candidates {
     }
 }
 
-pub(super) fn find(body: Option<(&Solver, &Function<'_>)>, goal: &Goal) -> Option<String> {
-    let (solver, f) = body?;
+pub(super) fn find(body: Option<(&Solver, Option<&Function<'_>>)>, goal: &Goal) -> Option<String> {
+    let (solver, Some(f)) = body? else {
+        return None;
+    };
     let snapshot = solver.replay.as_ref()?;
     if goal.operation < snapshot.start
         || !matches!(
@@ -244,7 +363,7 @@ pub(super) fn find(body: Option<(&Solver, &Function<'_>)>, goal: &Goal) -> Optio
         || !snapshot
             .result
             .as_ref()
-            .is_some_and(|x| x.ty() == Sort::Bool)
+            .is_some_and(|(ty, _)| *ty == Ty::Bool)
     {
         samples.extend([0, 1, -1]);
         collect_literals(&goal.conclusion, &mut samples);
@@ -254,14 +373,17 @@ pub(super) fn find(body: Option<(&Solver, &Function<'_>)>, goal: &Goal) -> Optio
     }
     let mut run = Replay {
         vc: &solver.conditions,
+        steps: &solver.floats.steps,
         values: vec![],
         fuel: 500_000,
     };
     let mut ranges = Vec::new();
     let mut size = 1usize;
-    for (x, _) in &snapshot.parameters {
-        let Var(id, _) = x.node() else { return None };
-        let candidates = Candidates::new(x, goal, &samples)?;
+    for param in &snapshot.parameters {
+        let Var(id, _) = param.old.node() else {
+            return None;
+        };
+        let candidates = Candidates::new(param, goal, &samples)?;
         size = size.saturating_mul(candidates.len());
         ranges.push(candidates);
         run.values.push((*id, 0));

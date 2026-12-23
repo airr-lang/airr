@@ -72,6 +72,10 @@ Use the x86_64 MSVC Rust toolchain.
 From this checkout, rustup installs the pinned Rust nightly and rust-docs-json.
 Cargo uses Cargo.lock to fetch the Rust dependencies.
 
+On Intel Macs, run `rustup component add rust-src` from this checkout before
+using `std::rust`. When the bundled API index targets Apple silicon, AirR uses
+the matching Rust sources to build and cache an Intel index locally.
+
 On Linux or macOS, run
 
 ```sh
@@ -114,6 +118,41 @@ cargo build --locked --release --no-default-features --features core,lsp --bin a
 The default compiler targets Rust. To add [TypeScript and Bun](docs/typescript.md)
 to the same CLI, run `./tools/build-airr.rs core --ts` or `cargo build --locked --features ts`.
 Generating TypeScript works without Bun. Use Bun to run scripts or build a standalone executable.
+
+### Enable C++
+
+Run `./tools/build-airr.rs core --cpp` to enable [C++ generation](docs/cpp.md), or add `--ts`
+for both backends. Try a script with a C++20 compiler.
+
+```sh
+target/release/airr build examples/basics/change.airr --emit=cpp -o target/change.cpp
+c++ -std=c++20 target/change.cpp -o target/change
+target/change
+```
+
+Expect `14`. For local builds, we recommend [Safe C++](https://github.com/safe-c-project/safe-c)
+for its additional checks. GCC and Clang also work.
+
+For [AirR breakpoints in LLDB or VS Code](docs/lldb.md#debug-airr-through-c),
+add `--source-map` to the AirR command and `-g -O0` to the C++ command.
+Use `--emit=cpp` to export the library root. For a
+crate with public submodules, these options preserve C++ namespaces.
+
+| Build options | Output with `-o out/shop.cpp` |
+| --- | --- |
+| `--emit=cpp-single` | One self-contained `shop.cpp` |
+| `--emit=cpp-single --cpp-headers` | One self-contained `shop.cpp` plus public headers |
+| `--emit=cpp-split` | `shop.cpp`, module sources such as `shop.orders.cpp`, and shared public headers |
+
+Compile each generated source once. Clients include `shop.hpp` for ordinary
+public functions and `shop.h` for `pub extern "C" fn` exports. AirR omits
+empty headers. C exports keep global C linkage. Use `--entry orders::amount`
+to select one function or [preview the output in VS Code](docs/vscode.md).
+
+Exported functions check `requires` before running their bodies. A failed
+check throws `std::runtime_error` with `ContractError` in C++ or returns 1
+through the C ABI. AirR verifies `ensures` at compile time. Guards involving
+integer arithmetic or vector lengths use the compiler's `__int128_t` type.
 
 ## Optional builds on ARM64 Linux
 

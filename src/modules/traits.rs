@@ -3,7 +3,7 @@ use crate::parser::{Function, Trait, TraitRef, TypeName};
 use crate::value::{TraitInstance, Ty};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct TraitId {
     pub owner: usize,
     pub index: usize,
@@ -228,6 +228,24 @@ impl<'a> Project<'a> {
             bindings.insert(tr.parameters[0].into(), one.clone());
         }
         bindings
+    }
+
+    // The impl has already been selected and its associated bounds checked.
+    // Resolve the projection again with the verifier's symbolic arguments,
+    // using the same scope and override rules as an executable call.
+    pub(crate) fn implementation_item(
+        &self,
+        owner: usize,
+        index: usize,
+        types: HashMap<String, Ty>,
+    ) -> Result<Option<Ty>, Diagnostic> {
+        let imp = &self.modules[owner].file.implementations[index];
+        let id = self.trait_id(owner, &imp.trait_name, imp.pos)?;
+        if !self.trait_decl(id).has_single_item() {
+            return Ok(None);
+        }
+        let mut item = self.implementation(owner, index, types, HashMap::new())?;
+        Ok(item.types.remove("Self::Item"))
     }
 
     pub(super) fn implementation(

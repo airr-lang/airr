@@ -21,6 +21,8 @@ pub(super) struct Completions {
     frames: Names,
 }
 
+pub(crate) const FLOAT_CONSTANTS: &[&str] = &["INFINITY", "NEG_INFINITY", "NAN", "MAX", "MIN"];
+
 pub(crate) const BUILTINS: &[&str] = &[
     "NULL",
     "NaN",
@@ -78,6 +80,7 @@ pub(crate) const BUILTINS: &[&str] = &[
     "char",
     "i64",
     "usize",
+    "f32",
     "f64",
     "std",
 ];
@@ -427,6 +430,8 @@ impl Completions {
             if let Some(fields) = self.fields.get(key) {
                 candidates.extend(fields.iter().map(String::as_str));
             }
+        } else if let [.., (Kind::Name, "f32" | "f64"), (_, "::")] = tokens.as_slice() {
+            candidates.extend(FLOAT_CONSTANTS);
         } else if let [.., (Kind::Name, receiver), (_, ".")] = tokens.as_slice() {
             let mut path = receiver.to_string();
             let mut at = tokens.len() - 2;

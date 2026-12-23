@@ -14,7 +14,7 @@ pub struct Module {
     #[cfg(feature = "compiler")]
     pub(super) type_imports: BTreeSet<String>,
     #[cfg(feature = "compiler")]
-    pub(super) locations: crate::aot::source_map::Locations,
+    pub(crate) locations: crate::aot::source_map::Locations,
 }
 
 #[derive(Default)]
@@ -300,6 +300,37 @@ pub(super) fn identifier(s: &str) -> bool {
         )
 }
 
+// Plain scalar functions share their JS and AirR representation. Validate
+// every argument in declaration order, even when the body ignores one.
+fn scalar_checks(
+    emitter: &mut Emitter,
+    f: &crate::parser::Function<'_>,
+    inputs: &[Ty],
+) -> Option<()> {
+    if let Some(first @ (Ty::F64 | Ty::Bool)) = inputs.first()
+        && inputs.iter().all(|t| t == first)
+    {
+        let kind = type_name(first)?;
+        let checks = f
+            .parameters
+            .iter()
+            .map(|p| format!(r#"typeof {} !== "{kind}""#, p.name))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        writeln!(
+            emitter.body,
+            r#"  if ({checks}) throw new TypeError("expected {kind}");"#
+        )
+        .unwrap();
+    } else {
+        for (p, t) in f.parameters.iter().zip(inputs) {
+            let value = emitter.input(t, p.name)?;
+            writeln!(emitter.body, "  {} = {value};", p.name).unwrap();
+        }
+    }
+    Some(())
+}
+
 pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
     let file = &project.modules[0].file;
     if !file.script.statements.is_empty() {
@@ -309,16 +340,41 @@ pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
             "a TypeScript library cannot contain top-level statements",
         ));
     }
-    let mut emitter = Emitter::default();
-    let mut declarations = String::new();
     #[cfg(feature = "compiler")]
     project.ts_exports.check_names(file)?;
-    for (index, f) in file
-        .functions
-        .iter()
-        .filter(|f| f.is_module_export())
-        .enumerate()
-    {
+    emit(project, None, None)
+}
+
+// A source preview or .ts file can have both an exported API and a script.
+// Use one emitter so the two share runtime helpers and source locations.
+pub(super) fn emit(
+    project: &Project<'_>,
+    script: Option<&Checked>,
+    bun_args: Option<&'static str>,
+) -> Result<Module, Diagnostic> {
+    let file = &project.modules[0].file;
+    let exports = file.functions.iter().filter(|f| {
+        // Script helpers can be specialized by their callers even when they
+        // have no by-value JavaScript signature. Libraries validate every export.
+        f.is_module_export()
+            && (script.is_none()
+                || (f.name != "main"
+                    && callback::concrete(f)
+                    && !f.tile
+                    && !f.return_origins.is_reference()
+                    && f.parameters
+                        .iter()
+                        .all(|p| !p.mutable && !p.reference && p.ty.is_some())))
+    });
+    if exports.clone().next().is_none() {
+        return script_module(script, bun_args);
+    }
+    let mut emitter = Emitter {
+        bun_args,
+        ..Default::default()
+    };
+    let mut declarations = String::new();
+    for (index, f) in exports.clone().enumerate() {
         let name = f.name;
         let error = |what: &str| {
             Diagnostic::new(
@@ -366,7 +422,6 @@ pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
         let mut inputs = vec![];
         let mut params = vec![];
         let mut signature = vec![];
-        let mut args = vec![];
         let mut optional = false;
         #[cfg(feature = "compiler")]
         let (object_name, implementation_prefix) = {
@@ -430,7 +485,6 @@ pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
                 format!("{n}: {ty}{default}")
             });
             signature.push(format!("{n}{}: {ty}", if optional { "?" } else { "" }));
-            args.push(emitter.input(&input, n).ok_or_else(invalid)?);
             inputs.push(input);
         }
         if let Some(parameter) = object_name {
@@ -443,43 +497,70 @@ pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
             params = vec![format!("{{ {} }}: {alias}", params.join(", "))];
             signature = vec![format!("{parameter}: {alias}")];
         }
-        let program = check::typed_entry(project, name, &inputs)?;
-        let guards = contracts::entry(&mut emitter, project, f, &inputs, &mut args)?;
+        let mut program = check::typed_entry(project, name, &inputs)?;
+        for (&id, param) in program.blocks[0].arguments.iter().zip(&f.parameters) {
+            program.steps[id].binding_name = Some(param.name.into());
+        }
         let output = &program.steps[program.outputs[0]].ty;
-        let implementation = if let Some(prefix) = implementation_prefix {
-            format!("{prefix}$impl${index}")
-        } else {
-            format!("$impl{index}")
-        };
+        let direct = !object
+            && implementation_prefix.is_none()
+            && !f.is_async
+            && f.contract.requires.is_empty()
+            // An owned vector of scalars already has its public array representation.
+            && (locals::scalar(output) || matches!(output, Ty::Vector(e) if locals::scalar(&e.ty())))
+            && inputs.iter().all(locals::scalar)
+            && f.parameters.iter().all(|p| locals::available(p.name));
         let (prefix, wait) = if f.is_async {
             ("async ", "await ")
         } else {
             ("", "")
         };
-        let call = format!("{wait}{implementation}({})", args.join(", "));
-        let (result, value) = if let Ty::Closure(c) = output
-            && !matches!(c.0.code, crate::value::Code::TsCallback(..))
-        {
-            let callback = check::export_callback(project, output.clone(), f.pos, f.allow_panic)?;
-            let result = callback
-                .declaration(project, &mut emitter.types)
-                .ok_or_else(|| error("unsupported or private callback signature"))?;
-            let value = emitter.callback(&callback, &call)?;
-            (result, value)
+        let (result, guards, wrapped) = if direct {
+            (type_name(output).expect("direct return type"), vec![], None)
         } else {
-            let result = public_type(project, output, &mut emitter.types)
-                .ok_or_else(|| error(&format!("unsupported or private return type {output:?}")))?;
-            let value = emitter
-                .output(output, &call)
-                .ok_or_else(|| error("unsupported output value"))?;
-            (result, value)
+            let mut args = vec![];
+            for (input, param) in inputs.iter().zip(&f.parameters) {
+                let n = param.name;
+                args.push(
+                    emitter
+                        .input(input, n)
+                        .ok_or_else(|| error(&format!("unsupported parameter {n}")))?,
+                );
+            }
+            let guards = contracts::entry(&mut emitter, project, f, &inputs, &mut args)?;
+            let implementation = if let Some(prefix) = implementation_prefix {
+                format!("{prefix}$impl${index}")
+            } else {
+                format!("$impl{index}")
+            };
+            let call = format!("{wait}{implementation}({})", args.join(", "));
+            let (result, value) = if let Ty::Closure(c) = output
+                && !matches!(c.0.code, crate::value::Code::TsCallback(..))
+            {
+                let callback =
+                    check::export_callback(project, output.clone(), f.pos, f.allow_panic)?;
+                let result = callback
+                    .declaration(project, &mut emitter.types)
+                    .ok_or_else(|| error("unsupported or private callback signature"))?;
+                let value = emitter.callback(&callback, &call)?;
+                (result, value)
+            } else {
+                let result = public_type(project, output, &mut emitter.types).ok_or_else(|| {
+                    error(&format!("unsupported or private return type {output:?}"))
+                })?;
+                let value = emitter
+                    .output(output, &call)
+                    .ok_or_else(|| error("unsupported output value"))?;
+                (result, value)
+            };
+            let result = if f.is_async {
+                format!("Promise<{result}>")
+            } else {
+                result
+            };
+            emitter.definition(&program, &implementation, None)?;
+            (result, guards, Some(value))
         };
-        let result = if f.is_async {
-            format!("Promise<{result}>")
-        } else {
-            result
-        };
-        emitter.definition(&program, &implementation, None)?;
         emitter.mark(&project.modules[0].artifact_source, f.pos);
         writeln!(
             emitter.body,
@@ -494,13 +575,25 @@ pub(super) fn generate(project: &Project<'_>) -> Result<Module, Diagnostic> {
             }
             emitter.mark(&project.modules[0].artifact_source, f.pos);
         }
-        writeln!(emitter.body, "  return {value};\n}}").unwrap();
+        if let Some(value) = wrapped {
+            writeln!(emitter.body, "  return {value};").unwrap();
+        } else {
+            scalar_checks(&mut emitter, f, &inputs)
+                .ok_or_else(|| error("unsupported scalar parameter"))?;
+            emitter.function(&program, Locals::new(&program, true), true, None)?;
+        }
+        emitter.body.push_str("}\n");
         writeln!(
             declarations,
             "export declare function {name}({}): {result};",
             signature.join(", ")
         )
         .unwrap();
+    }
+    if let Some(script) = script {
+        let names = exports.map(|f| f.name.to_owned()).collect();
+        let locals = Locals::with_reserved(script, false, names);
+        emitter.function(script, locals, false, None)?;
     }
     let mut header = String::new();
     for decl in emitter.types.declarations.values() {

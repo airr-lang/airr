@@ -4,6 +4,10 @@ use super::*;
 use crate::value::{Element, EnumType, ProofOp};
 use airr_proof_ir::{ProofCall, Refinement, WorkerHint};
 use anyhow::{Context as _, Result as Checked, bail, ensure};
+#[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
+use crate::wasm::SearchInstant;
+#[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
+use std::time::Instant as SearchInstant;
 
 mod callbacks;
 mod hints;
@@ -213,6 +217,8 @@ impl Compiler<'_, '_> {
             "mk_eq_refl" => (Refl, e),
             "lemma" => (Lemma, e),
             "normalize_nat" => (NormalizeNat, Ty::Null),
+            "integer_elimination" => (IntegerElimination, Ty::Null),
+            "nat_polynomial_elimination" => (NatPolynomialElimination, Ty::Null),
             "nat_linear_rows" => (NatLinearRows, Ty::Vector(Element::I64)),
             "nat_combination" => (NatCombination, Ty::Null),
             "nat_scaled_combination" => (NatScaledCombination, Ty::Null),
@@ -224,15 +230,24 @@ impl Compiler<'_, '_> {
             "simp_rule" => (SimpRule, Ty::Bool),
             "is_simp_rule" => (IsSimpRule, Ty::Bool),
             "index_rules" => (IndexRules, Ty::Null),
+            "next_rule" => (NextRule, Ty::I64),
             "search_node" => (
                 SearchNode,
                 Ty::Struct(RecordType::tuple(vec![Ty::I64, Ty::Vector(Element::I64)])),
             ),
             "resume_node" => (ResumeNode, Ty::Null),
+            "rule_penalties" => (RulePenalties, Ty::Vector(Element::I64)),
+            "search_option" => (
+                SearchOption,
+                args.get(1)
+                    .map(|&i| self.steps[i].ty.clone())
+                    .unwrap_or(Ty::I64),
+            ),
             "simplify" => (Simplify, Ty::Bool),
             "same_target" => (SameTarget, Ty::Bool),
             "same_goals" => (SameGoals, Ty::Bool),
             "same_rule" => (SameRule, Ty::Bool),
+            "same_term" => (SameTerm, Ty::Bool),
             "has_mvars" => (HasMVars, Ty::Bool),
             "close_main_goal" => (Close, Ty::Null),
             "done" => (Done, Ty::Null),
@@ -244,6 +259,7 @@ impl Compiler<'_, '_> {
             | "focus_and_done"
             | "intros_and_done"
             | "search_tree"
+            | "try_solvers"
             | "all_goals"
             | "or_else"
             | "lift_meta_tactic"
@@ -315,6 +331,7 @@ impl Project<'_> {
         call: &ProofCall,
         pos: Position,
         steps: Refinement,
+        report: Option<&str>,
     ) -> Checked<(Refinement, Result<(), String>)> {
         let diagnostic = |mut e: Diagnostic| {
             let hint = e.details.as_mut().and_then(|d| d.proof_worker.take());
@@ -329,11 +346,33 @@ impl Project<'_> {
             .resolve_item(owner, name, pos, None)
             .map_err(diagnostic)?
         else {
-            bail!("unknown proof strategy {name}");
+            bail!(unknown_strategy(name));
         };
         let mut context = Writable::new(Backend::Steps(steps));
         let arguments = context.arguments(call)?;
-        let (context, outcome) = evaluate_context(
+        if context.tracing {
+            context.solver_names = context
+                .options
+                .solvers
+                .iter()
+                .map(|&(m, i)| self.modules[m].file.functions[i].name.to_owned())
+                .collect();
+        }
+        let goal = (context.options.suggest && report.is_some())
+            .then(|| {
+                let Backend::Steps(steps) = &context.backend else {
+                    unreachable!()
+                };
+                steps.goals().next().zip(steps.target())
+            })
+            .flatten();
+        let timer = context
+            .options
+            .config
+            .iter()
+            .any(|(k, v)| k == "timing" && *v == 1)
+            .then(SearchInstant::now);
+        let (mut context, outcome) = evaluate_context(
             self,
             owner,
             name,
@@ -343,12 +382,70 @@ impl Project<'_> {
             arguments,
         )
         .map_err(diagnostic)?;
+        // A custom strategy can recover from a failed search. Only attach
+        // the search diagnostic if its error reached the caller.
+        if let Some(search) = &context.search {
+            let matches_outcome = match (&search.reason, &outcome) {
+                (Some(reason), Err(failure)) => failure.message == format!("{reason}{search}"),
+                (None, Ok(())) => true,
+                _ => false,
+            };
+            if !matches_outcome {
+                context.search = None;
+            }
+        }
+        if let Some(start) = timer {
+            let ns = start.elapsed().as_nanos() as u64;
+            context.report.push_str(&format!("  tactic_ns={ns}\n"));
+            if let Some(search) = &mut context.search {
+                search.tactic_ns = Some(ns);
+            }
+        }
+        let print = !self.cfg.editor && !self.cfg.single_file;
+        if print
+            && !context.report.is_empty()
+            && let Some(path) = report
+        {
+            self.report_search(format!(
+                "search {path} ({name})\n{}",
+                context.report.trim_end()
+            ));
+        }
         let Backend::Steps(mut steps) = context.backend else {
             unreachable!()
         };
+        if let Some((slot, goal)) = goal
+            && outcome.is_ok()
+        {
+            let suggestion = steps.checked_suggestion(slot, goal, &context.options.aliases);
+            if print {
+                let hint = match &suggestion {
+                    Some(step) => format!("try {step}"),
+                    None => "no short script passed replay".into(),
+                };
+                self.report_search(format!("{name}? {hint}"));
+            }
+            if let Some(search) = &mut context.search {
+                search.suggestion = suggestion;
+            }
+        }
+        if let Some(search) = &mut context.search {
+            if context.tracing {
+                search.trace = Some(context.report);
+            }
+            #[cfg(feature = "query")]
+            if let Some(path) = report
+                && let Some(query) = self.goal_query(owner)
+            {
+                query.search_report(path, pos, call.action.token, search);
+            }
+        }
         let outcome = outcome.map_err(|failure| {
             if let Some(hint) = failure.hint {
                 steps.set_failure_hint(hint);
+            }
+            if let Some(search) = context.search {
+                steps.set_failure_search(search);
             }
             failure.message
         });
@@ -422,6 +519,10 @@ pub(in crate::check::constants) fn operation(
     let result = ctx
         .run(op, &output.0.arguments[0], &args, budget, step.pos)
         .map_err(|e| offload::diagnostic(step.pos, e))?;
+    if ctx.tracing {
+        ctx.trace_step(op, &args, &result)
+            .map_err(|e| error(e.to_string()))?;
+    }
     Ok(match result {
         Ok(v) => {
             budget.check_fields(step, std::iter::once(&v))?;

@@ -13,6 +13,7 @@ fn inactive_key(ty: &Ty) -> Option<Value> {
         Ty::U8 => Value::U8(0),
         Ty::Usize => Value::Usize(0),
         Ty::RustNumber(RustNumber::I32) => Value::I32(0),
+        Ty::RustNumber(RustNumber::U16) => Value::U16(0),
         Ty::RustNumber(RustNumber::U32) => Value::U32(0),
         Ty::RustNumber(RustNumber::U64) => Value::U64(0),
         Ty::Char => Value::Char(UnicodeScalar('\0')),

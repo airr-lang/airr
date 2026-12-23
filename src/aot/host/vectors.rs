@@ -165,9 +165,7 @@ pub(super) fn operation(
                     "if digits == 0 {{ {number}.to_string() }} else {{ format!(\"{{}}.{{}}\", {number}, \"0\".repeat(digits)) }}"
                 )
             } else {
-                format!(
-                    "if {number}.is_finite() {{ format!(\"{{{number}:.digits$}}\") }} else {{ airr_std::FloatText({number}).to_string() }}"
-                )
+                format!("format!(\"{{{number}:.digits$}}\")")
             };
             Some(format!(
                 "{{ let digits = airr_std::fixed_digits(_value{n}).map_err(|e| format!(\"{{}}{{e}}\",{prefix}))?; {text} }}"

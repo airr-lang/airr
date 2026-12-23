@@ -15,7 +15,7 @@ mod record;
 mod search;
 pub use search::{LemmaMatch, SearchGoal};
 mod state;
-pub use state::{LocalBinding, ProofState, WorkerHint};
+pub use state::{LocalBinding, ProofState, SearchPremise, SearchReport, WorkerHint};
 pub mod vc;
 #[cfg(feature = "files")]
 pub use module::{
@@ -34,7 +34,8 @@ use serde::Deserialize;
 pub use frontend::{
     Claim, ClaimEvidence, DependentEquation, Equation, EquationEvidence, IndexedProof, Local,
     ParameterSort, ParsedProof, Proof, ProofBranch, ProofCall, ProofError, ProofItem, ProofPath,
-    ProofSource, ProofSplit, ProofType, StepKind, emit_proof, parse_proof, parse_proof_decl,
+    ProofSource, ProofSplit, ProofType, SearchOptions, StepKind, emit_proof, parse_proof,
+    parse_proof_decl,
 };
 pub use goal::{Goal, Solution, Term};
 pub use graph::{Component, DeclarationGraph, Digest, Node, QualifiedName};

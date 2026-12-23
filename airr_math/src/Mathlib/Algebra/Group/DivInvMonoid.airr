@@ -15,3 +15,119 @@ pub trait DivInvMonoid: Monoid {
     proof fn zpow_neg(n: Nat, x: Self)
         ensures Self::zpow(Int::negSucc(n), x) == Self::inv(Self::zpow(Int::ofNat(Nat::succ(n)), x))
 }
+
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Monoid::{one_mul, zero_add}
+#[cfg(feature = "mathlib")]
+use crate::Mathlib::Algebra::Group::Semigroup::{add_assoc, mul_assoc}
+
+#[cfg(feature = "mathlib")]
+pub proof fn sub_eq_add_neg<G: Type(_)>(instance inst: SubNegMonoid<G>, a b: G)
+    ensures a - b == a + -b
+by { exact(SubNegMonoid::sub_eq_add_neg(inst, a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_zero<G: Type(_)>(instance inst: NegZeroClass<G>)
+    ensures -0 == 0
+by { exact(NegZeroClass::neg_zero(inst)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_neg<G: Type(_)>(instance inst: InvolutiveNeg<G>, a: G)
+    ensures -(-a) == a
+by { exact(InvolutiveNeg::neg_neg(inst, a)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_zero_sub<G: Type(_)>(instance inst: SubNegMonoid<G>, x: G)
+    ensures -x == 0 - x
+by { rw(sub_eq_add_neg, zero_add) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn zero_sub<G: Type(_)>(instance inst: SubNegMonoid<G>, a: G)
+    ensures 0 - a == -a
+by { exact(Eq::symm(neg_eq_zero_sub(a))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn add_sub_assoc<G: Type(_)>(instance inst: SubNegMonoid<G>, a b c: G)
+    ensures a + b - c == a + (b - c)
+by { rw(sub_eq_add_neg, sub_eq_add_neg, add_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_add_rev<G: Type(_)>(instance inst: SubtractionMonoid<G>, a b: G)
+    ensures -(a + b) == -b + -a
+by { exact(SubtractionMonoid::neg_add_rev(inst, a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_of_add_eq_zero_right<G: Type(_)>(instance inst: SubtractionMonoid<G>, implicit a b: G)
+    requires h: a + b == 0
+    ensures -a == b
+by { exact(SubtractionMonoid::neg_eq_of_add(inst, a, b, h)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn neg_eq_of_add_eq_zero_left<G: Type(_)>(instance inst: SubtractionMonoid<G>, implicit a b: G)
+    requires h: a + b == 0
+    ensures -b == a
+by { rw(neg_eq_of_add_eq_zero_right(h).symm(), neg_neg) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_neg_of_add_eq_zero_left<G: Type(_)>(instance inst: SubtractionMonoid<G>, implicit a b: G)
+    requires h: a + b == 0
+    ensures a == -b
+by { exact(Eq::symm(neg_eq_of_add_eq_zero_left(h))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn div_eq_mul_inv<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G)
+    ensures a / b == a * inv(b)
+by { exact(std::proof::DivInvMonoid::div_eq_mul_inv(inst, a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn division_def<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G)
+    ensures a / b == a * inv(b)
+by { exact(div_eq_mul_inv(a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_of_mul_eq_one_right<G: Type(_)>(instance inst: DivisionMonoid<G>, implicit a: G, implicit b: G)
+    requires arg: a * b == 1
+    ensures inv(a) == b
+by { exact(DivisionMonoid::inv_eq_of_mul(inst, a, b, arg)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_inv<G: Type(_)>(instance inst: InvolutiveInv<G>, a: G)
+    ensures inv(inv(a)) == a
+by { exact(InvolutiveInv::inv_inv(inst, a)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_of_mul_eq_one_left<G: Type(_)>(instance inst: DivisionMonoid<G>, implicit a: G, implicit b: G)
+    requires h: a * b == 1
+    ensures inv(b) == a
+by { rw(inv_eq_of_mul_eq_one_right(h).symm(), inv_inv) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn eq_inv_of_mul_eq_one_left<G: Type(_)>(instance inst: DivisionMonoid<G>, implicit a: G, implicit b: G)
+    requires h: a * b == 1
+    ensures a == inv(b)
+by { exact(Eq::symm(inv_eq_of_mul_eq_one_left(h))) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_eq_one_div<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, x: G)
+    ensures inv(x) == 1 / x
+by { rw(div_eq_mul_inv, one_mul) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn inv_one<G: Type(_)>(instance inst: InvOneClass<G>)
+    ensures inv(1) == 1
+by { exact(InvOneClass::inv_one(inst)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_div_assoc<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G, b: G, c: G)
+    ensures a * b / c == a * (b / c)
+by { rw(div_eq_mul_inv, div_eq_mul_inv, mul_assoc) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn mul_inv_rev<G: Type(_)>(instance inst: DivisionMonoid<G>, a: G, b: G)
+    ensures inv(a * b) == inv(b) * inv(a)
+by { exact(DivisionMonoid::mul_inv_rev(inst, a, b)) }
+
+#[cfg(feature = "mathlib")]
+pub proof fn one_div<G: Type(_)>(instance inst: std::proof::DivInvMonoid<G>, a: G)
+    ensures 1 / a == inv(a)
+by { exact(Eq::symm(inv_eq_one_div(a))) }

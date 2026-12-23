@@ -1,6 +1,6 @@
 use super::{Kind, Ty, Write};
 
-#[cfg(feature = "compiler")]
+#[cfg(any(feature = "compiler", feature = "cpp-codegen"))]
 pub(super) use super::airr::native_symbol::check_name;
 
 /// Public scalar entry convention, shared by both Rust representations.
@@ -13,6 +13,7 @@ pub(super) fn emit(
     is_async: bool,
     direct: Option<(&str, bool)>,
     overflow_error: bool,
+    local_items: Option<&str>,
 ) {
     let args: Vec<_> = (0..inputs.len()).map(|i| format!("a{i}")).collect();
     let mut call_args = Vec::new();
@@ -86,7 +87,25 @@ pub(super) fn emit(
         rust.push_str("    0\n}\n");
         return;
     }
+    // A structured script has no CLI arguments, output slot or exit-code cell.
+    if direct.is_some() && result.is_none() {
+        if fallible {
+            writeln!(rust, r#"fn main() -> std::process::ExitCode {{
+    use std::process::ExitCode;
+    match {call} {{
+        Ok(_) => ExitCode::SUCCESS,
+        Err(message) => {{ eprintln!("{{message}}"); ExitCode::FAILURE }}
+    }}
+}}"#).unwrap();
+        } else {
+            writeln!(rust, "fn main() {{ {call}; }}").unwrap();
+        }
+        return;
+    }
     rust.push_str("fn main() -> std::process::ExitCode {\n    use std::process::ExitCode;\n");
+    if let Some(items) = local_items {
+        rust.push_str(&super::structured::indent(items));
+    }
     if result.is_some() {
         let n = inputs.len();
         writeln!(rust, "    let mut args = std::env::args_os().skip(1);\n    if args.len() != {n} {{ eprintln!(\"expected {n} scalar arguments\"); return ExitCode::from(2); }}").unwrap();

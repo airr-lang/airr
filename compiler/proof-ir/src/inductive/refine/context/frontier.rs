@@ -175,6 +175,17 @@ impl Snapshot {
     }
 }
 
+impl Branch {
+    fn bytes(&self) -> usize {
+        self.state.bytes()
+            + self.exprs.iter().map(expr_bytes).sum::<usize>()
+            + size_of_val(self.names.as_slice())
+            + size_of_val(self.levels.as_slice())
+            + size_of::<Branch>()
+            - size_of::<Snapshot>()
+    }
+}
+
 impl Refinement {
     /// Only inspect the conclusion. A guard may be unprovable, so this
     /// classifies a possible rewrite without accepting or applying it.
@@ -306,13 +317,17 @@ impl Refinement {
             names: self.b.names.iter().skip(mark.names).cloned().collect(),
             levels: self.b.levels[mark.levels..].to_vec(),
         };
-        table.bytes += branch.state.bytes()
-            + branch.exprs.iter().map(expr_bytes).sum::<usize>()
-            + size_of_val(branch.names.as_slice())
-            + size_of_val(branch.levels.as_slice())
-            + size_of::<Branch>()
-            - size_of::<Snapshot>();
+        table.bytes += branch.bytes();
         table.nodes.insert(id, branch);
+        Ok(())
+    }
+
+    /// Once the last candidate is active, only the deduplication key
+    /// is still needed. The live graph is independent of the snapshot.
+    pub fn discard_branch(&mut self, id: usize) -> Result<()> {
+        let table = self.frontier.as_mut().context("no rule index")?;
+        let branch = table.nodes.remove(&id).context("invalid search node")?;
+        table.bytes -= branch.bytes();
         Ok(())
     }
 

@@ -265,11 +265,13 @@ impl<'a> Grammar<'_, 'a> {
                 if !names.insert(function.name) {
                     return Err(self.error("duplicate associated item"));
                 }
+                self.contract_clauses(&mut function.contract)?;
                 let after_signature = self.rest;
                 self.newlines();
                 let provided = self.current().text == "{";
                 if provided {
-                    function.body = self.body()?;
+                    let contract = std::mem::take(&mut function.contract);
+                    self.body_with_contract(&mut function, contract)?;
                 } else {
                     self.rest = after_signature;
                 }
@@ -333,12 +335,12 @@ impl<'a> Grammar<'_, 'a> {
                 self.require("=", "expected '=' before associated type definition")?;
                 associated.push((name, self.associated_value()?));
             } else if trait_name.is_some() && self.eat("proof") {
-                let law = self.method_signature(SignatureKind::Trait)?;
+                let mut law = self.method_signature(SignatureKind::Trait)?;
                 if !names.insert(law.name) {
                     return Err(self.error("duplicate associated item in impl"));
                 }
                 self.newlines();
-                self.auto_proof()?;
+                self.impl_proof(&mut law)?;
                 laws.push(law);
             } else {
                 let start = self.current();
@@ -348,7 +350,9 @@ impl<'a> Grammar<'_, 'a> {
                     self.newlines();
                     continue;
                 }
-                if attrs.derive_clone
+                if !attrs.search_rules.is_empty()
+                    || attrs.to_dual.is_some()
+                    || attrs.derive_clone
                     || attrs.derive_copy
                     || attrs.structural.any()
                     || attrs.test
@@ -372,7 +376,10 @@ impl<'a> Grammar<'_, 'a> {
                 if !names.insert(method.name) {
                     return Err(self.error("duplicate associated item in impl"));
                 }
-                method.body = self.body()?;
+                self.contracted_body(&mut method)?;
+                if method.contract.decreases.is_some() {
+                    return Err(self.error("method contracts do not support recursive decreases"));
+                }
                 if let Some(last) = method.body.last_mut() {
                     super::hint_expression(&mut last.expression, method.returns.as_ref());
                 }
@@ -381,7 +388,7 @@ impl<'a> Grammar<'_, 'a> {
             self.end_trait_item()?;
         }
         if let Some(trait_name) = trait_name {
-            file.implementations.push(TraitImpl {
+            let implementation = TraitImpl {
                 generics,
                 bounds,
                 pos,
@@ -390,7 +397,16 @@ impl<'a> Grammar<'_, 'a> {
                 associated,
                 methods,
                 laws,
-            });
+            };
+            if implementation
+                .laws
+                .iter()
+                .any(|law| law.contract.exact.is_some())
+            {
+                file.theorem_impls.push(implementation);
+            } else {
+                file.implementations.push(implementation);
+            }
         } else {
             file.inherent.push(super::InherentImpl {
                 generics,

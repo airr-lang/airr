@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Galactic · Run archive</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172c36;background:#f6f7f5;font:15px system-ui}
+header,nav,main,#lanes{padding:16px 3vw}header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:#102e39;color:white}h1{font-size:21px;margin:0}header span{color:#86e2d4}
+h2{font-size:16px;margin:12px 0}header small{margin-left:auto}nav{background:white;border-bottom:1px solid #d3dee0}
+input,button,select{font:inherit;border:1px solid #b7cacc;padding:7px 10px;background:white;border-radius:4px}
+button{cursor:pointer;color:#115e63}button:hover,button[aria-current=true]{background:#d4ede9}input[type=range]{accent-color:#167873;flex:1}
+main{display:grid;grid-template-columns: minmax(270px,30%) minmax(0,1fr);gap:22px;padding-top:0}
+#events{max-height:68vh;overflow:auto}#events button{display:block;width:100%;margin-bottom:4px;text-align:left;font:13px monospace}
+#lanes div{display:flex;align-items:center;gap:1px;margin:2px 0}#lanes label{width:125px;font:13px monospace}
+#lanes button,#lanes i{height:15px;padding:0;flex:1;border:0;background:#e2e8e7}
+#lanes button{background:#34877d}#lanes button[aria-current=true]{outline:2px solid #122c35}
+#lanes .rejected,.rejected{color:#a03926}#lanes button.rejected{background:#da8260}
+pre{margin:4px 0 16px;padding:14px;max-height:45vh;overflow:auto;background:white;border:1px solid #dae2e0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+summary{cursor:pointer;font-weight:600;margin:12px 0}#digest{font:12px monospace;color:#536671;overflow-wrap:anywhere}
+@media(max-width:760px){main{grid-template-columns:1fr}#events{max-height:27vh}}
+</style>
+<header><h1>Galactic</h1><span>Run archive</span><small id="state">Waiting for events</small></header>
+<nav><button id="play">Play</button><button id="live">Follow latest</button><input id="seek" aria-label="Event" type="range" min="0" value="0">
+<select id="agent" aria-label="Agent"><option value="">All agents</option></select><input id="filter" type="search" placeholder="Function, request or tag"></nav>
+<section id="lanes"></section>
+<section id="project" hidden style="padding:0 3vw">
+<h2 id="run"></h2>
+<details open><summary>Draft changes</summary><pre id="patch"></pre></details>
+<details><summary>Checks and usage</summary><pre id="checks"></pre></details>
+</section>
+<main><aside><h2>Events</h2><div id="events"></div></aside>
+<article><h2 id="title"></h2><div id="digest"></div><pre id="tasks"></pre>
+<details open><summary>Request and result</summary><pre id="detail"></pre></details>
+<details open><summary>Published source</summary><pre id="code"></pre></details>
+<details><summary>Changes since previous revision</summary><pre id="changes"></pre></details></article></main>
+<script>
+const el=id=>document.getElementById(id), show=(id,text)=>el(id).textContent=text;
+let events=[],index=0,live=true,playing=false,version=-1;
+async function get(path){let r=await fetch(path);if(!r.ok)throw Error(await r.text());return r.json()}
+function jump(i){live=false;playing=false;index=i;draw()}
+function mark(e,i,title){
+ let b=document.createElement('button');b.title='#'+e.seq+' '+e.agent+' '+e.method+' '+e.status;
+ b.textContent=title?b.title:'';b.className=e.status;b.setAttribute('aria-current',i===index);b.onclick=()=>jump(i);return b
+}
+function changes(a,b){
+ let x=a.split('\n'),y=b.split('\n'),i=0;
+ while(i<x.length&&i<y.length&&x[i]===y[i])i++;
+ while(x.length>i&&y.length>i&&x.at(-1)===y.at(-1)){x.pop();y.pop()}
+ return x.slice(i).map(s=>'- '+s).concat(y.slice(i).map(s=>'+ '+s)).join('\n')||'Unchanged'
+}
+async function draw(){
+ const e=events[index];if(!e)return;
+ show('play',playing?'Pause':'Play');show('state',(live?'Live':'Replay')+' · '+e.seq+' / '+events.at(-1).seq);
+ el('seek').max=events.length-1;el('seek').value=index;
+ show('title',e.agent+' / '+e.method+' · r'+e.revision+' · '+e.status);
+ let first=events.find(t=>e.request_id&&t.request_id===e.request_id);
+ show('detail',JSON.stringify({time:e.at,input:first?.detail.input,...e.detail},null,2));
+ el('events').replaceChildren();el('lanes').replaceChildren();
+ for(const a of new Set(events.map(t=>t.agent))){
+  if(![...el('agent').options].some(o=>o.value===a))el('agent').add(new Option(a,a));
+  const lane=document.createElement('div'),label=document.createElement('label');
+  label.textContent=a;lane.append(label);
+  events.forEach((t,i)=>lane.append(t.agent===a?mark(t,i,false):document.createElement('i')));
+  el('lanes').append(lane)
+ }
+ events.forEach((t,i)=>{
+  if(el('agent').value&&el('agent').value!==t.agent)return;
+  if(!JSON.stringify(t).toLowerCase().includes(el('filter').value.toLowerCase()))return;
+  el('events').append(mark(t,i,true))
+ });
+ el('events').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+ if(version===e.revision)return;
+ let v=await get('/revision/'+e.revision);if(events[index]!==e)return;version=e.revision;
+ show('digest','Source '+v.digest.slice(0,12));el('digest').title=v.digest;show('code',v.source||'Empty workspace');show('changes',changes(v.previous,v.source));
+ show('tasks',v.tasks.map(t=>[t.worker,t.task_id,t.name,t.status,(t.assumptions||[]).map(d=>'→ '+d.name).join(' '),
+ t.progress_history.at(-1)?.status==='blocked'?'Reported blocked':''].join('  ')).join('\n')||'No tasks')
+}
+el('seek').oninput=e=>jump(+e.target.value);el('filter').oninput=el('agent').onchange=draw;
+el('live').onclick=()=>{playing=false;live=true;index=events.length-1;draw()};
+el('play').onclick=()=>{live=false;playing=!playing;if(playing&&index===events.length-1)index=0;draw()};
+async function tick(){
+ try{
+ let next=await get('/events/'+(events.at(-1)?.seq||0));events.push(...next);
+ if(next.length){
+  const s=await get('/summary');
+  if(s){
+   el('project').hidden=false;
+   show('run',s.mode+' · '+s.status+' · '+(s.elapsed_ms/1000).toFixed(1)+' s · '+(s.usage.total_tokens??'unknown')+' tokens');
+   show('patch',s.diff||s.error||'No checked changes yet');
+   show('checks',JSON.stringify({error:s.error,checks:s.checks,usage:s.usage,receipt:s.receipt,result:s.result},null,2))
+  }
+ }
+ if(live)index=Math.max(0,events.length-1);
+ if(playing&&index<events.length-1)index++;
+ const changed=playing||next.length;if(index===events.length-1)playing=false;if(changed)await draw()
+ }catch(err){show('state',err.message)}
+ setTimeout(tick,850)
+}
+tick()
+</script></html>

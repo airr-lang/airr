@@ -2,20 +2,35 @@
 use super::*;
 use crate::primitive::{decl, level, term};
 
-pub(super) fn build(m: &mut Terms) -> Result<()> {
-    let [v0, v1, v2, v3, v4, v5, v6] = m.vars();
+// Transport through a conjunction also works in a logic-only proof.
+pub(super) fn projections(m: &mut Terms) -> Result<()> {
+    let [v0, v1, v2, v3, v4, v5] = m.vars();
     let prop = term!(m, (sort 0));
-    let sort = term!(m, (sort u));
+    decl!(m, thm "Iff.mp" [] [prop prop ("Iff" v1 v0) v2] v2 => ((proj "Iff" 0 v1) v0));
+    decl!(m, thm "Iff.mpr" [] [prop prop ("Iff" v1 v0) v1] v3 => ((proj "Iff" 1 v1) v0));
+    m.signature("Iff.mp", 0, &["?a", "?b", "self", "a"])?;
+    m.signature("Iff.mpr", 0, &["?a", "?b", "self", ARROW])?;
+    decl!(m, thm "Iff.symm" [] [prop prop ("Iff" v1 v0)] ("Iff" v1 v2) =>
+        ("Iff.intro" v1 v2 ("Iff.mpr" v2 v1 v0) ("Iff.mp" v2 v1 v0)));
+    m.signature("Iff.symm", 0, &["?a", "?b", "h"])?;
+    decl!(m, thm "Iff.trans" [] [prop prop prop ("Iff" v2 v1) ("Iff" v2 v1)] ("Iff" v4 v2) =>
+        ("Iff.intro" v4 v2
+            (fun [v4] ("Iff.mp" v4 v3 v1 ("Iff.mp" v5 v4 v2 v0)))
+            (fun [v2] ("Iff.mpr" v5 v4 v2 ("Iff.mpr" v4 v3 v1 v0)))));
+    m.signature("Iff.trans", 0, &["?a", "?b", "?c", "h₁", "h₂"])?;
 
     decl!(m, thm "And.left" [] [prop prop ("And" v1 v0)] v2 => (proj "And" 0 v0));
     decl!(m, thm "And.right" [] [prop prop ("And" v1 v0)] v1 => (proj "And" 1 v0));
     for name in ["And.left", "And.right"] {
         m.signature(name, 0, &["?a", "?b", "self"])?;
     }
-    decl!(m, thm "Iff.mp" [] [prop prop ("Iff" v1 v0) v2] v2 => ((proj "Iff" 0 v1) v0));
-    decl!(m, thm "Iff.mpr" [] [prop prop ("Iff" v1 v0) v1] v3 => ((proj "Iff" 1 v1) v0));
-    m.signature("Iff.mp", 0, &["?a", "?b", "self", "a"])?;
-    m.signature("Iff.mpr", 0, &["?a", "?b", "self", ARROW])?;
+    Ok(())
+}
+
+pub(super) fn build(m: &mut Terms) -> Result<()> {
+    let [v0, v1, v2, v3, v4, v5, v6] = m.vars();
+    let prop = term!(m, (sort 0));
+    let sort = term!(m, (sort u));
 
     decl!(m, thm "Exists.elim" [u]
         [sort (pi [v0] prop) prop ("Exists" [u] v2 (fun [v2] (v2 v0))) (pi [v3 (v3 v0)] v3)] v2 =>

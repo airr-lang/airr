@@ -19,6 +19,11 @@
     "Programming Languages"
   ],
   "contributes": {
+    "breakpoints": [
+      {
+        "language": "airr"
+      }
+    ],
     "commands": [
       {
         "category": "AirR",
@@ -28,10 +33,36 @@
       },
       {
         "category": "AirR",
+        "command": "airr.preview",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(open-preview)",
+        "title": "Preview Generated Code"
+      },
+      {
+        "category": "AirR",
         "command": "airr.previewRust",
         "enablement": "isWorkspaceTrusted",
         "icon": "$(open-preview)",
         "title": "Preview Rust"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.previewTs",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Preview TypeScript"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.previewCpp",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Preview C++"
+      },
+      {
+        "category": "AirR",
+        "command": "airr.selectPreviewFile",
+        "enablement": "isWorkspaceTrusted",
+        "icon": "$(files)",
+        "title": "Select Generated File or Options"
       },
       {
         "category": "AirR",
@@ -59,7 +90,7 @@
         "command": "airr.copyBuildCommand",
         "enablement": "isWorkspaceTrusted",
         "icon": "$(copy)",
-        "title": "Copy Rust Build Command"
+        "title": "Copy Build Command"
       }
     ],
     "configuration": {
@@ -147,31 +178,52 @@
           "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
         },
         {
+          "command": "airr.preview",
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
           "command": "airr.previewRust",
-          "when": "editorLangId == airr && resourceScheme == file"
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
+          "command": "airr.previewTs",
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
+          "command": "airr.previewCpp",
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
+          "command": "airr.selectPreviewFile",
+          "when": "resourceScheme == airr-source"
         },
         {
           "command": "airr.selectLowering",
-          "when": "(editorLangId == airr && resourceScheme == file) || resourceScheme == airr-rust"
+          "when": "(editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)) || resourceScheme == airr-rust"
         },
         {
           "command": "airr.compareLowerings",
-          "when": "(editorLangId == airr && resourceScheme == file) || resourceScheme == airr-rust"
+          "when": "(editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)) || resourceScheme == airr-rust"
         },
         {
           "command": "airr.revealSource",
-          "when": "resourceScheme == airr-rust"
+          "when": "resourceScheme == airr-rust || resourceScheme == airr-source"
         },
         {
           "command": "airr.copyBuildCommand",
-          "when": "resourceScheme == airr-rust"
+          "when": "resourceScheme == airr-rust || resourceScheme == airr-source"
         }
       ],
       "editor/title": [
         {
-          "command": "airr.previewRust",
+          "command": "airr.preview",
           "group": "navigation@1",
-          "when": "editorLangId == airr && resourceScheme == file"
+          "when": "editorLangId == airr && (resourceScheme == file || resourceScheme == vscode-remote)"
+        },
+        {
+          "command": "airr.selectPreviewFile",
+          "group": "navigation@2",
+          "when": "resourceScheme == airr-source"
         },
         {
           "command": "airr.selectLowering",
@@ -186,12 +238,17 @@
         {
           "command": "airr.revealSource",
           "group": "navigation@4",
-          "when": "resourceScheme == airr-rust"
+          "when": "resourceScheme == airr-rust || resourceScheme == airr-source"
+        },
+        {
+          "command": "airr.copyBuildCommand",
+          "group": "navigation@5",
+          "when": "resourceScheme == airr-rust || resourceScheme == airr-source"
         }
       ]
     }
   },
-  "description": "AirR language support with syntax highlighting, type hints, code navigation and live Rust previews.",
+  "description": "AirR language support with syntax highlighting, type hints, navigation and live previews of generated code.",
   "devDependencies": {
     "@types/node": "20.19.25",
     "@types/vscode": "1.85.0",
@@ -217,5 +274,5 @@
     "package": "mkdir -p ../target && vsce package --no-dependencies --allow-missing-repository --out ../target/",
     "vscode:prepublish": "npm run build"
   },
-  "version": "0.2.1"
+  "version": "0.3.2"
 }

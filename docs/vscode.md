@@ -1,4 +1,4 @@
-# Edit AirR beside the Rust it generates
+# Edit AirR beside the code it generates
 
 [Guide](README.md) · [Glossary](glossary.md) · [Extension overview](../vscode-airr/README.md) · [Settings](#editor-settings) · [Debug with LLDB](lldb.md#use-f5-in-vs-code)
 
@@ -65,6 +65,19 @@ airr run --offline work/change.airr
 
 The live preview also uses unsaved changes in imported AirR files open in the same window. No executable is built by opening the preview.
 
+## Preview TypeScript or C++
+
+For breakpoints in `.airr` files, use the [C++ launch configuration](lldb.md#debug-airr-through-c). The [C++ guide](cpp.md) shows how to compile the generated sources and call exported functions.
+
+Build the language server with the backends you need. For both, run `./tools/build-airr.rs core --ts --cpp` and point `airr.server.path` at the resulting executable. Reload the window if you replaced the running compiler.
+
+Open an AirR file and select the preview icon in the editor title bar or run **AirR: Preview Generated Code**. The menu shows which backends the running compiler supports. With a preview focused, click its status bar item to switch files or choose **Preview options**.
+
+- **AirR: Preview TypeScript** opens a script for the price calculation. A file with public functions and no script or main opens as a module with a `.d.ts` file. The options let you override that choice and select Portable, Browser or Bun.
+- **AirR: Preview C++** opens the `.cpp` file. **Headers** exports root functions. To preserve public module namespaces, choose **Single file** for a standalone source, **Single file with headers** for one source plus headers, or **Split by module** for separate sources with shared headers. The status bar lists `.hpp` for C++ functions and `.h` for C exports when generated. Enter a path such as `orders::amount` to preview one entry, or clear the name to restore all entries.
+
+**AirR: Reveal AirR Source** and **AirR: Copy Build Command** also work from generated declarations and headers.
+
 ## Choose a Rust representation
 
 A [lowering](glossary.md#lowering) is how the compiler translates a program into a simpler representation. Focus the preview and run **AirR: Select Rust Lowering**. Choose any build options first, then select a mode.
@@ -80,7 +93,7 @@ For structured code, **Switch to Release** exposes **Choose integer rewrites**. 
 
 Try **AirR: Compare Rust Lowerings**. Choose **Structured** on the left and **Checked IR** on the right. The diff captures one version of the source. Repeat the command to compare a later edit. Use **AirR: Preview Rust** from the source for a live view again.
 
-To reproduce the chosen options outside VS Code, focus the Rust preview and run **AirR: Copy Rust Build Command**. Save the inputs first, then review and run the copied command in a POSIX shell. For GPU code the preview shows the host side of the launch.
+To reproduce the chosen options outside VS Code, focus the Rust preview and run **AirR: Copy Build Command**. Save the inputs first, then review and run the copied command in a POSIX shell. For GPU code the preview shows the host side of the launch.
 
 ## What the language server provides
 

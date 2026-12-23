@@ -14,6 +14,14 @@ pub(super) struct Coverage {
     widen_patterns: u32,
     narrow_patterns: u64,
     intervals: u32,
+    #[serde(default, skip_serializing_if = "no_products")]
+    product_pairs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dot16_quarters_bound: Option<i32>,
+}
+
+fn no_products(n: &u32) -> bool {
+    *n == 0
 }
 
 struct Spec {
@@ -134,6 +142,8 @@ fn intervals(
         widen_patterns: patterns,
         narrow_patterns: covered,
         intervals,
+        product_pairs: 0,
+        dot16_quarters_bound: None,
     })
 }
 
@@ -171,7 +181,7 @@ fn small(format: SmallFloat) -> Result<Coverage> {
             "incorrect {format:?} widening at {code}"
         );
     }
-    intervals(
+    let mut coverage = intervals(
         frac,
         u32::from(sign) * 2,
         |p| format.magnitude(p),
@@ -193,17 +203,32 @@ fn small(format: SmallFloat) -> Result<Coverage> {
             (m == 0 || x > mid(m - 1) || even && x == mid(m - 1))
                 && (m == max || x < mid(m) || even && x == mid(m))
         },
-    )
+    )?;
+    coverage.product_pairs = super::products::check(format)?;
+    if matches!(format, SmallFloat::E2M1FN) {
+        coverage.dot16_quarters_bound = Some(super::products::dot_bound()?);
+    }
+    Ok(coverage)
 }
 
 pub(super) fn check(format: Format) -> Result<Coverage> {
     static BF: OnceLock<Coverage> = OnceLock::new();
     static FP: OnceLock<Coverage> = OnceLock::new();
+    static E4: OnceLock<Coverage> = OnceLock::new();
+    static E5: OnceLock<Coverage> = OnceLock::new();
+    static E2: OnceLock<Coverage> = OnceLock::new();
+    let cached = |cell: &OnceLock<Coverage>, fmt| {
+        if let Some(known) = cell.get() {
+            return Ok(known.clone());
+        }
+        let coverage = small(fmt)?;
+        Ok(cell.get_or_init(|| coverage).clone())
+    };
     let (cache, spec) = match format {
         Format::F32 | Format::Mask => anyhow::bail!("expected a storage format"),
-        Format::E4M3FN => return small(SmallFloat::E4M3FN),
-        Format::E5M2 => return small(SmallFloat::E5M2),
-        Format::E2M1FN => return small(SmallFloat::E2M1FN),
+        Format::E4M3FN => return cached(&E4, SmallFloat::E4M3FN),
+        Format::E5M2 => return cached(&E5, SmallFloat::E5M2),
+        Format::E2M1FN => return cached(&E2, SmallFloat::E2M1FN),
         Format::BF16 => (
             &BF,
             Spec {

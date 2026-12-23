@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+mod integer;
 
 #[derive(Clone)]
 pub struct Term {
@@ -172,7 +173,7 @@ impl Goal {
                     seen.insert((id, depth), var);
                     continue;
                 }
-                Expr::BVar(_) | Expr::Const(..) | Expr::Sort(_) => {
+                Expr::BVar(_) | Expr::Const(..) | Expr::Sort(_) | Expr::Nat(_) | Expr::Str(_) => {
                     seen.insert((id, depth), id);
                     continue;
                 }

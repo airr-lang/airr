@@ -42,6 +42,86 @@ fn length_offset(ty: &TypeName, parameter: &str) -> Option<i64> {
 }
 
 impl<'a> Grammar<'_, 'a> {
+    // Both proof languages allow a by-value binder such as x: C<T>.
+    // Route record contracts and explicit float decisions here. Leave dependent
+    // families, instance binders and proof terms to the proof parser.
+    fn contract_lemma(&mut self, file: &SourceFile<'a>) -> bool {
+        let Some(end) = self
+            .rest
+            .iter()
+            .skip(3)
+            .position(|t| matches!(t.text, "by" | "{" | "fn" | "axiom" | "proof"))
+        else {
+            return false;
+        };
+        let (header, body) = self.rest[3..].split_at(end);
+        if body[0].text != "by" {
+            return false;
+        }
+        let Some(tactic) = body[1..]
+            .iter()
+            .find(|t| t.kind != Kind::Newline && t.text != "{")
+        else {
+            return false;
+        };
+        if matches!(tactic.text, "float_decide" | "interval" | "roundoff") {
+            return true;
+        }
+        // A plain exact term can also mention a logical family
+        // shadowed by a local type. Require a program projection.
+        if !(tactic.text == "exact" && header.iter().any(|t| matches!(t.text, "." | "$"))
+            || matches!(
+                tactic.text,
+                "auto" | "omega" | "grind" | "intro" | "unfold" | "apply"
+            ))
+        {
+            return false;
+        }
+        let Some(start) = header.iter().position(|t| t.text == "(") else {
+            return false;
+        };
+        if header
+            .iter()
+            .any(|t| matches!(t.text, "instance" | "implicit" | "Type"))
+        {
+            return false;
+        }
+        // Index forward declarations at most once, even in a file with
+        // many proof-only definitions. A path can also name another module.
+        let forward = self.forward_structs.get_or_insert_with(|| {
+            body.windows(2)
+                .filter(|pair| pair[0].text == "struct")
+                .map(|pair| pair[1].text)
+                .collect()
+        });
+        header[start..]
+            .windows(3)
+            .take_while(|pair| pair[0].text != ")")
+            .any(|pair| {
+                if pair[0].text != ":" {
+                    return false;
+                }
+                let name = pair[1].text;
+                if header[..start].iter().any(|t| t.text == name) {
+                    return false;
+                }
+                if let Some(record) = file.structs.iter().find(|r| r.name == name) {
+                    return record.refinement.is_none() && record.proof_field.is_none();
+                }
+                forward.contains(name)
+                    || pair[2].text == "::"
+                    || file.imports.iter().any(|i| {
+                        i.alias == name
+                            && !matches!(
+                                i.path.as_slice(),
+                                ["std", "nat", "Nat"]
+                                    | ["std", "list", "List"]
+                                    | ["std", "option", "Option"]
+                            )
+                    })
+            })
+    }
+
     pub(super) fn eat_fn(&mut self) -> Result<bool, ParseError> {
         if self.current().text == "function"
             && self.rest.get(1).is_some_and(|t| t.kind == Kind::Name)
@@ -81,6 +161,11 @@ impl<'a> Grammar<'_, 'a> {
         }
         let attrs = self.attributes()?;
         if let Some(condition) = attrs.disabled_by {
+            if let [visibility, link, abi, kind, name, ..] = self.rest
+                && (visibility.text, link.text, abi.text, kind.text) == ("pub", "extern", "\"C\"", "fn")
+            {
+                file.disabled_exports.push((name.text, condition));
+            }
             if let [visibility, kind, name, rest @ ..] = self.rest
                 && visibility.text == "pub"
                 && matches!(
@@ -104,8 +189,47 @@ impl<'a> Grammar<'_, 'a> {
                     name
                 };
                 file.disabled_exports.push((name.text, condition));
+                if let Some((dual, _)) = attrs.to_dual {
+                    file.disabled_exports.push((dual, condition));
+                }
             }
             return self.skip_cfg_item(start, false);
+        }
+        if attrs.work.is_some() {
+            let rest = &self.rest[usize::from(self.current().text == "pub")..];
+            let mut words = rest.iter().map(|t| t.text);
+            if attrs.test
+                || attrs.tile
+                || !matches!(
+                    (words.next(), words.next()),
+                    (Some("fn"), _) | (Some("proof"), Some("fn"))
+                )
+            {
+                return Err(self.error("#[work] requires a host fn or proof fn"));
+            }
+        }
+        if attrs.plan.is_some()
+            && (attrs.test
+                || attrs.tile
+                || !matches!(
+                    self.rest.iter().find(|t| t.text != "pub").map(|t| t.text),
+                    Some("fn")
+                ))
+        {
+            return Err(self.error("#[plan] requires an ordinary host function"));
+        }
+        if !attrs.search_rules.is_empty() || attrs.to_dual.is_some() {
+            let rest = &self.rest[usize::from(self.current().text == "pub")..];
+            if attrs.test
+                || !rest.first().is_some_and(|t| t.text == "proof")
+                || !rest.get(1).is_some_and(|t| t.text == "fn")
+            {
+                return Err(self.error(if attrs.to_dual.is_some() {
+                    "#[to_dual] requires a proof fn"
+                } else {
+                    "#[aesop] or #[simp] requires a proof fn"
+                }));
+            }
         }
         if self.current().text == "export"
             && let Some(next) = self.rest.get(1)
@@ -130,7 +254,7 @@ impl<'a> Grammar<'_, 'a> {
                 || attrs.tile
                 || !matches!(
                     self.rest.iter().find(|t| t.text != "pub").map(|t| t.text),
-                    Some("fn")
+                    Some("fn" | "extern")
                 ))
         {
             return Err(self.error("#[no_alloc] and #[pure] require an ordinary host function"));
@@ -162,9 +286,7 @@ impl<'a> Grammar<'_, 'a> {
             if attrs.tile || attrs.panic.is_some() {
                 return Err(self.error("proof fn cannot have tile or panic attributes"));
             }
-            // Program contracts borrow parameters or infer a length from
-            // an indexed container such as Slice<T>(n). Proof IR also has
-            // implicit parameters, without a program length index.
+            // Borrowed parameters and indexed slices are unambiguous.
             let mut parameters = self
                 .rest
                 .iter()
@@ -173,25 +295,43 @@ impl<'a> Grammar<'_, 'a> {
             let mut implicit = false;
             let mut index = false;
             if self.current().text == "proof"
-                && parameters.any(|t| {
+                && (parameters.any(|t| {
                     if matches!(t.text, "ref" | "mut") || (index && t.text == "(") {
                         return true;
                     }
                     implicit |= t.text == "implicit";
                     index = implicit && t.text == ">";
                     false
-                })
+                }) || self.contract_lemma(file))
             {
+                if attrs.to_dual.is_some() {
+                    return Err(self.error("to_dual requires an order proof"));
+                }
+                if attrs.search_rules.iter().any(|rule| rule.penalty < 0) {
+                    return Err(self.error("contract lemmas cannot be norm rules"));
+                }
                 self.advance();
                 self.advance();
                 let name = self.identifier()?;
                 let mut lemma = self.signature(name, SignatureKind::Function)?;
                 lemma.public = public;
                 self.lemma_body(&mut lemma)?;
+                lemma.contract.work = attrs.work;
+                lemma.contract.search_rules = attrs.search_rules;
                 file.lemmas.push(lemma);
                 return Ok(());
             }
-            let item = airr_proof_ir::parse_proof_decl(self.rest.iter().map(|t| (t.kind, t.text)))
+            let (notes, progress) = self.proof_progress()?;
+            #[cfg(not(feature = "compiler"))]
+            drop(progress);
+            let tokens = self.rest.iter().enumerate().map(|(i, t)| {
+                if notes.contains(&i) {
+                    (Kind::Skip, "")
+                } else {
+                    (t.kind, t.text)
+                }
+            });
+            let item = airr_proof_ir::parse_proof_decl(tokens)
                 .map_err(|error| {
                     let token = self.rest[error.token];
                     ParseError {
@@ -199,7 +339,37 @@ impl<'a> Grammar<'_, 'a> {
                         incomplete: token.kind == Kind::End,
                     }
                 })?;
-            file.proofs.push(super::ProofDecl {
+            if attrs.search_rules.iter().any(|r| r.simp_priority.is_some()) {
+                let rewrite = match &item.proof {
+                    airr_proof_ir::ProofSource::Claim(c) => {
+                        c.conclusion.first().is_some_and(|p| p.is_rewrite_relation())
+                    }
+                    airr_proof_ir::ProofSource::Equation(_)
+                    | airr_proof_ir::ProofSource::Dependent(_) => true,
+                    _ => false,
+                };
+                if !rewrite {
+                    return Err(self.error("#[simp] requires an equality conclusion or equivalence"));
+                }
+            }
+            let original = super::ProofDecl {
+                #[cfg(feature = "compiler")]
+                work: attrs.work,
+                #[cfg(feature = "compiler")]
+                progress,
+                #[cfg(feature = "compiler")]
+                body_span: (notes.start > 0 && notes.start < item.consumed).then(|| {
+                    self.rest[notes.start - 1].start + 1..self.rest[item.consumed - 1].start
+                }),
+                #[cfg(feature = "compiler")]
+                planned: notes.start > 0
+                    && notes.end == item.evidence_token
+                    && self.rest[notes.end..item.consumed]
+                        .iter()
+                        .filter(|t| t.kind != Kind::Newline)
+                        .map(|t| t.text)
+                        .eq(["plan", "(", ")", "}"]),
+                search_rules: attrs.search_rules,
                 positions: match &item.proof {
                     // A standalone tactic may reopen this proof for refinement.
                     // Its generated terms all point at the same source location.
@@ -212,9 +382,43 @@ impl<'a> Grammar<'_, 'a> {
                 public,
                 pos: self.rest[item.name_token].pos,
                 evidence: self.rest[item.evidence_token].pos,
-            });
+            };
+            if let Some((name, pos)) = attrs.to_dual {
+                let airr_proof_ir::ProofSource::Claim(claim) = &original.proof else {
+                    return Err(self.error("to_dual requires an order proof"));
+                };
+                let dual = claim.to_dual(name, &file.proof_duals).map_err(|error| ParseError {
+                    diagnostic: super::Diagnostic::new("ParseError", pos, error.to_string()),
+                    incomplete: false,
+                })?;
+                file.proof_duals.insert(claim.name, name);
+                file.proof_duals.insert(name, claim.name);
+                file.proofs.push(super::ProofDecl {
+                    #[cfg(feature = "compiler")]
+                    work: None,
+                    #[cfg(feature = "compiler")]
+                    progress: Vec::new(),
+                    #[cfg(feature = "compiler")]
+                    body_span: None,
+                    #[cfg(feature = "compiler")]
+                    planned: original.planned,
+                    search_rules: Vec::new(),
+                    positions: original.positions.clone(),
+                    proof: airr_proof_ir::ProofSource::Claim(dual),
+                    public,
+                    pos,
+                    evidence: original.evidence,
+                });
+            }
+            file.proofs.push(original);
             self.rest = &self.rest[item.consumed..];
             return Ok(());
+        }
+        #[cfg(feature = "cpp-codegen")]
+        let extern_c = self.eat("extern");
+        #[cfg(feature = "cpp-codegen")]
+        if extern_c && (!public || attrs.tile || !self.eat("\"C\"") || self.current().text != "fn") {
+            return Err(self.error("a C export requires pub extern \"C\" fn"));
         }
         let is_async = self.current().text == "async"
             && self
@@ -247,6 +451,13 @@ impl<'a> Grammar<'_, 'a> {
             let token = self.identifier()?;
             let mut function = self.signature(token, SignatureKind::Function)?;
             function.public = public;
+            #[cfg(feature = "cpp-codegen")]
+            if extern_c {
+                if token.text == "main" || function.is_generic() {
+                    return Err(self.error("a C export requires a concrete function other than main"));
+                }
+                function.extern_c = true;
+            }
             function.tile = attrs.tile;
             function.no_alloc = attrs.no_alloc;
             function.pure = attrs.pure;
@@ -269,7 +480,9 @@ impl<'a> Grammar<'_, 'a> {
             function.is_async = is_async;
             function.allow_panic = attrs.panic == Some(true);
             if matches!(&function.returns, Some(TypeName::Named(n)) if n == "Prop") {
-                if is_async
+                if attrs.plan.is_some()
+                    || attrs.work.is_some()
+                    || is_async
                     || const_fn
                     || attrs.tile
                     || attrs.no_alloc
@@ -286,6 +499,10 @@ impl<'a> Grammar<'_, 'a> {
                 return Ok(());
             }
             self.contracted_body(&mut function)?;
+            function.contract.work = attrs.work;
+            if let Some(tokens) = attrs.plan {
+                file.sample_tokens.push((file.functions.len(), tokens));
+            }
             if let Some(last) = function.body.last_mut() {
                 super::hint_expression(&mut last.expression, function.returns.as_ref());
             }
@@ -311,6 +528,8 @@ impl<'a> Grammar<'_, 'a> {
                     private_fields: vec![0],
                     fields: vec![("value".into(), target, name.pos)],
                     proof_field: None,
+                    invariants: vec![],
+                    sequence_model: None,
                     refinement: Some(constraint),
                     derive_clone: false,
                     derive_copy: false,
@@ -388,6 +607,7 @@ impl<'a> Grammar<'_, 'a> {
                 if disabled {
                     return Ok(());
                 }
+                super::samples::resolve(self.source, &mut nested, None, self.cfg)?;
                 Some(nested)
             } else {
                 None
@@ -447,6 +667,8 @@ impl<'a> Grammar<'_, 'a> {
             let positional = self.current().text == "(";
             let mut fields = vec![];
             let mut proof_field = None;
+            let mut invariants = Vec::new();
+            let mut sequence_model = None;
             let mut private_fields = vec![];
             if positional {
                 self.open();
@@ -470,6 +692,22 @@ impl<'a> Grammar<'_, 'a> {
                     let start = self.current();
                     if start.text == "#[" && self.cfg_only_attributes()? {
                         self.skip_cfg_item(start, true)?;
+                    } else if start.text == "model" && self.rest[1].text != ":" {
+                        if sequence_model.is_some() || proof_field.is_some() {
+                            return Err(self.error("expected a single sequence model"));
+                        }
+                        self.advance();
+                        sequence_model = Some(self.sequence_model()?);
+                    } else if start.text == "invariant" && self.rest[1].text != ":" {
+                        if fields.is_empty() || proof_field.is_some() {
+                            return Err(self.error("expected data fields before struct invariant"));
+                        }
+                        self.advance();
+                        invariants.push(self.clause()?);
+                    } else if sequence_model.is_some() {
+                        return Err(self.error("struct model must follow all fields"));
+                    } else if !invariants.is_empty() {
+                        return Err(self.error("struct invariants must follow all fields"));
                     } else if start.text == "proof"
                         && self.rest.get(1).is_some_and(|t| t.kind == Kind::Name)
                     {
@@ -536,6 +774,8 @@ impl<'a> Grammar<'_, 'a> {
             }
             file.structs.push(Struct {
                 refinement: None,
+                invariants,
+                sequence_model,
                 proof_field,
                 positional,
                 private_fields,
@@ -937,6 +1177,8 @@ impl<'a> Grammar<'_, 'a> {
             contract: super::Contract::default(),
             const_parameters,
             const_only: false,
+            #[cfg(feature = "cpp-codegen")]
+            extern_c: false,
             marker_lifetimes,
             is_async: false,
             allow_panic: false,
@@ -1065,18 +1307,28 @@ impl<'a> Grammar<'_, 'a> {
     }
 
     pub(super) fn body(&mut self) -> Result<Vec<Statement<'a>>, ParseError> {
-        crate::with_stack(|| self.parse_body())
+        self.nested_body(Self::parse_body)
+    }
+
+    // Chained conditionals have the same limits and scope as an explicit block.
+    pub(super) fn nested_body(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<Vec<Statement<'a>>, ParseError>,
+    ) -> Result<Vec<Statement<'a>>, ParseError> {
+        if self.body_depth >= 128 {
+            return Err(self.error("blocks nested too deeply"));
+        }
+        self.body_depth += 1;
+        let parentheses = std::mem::take(&mut self.parentheses);
+        let body = crate::with_stack(|| parse(self));
+        self.body_depth -= 1;
+        self.parentheses = parentheses;
+        body
     }
 
     fn parse_body(&mut self) -> Result<Vec<Statement<'a>>, ParseError> {
         self.newlines();
         self.require("{", "expected '{' before body")?;
-        if self.body_depth >= 128 {
-            return Err(self.error("blocks nested too deeply"));
-        }
-        self.body_depth += 1;
-        // Braces delimit statements even when the block is inside a call.
-        let parentheses = std::mem::take(&mut self.parentheses);
         self.newlines();
         let mut body = Vec::new();
         while self.current().text != "}" {
@@ -1086,6 +1338,8 @@ impl<'a> Grammar<'_, 'a> {
             let start = self.current();
             if start.text == "#[" && self.cfg_only_attributes()? {
                 self.skip_cfg_item(start, false)?;
+            } else if start.text == "progress" && self.rest.get(1).is_some_and(|t| t.text == "!") {
+                self.progress()?;
             } else if start.text == "proof" && self.rest.get(1).is_some_and(|t| t.text == "{") {
                 body.push(self.local_proof()?);
             } else {
@@ -1103,8 +1357,6 @@ impl<'a> Grammar<'_, 'a> {
             self.newlines();
         }
         self.advance();
-        self.body_depth -= 1;
-        self.parentheses = parentheses;
         Ok(body)
     }
 }

@@ -6,6 +6,7 @@ fn with_local(test: impl FnOnce(&mut Attempt<'_>, Id, Id) -> Result<()>) -> Resu
     let nat = b.node(Expr::Sort(LevelId(0)));
     let mut fuel = kernel::TERM_LIMIT;
     let mut a = Attempt {
+        infer_from_premises: false,
         b: &mut b,
         annotation: None,
         locals: IndexMap::from([("x".into(), 0)]),
@@ -13,7 +14,7 @@ fn with_local(test: impl FnOnce(&mut Attempt<'_>, Id, Id) -> Result<()>) -> Resu
         opening: None,
         nat,
         parts: Vec::new(),
-        diagnostic_constants: Vec::new(),
+        active_constants: Vec::new(),
         goals: Vec::new(),
         active: None,
         fuel: &mut fuel,

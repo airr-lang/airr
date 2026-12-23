@@ -8,14 +8,136 @@ use airr_proof_ir::{Bundle, Component, Digest, Module as ProofModule, Pending, Q
 use anyhow::{Context, Result, ensure};
 use std::cell::OnceCell;
 
+/// One batch of non-exporting previews. Keys never cross the compiler boundary.
+#[cfg(feature = "compiler")]
+#[derive(Default)]
+pub(crate) struct PreviewProofs {
+    #[cfg(feature = "galactic")]
+    checked: OnceCell<batch::ProofInputs>,
+}
+
+#[cfg(feature = "compiler")]
+impl Project<'_> {
+    pub(crate) fn validate_preview(
+        self,
+        _batch: Option<&PreviewProofs>,
+    ) -> Result<Self, Diagnostic> {
+        #[cfg(feature = "galactic")]
+        if let Some(batch) = _batch {
+            return batch.validate(self);
+        }
+        self.validate_proofs(false)
+    }
+}
+
+#[cfg(feature = "galactic")]
+mod batch {
+    use super::*;
+
+    #[derive(PartialEq)]
+    pub(super) struct ProofInputs {
+        settings: crate::cfg::Cfg,
+        packages: Vec<u8>,
+        sources: Vec<ProofSourceInput>,
+    }
+
+    #[derive(PartialEq)]
+    struct ProofSourceInput {
+        identity: String,
+        name: String,
+        package: Option<String>,
+        parent: Option<usize>,
+        imports: HashMap<String, Item>,
+        text: String,
+    }
+
+    impl PreviewProofs {
+        fn inputs(project: &Project<'_>) -> Option<ProofInputs> {
+            let cfg = &project.cfg;
+            if !cfg.preview.active
+                || cfg.preview.used_proofs
+                || cfg.single_file
+                || cfg.vc != crate::cfg::VcMode::Native
+                || cfg.skip_panic_check
+                || cfg.proof_request.is_some()
+                || project.testing
+                || project.rust.needs_cargo()
+                || project.proof_policy != airr_proof_ir::AxiomPolicy::AirrStrict.into()
+                || !project.proof_libraries.files.is_empty()
+                || !(1..project.modules.len()).any(|i| project.imported_math(i))
+            {
+                return None;
+            }
+            // Only the entry changes between previews. Compare the loaded sources
+            // (including transitive modules), resolved aliases and actual feature
+            // selection, not filenames, mtimes or a second filesystem read.
+            let mut sources = Vec::new();
+            for (i, m) in project.modules.iter().enumerate().skip(1) {
+                if m.owned
+                    || !(project.imported_math(i) || project.is_standard(i))
+                    || m.libraries
+                        .values()
+                        .any(|item| matches!(item, Item::Module(0)))
+                {
+                    return None;
+                }
+                sources.push(ProofSourceInput {
+                    identity: m.identity.clone(),
+                    name: m.name.clone(),
+                    package: m.package_name.clone(),
+                    parent: m.parent,
+                    imports: m.libraries.clone(),
+                    text: m.source_text.to_owned(),
+                });
+            }
+            let packages = serde_json::to_vec(&(
+                project.packages.proof_inputs(),
+                project.proof_budget,
+                project.standard,
+                project.compact,
+                project.unchecked_access,
+            ))
+            .ok()?;
+            let mut settings = cfg.as_ref().clone();
+            settings.preview = Default::default();
+            Some(ProofInputs {
+                settings,
+                packages,
+                sources,
+            })
+        }
+
+        pub(super) fn validate<'a>(&self, project: Project<'a>) -> Result<Project<'a>, Diagnostic> {
+            // Only a completed, unconditional declaration pass can seed the
+            // batch. In particular a successful entry preview is insufficient.
+            if self.checked.get().is_none() && project.cfg.preview.conditional {
+                return project.validate_proofs(false);
+            }
+            let inputs = Self::inputs(&project);
+            let reuse = inputs
+                .as_ref()
+                .is_some_and(|key| self.checked.get() == Some(key));
+            let project = project.validate_project_proofs(false, reuse)?;
+            if let Some(key) = inputs {
+                self.checked.get_or_init(|| key);
+            }
+            Ok(project)
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Libraries {
+    // Visible aliases and canonical declarations, ordered once per importer.
+    pub(super) simp: RefCell<HashMap<usize, Vec<(String, usize, usize, i64)>>>,
+    pub(super) search_parent: Option<usize>,
     #[cfg(feature = "compiler")]
     pub(super) assistance: OnceCell<(String, std::sync::Arc<Pending>)>,
     reported_budget: OnceCell<()>,
     #[cfg(feature = "compiler")]
     reals: OnceCell<Pending>,
     resident_reports: RefCell<Vec<String>>,
+    search_reports: RefCell<Vec<String>>,
     roots: HashMap<(PathBuf, Option<String>), usize>,
     nodes: Vec<Node>,
     #[cfg(feature = "compiler")]
@@ -424,6 +546,22 @@ impl Project<'_> {
                 eprintln!("axioms {row}");
             }
         }
+    }
+
+    pub(crate) fn report_search(&self, message: String) {
+        if self.cfg.resident {
+            self.proof_libraries
+                .search_reports
+                .borrow_mut()
+                .push(message);
+        } else {
+            eprintln!("{message}");
+        }
+    }
+
+    #[cfg(all(feature = "compiler", target_os = "linux"))]
+    pub(crate) fn take_search_reports(&self) -> Vec<String> {
+        self.proof_libraries.search_reports.take()
     }
 
     #[cfg(all(feature = "compiler", target_os = "linux"))]

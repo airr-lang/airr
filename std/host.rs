@@ -62,6 +62,7 @@ pub mod numbers;
 pub mod random;
 pub mod statistics;
 pub mod tensor;
+pub mod tolerance;
 #[cfg(feature = "repl")]
 pub mod repl;
 mod fixed_vector;
@@ -247,21 +248,6 @@ pub fn nchar(text: &str, mode: &str) -> Result<i64, String> {
         _ => Err(format!(
             "nchar type must be chars or bytes, received {mode:?}"
         )),
-    }
-}
-
-pub struct FloatText(pub f64);
-
-impl std::fmt::Display for FloatText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let n = self.0;
-        if n == f64::INFINITY {
-            f.write_str("Inf")
-        } else if n == f64::NEG_INFINITY {
-            f.write_str("-Inf")
-        } else {
-            write!(f, "{n:?}")
-        }
     }
 }
 

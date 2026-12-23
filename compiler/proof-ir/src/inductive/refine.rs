@@ -12,6 +12,7 @@ pub use context::Refinement;
 mod functions;
 mod implicit;
 mod induction;
+mod lattice;
 mod lean;
 mod naturals;
 mod permutation;
@@ -28,12 +29,19 @@ mod suggest;
 
 const APPLICATION_DEPTH: usize = 32;
 type Id = usize;
+enum FunctionHead {
+    Local(usize),
+    Projected(Vec<ProofPath>),
+    Global,
+}
+
 struct ApplicationSite<'a> {
     text: &'a str,
     slot: Id,
     want: Id,
     arity: usize,
     apply: bool,
+    rewrite: Option<&'a rewrite::Target>,
     depth: usize,
     locals: &'a [Id],
 }
@@ -148,7 +156,26 @@ struct Script<'a, 'b> {
     observe: &'a mut Observe<'b>,
 }
 
+// An implication isolates its body from sibling goals. A hypothesis
+// rewrite additionally shadows one proof for the duration of this body.
+struct Scope {
+    outer: usize,
+    slot: Id,
+    domain: Id,
+    body: Id,
+    goals: Vec<(Id, Id)>,
+    values: Vec<(Id, Id)>,
+    shadow: Option<(usize, String)>,
+}
+
+// A source identifier cannot contain '#'. Keep the original name readable
+// in dependent types even when it can no longer be used in a proof step.
+fn shadowed_name(name: &str) -> bool {
+    name.contains("#old")
+}
+
 struct Attempt<'a> {
+    infer_from_premises: bool,
     b: &'a mut Builder,
     annotation: Option<&'a Annotation<'a>>,
     locals: IndexMap<String, usize>,
@@ -156,7 +183,9 @@ struct Attempt<'a> {
     opening: Option<ExprId>,
     nat: ExprId,
     parts: Vec<Part>,
-    diagnostic_constants: Vec<(Id, ExprId)>,
+    // Polymorphic constant names are known while their levels are still
+    // being inferred, including in the premises of a nested application.
+    active_constants: Vec<(Id, ExprId)>,
     goals: Vec<(Id, Id)>,
     active: Option<Id>,
     fuel: &'a mut usize,
@@ -175,12 +204,13 @@ impl<'a> Attempt<'a> {
         Self {
             b,
             annotation: None,
+            infer_from_premises: false,
             locals: locals.clone(),
             telescope: telescope.to_vec(),
             opening: None,
             nat,
             parts: Vec::new(),
-            diagnostic_constants: Vec::new(),
+            active_constants: Vec::new(),
             goals: Vec::new(),
             active: None,
             fuel,
@@ -596,6 +626,8 @@ impl Attempt<'_> {
                 }
                 (Part::App(f, a), _) if self.match_family(f, a, y, &mut work)? => (),
                 (_, Part::App(g, b)) if self.match_family(g, b, x, &mut work)? => (),
+                (Part::App(f, a), _) if self.match_membership(f, a, y, &mut work)? => (),
+                (_, Part::App(g, b)) if self.match_membership(g, b, x, &mut work)? => (),
                 (Part::App(f, a), Part::App(g, b)) => {
                     if let Some(pair) = self.successor_pair(f, a, g, b)? {
                         work.push(pair);
@@ -637,11 +669,12 @@ impl Attempt<'_> {
                 }
                 (Part::App(..), Part::Lambda(..)) if self.vector_family(x)? => work.push((y, x)),
                 (Part::Leaf(a), Part::Leaf(b)) if self.same_leaf(a, b) => (),
-                // Use the same closed Nat.succ conversion as rw, even under a cast.
+                // A bare successor rule can infer its predecessor from a
+                // literal. Put the assignment on the usual rollback log.
                 (Part::Leaf(lit), Part::App(f, x)) | (Part::App(f, x), Part::Leaf(lit))
-                    if self.matches_successor(lit, f, x)? =>
+                    if let Some(pair) = self.predecessor_pair(lit, f, x)? =>
                 {
-                    ()
+                    work.push(pair);
                 }
                 (Part::Bound(i), Part::Bound(j)) if i == j => (),
                 (Part::Quantified(k, _, t, a), Part::Quantified(l, _, u, b)) if k.same_kind(l) => {
@@ -675,13 +708,23 @@ impl Attempt<'_> {
         }
         Ok(())
     }
+    fn pending_constant(&self, id: Id) -> Option<NameId> {
+        let i = self
+            .active_constants
+            .binary_search_by_key(&id, |c| c.0)
+            .ok()?;
+        match self.b.exprs[self.active_constants[i].1.0] {
+            Expr::Const(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
     fn describe(&self, x: Id) -> String {
         state::show(x, |id, _| {
             // A polymorphic constant has a known name even while its
             // universe arguments are waiting for the rest of the call.
             if matches!(self.parts[id], Part::Hole(None))
-                && let Ok(i) = self.diagnostic_constants.binary_search_by_key(&id, |c| c.0)
-                && let Expr::Const(name, _) = self.b.exprs[self.diagnostic_constants[i].1.0]
+                && let Some(name) = self.pending_constant(id)
             {
                 return state::View::Const(state::label(&self.b.names, name));
             }
@@ -745,6 +788,7 @@ impl Attempt<'_> {
             .telescope
             .iter()
             .enumerate()
+            .filter(|&(i, _)| !self.shadowed(i))
             .map(|(i, &(_, ty))| Some((self.locals.get_index(i)?.0.clone(), pattern(ty, i)?)))
             .collect::<Option<_>>()?;
         Some(SearchGoal { target, locals })
@@ -794,6 +838,17 @@ impl Attempt<'_> {
             &self.telescope,
             goals,
         );
+        // Show an older binder only if a displayed goal or declaration
+        // still refers to it. Its name must be distinct from the new one.
+        for i in (0..state.locals.len()).rev() {
+            let name = &state.locals[i].name;
+            if shadowed_name(name)
+                && !state.locals[i + 1..].iter().any(|b| b.ty.contains(name))
+                && !state.goals.iter().any(|g| g.contains(name))
+            {
+                state.locals.remove(i);
+            }
+        }
         if !state.truncated
             && let Some(goal) = self.active.or_else(|| self.goals.last().map(|&(_, ty)| ty))
             && let Ok(Some(step)) = self.suggest(goal)
@@ -847,7 +902,9 @@ impl Attempt<'_> {
     // proof's type, as in Iff::mp(lemma, h) or Eq::trans(lemma, h).
     fn defer_proof(&self, terms: &[ProofPath]) -> bool {
         match terms {
-            [head, ..] if head.arity == 0 => self.b.implicit_claims.contains_key(&head.text),
+            [head, ..] if head.arity == 0 => {
+                self.b.implicit_claims.contains_key(&head.text) || head.text.starts_with("#order:")
+            }
             [_, arg, ..] => arg.is_instance_request(),
             _ => false,
         }
@@ -869,6 +926,7 @@ impl Attempt<'_> {
             apply,
             depth,
             locals,
+            ..
         } = site;
         let mut pending = vec![];
         let mut deferred = Vec::new();
@@ -895,7 +953,19 @@ impl Attempt<'_> {
                     // |x| x in List::map may also need the next list argument
                     // before its parameter can be introduced into the context.
                     let head = terms.first().context("missing proof argument")?;
-                    let delayed = ProofPath::needs_element_type(terms) || self.defer_proof(terms);
+                    // Antisymmetry receives both endpoints from the equality.
+                    // Its premises can themselves be implicit lattice rules.
+                    let delayed = ProofPath::needs_element_type(terms)
+                        // In e.g. div_one(1), the result fixes which One
+                        // projection the literal denotes.
+                        || (matches!(head.text.as_str(), "0" | "1")
+                            && self.b.native_operators.contains_key(head.text.as_str())
+                            && self.is_hole(domain)?)
+                        || self.defer_proof(terms)
+                        || (text == "le_antisymm"
+                            && head.arity > 0
+                            && (head.text.starts_with("#order:")
+                                || self.b.implicit_claims.contains_key(&head.text)));
                     let delayed_closure = if head.closure_parameter().is_some() {
                         let ty = self.root(domain)?;
                         let part = self.parts[ty];
@@ -914,6 +984,10 @@ impl Attempt<'_> {
                 } else {
                     pending.push((arg, domain));
                 }
+            } else if site.rewrite.is_some() {
+                // A rewrite can infer this argument from the occurrence.
+                // Check its domain just like an omitted explicit input.
+                pending.push((arg, domain));
             }
             result = self.push(Part::App(result, arg))?;
             actual = if universal {
@@ -933,30 +1007,46 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    fn local_function(
+    fn function_head(
         &mut self,
         site: &ApplicationSite<'_>,
         terms: &[ProofPath],
-    ) -> Result<Option<usize>> {
+    ) -> Result<FunctionHead> {
         let key = ProofPath::operator_key(site.text);
-        if !self.b.operators.contains_key(key) {
-            return Ok(self.locals.get(site.text).copied());
+        if !self.b.operators.contains_key(key) && !self.b.native_operators.contains_key(key) {
+            return Ok(self
+                .locals
+                .get(site.text)
+                .copied()
+                .map_or(FunctionHead::Global, FunctionHead::Local));
         }
         // A function parameter or an equality can fix the type of a numeral.
         // For an unknown sum/product type, inspect only its own operands.
         let expected = self.root(site.want)?;
         let carrier = match self.parts[expected] {
+            _ if key == "#smul" => self.b.unique_carrier(key).or_else(|| {
+                self.b
+                    .operand_parameter(terms, &self.locals, &self.telescope, &[])
+            }),
             Part::Local(i) => Some(i),
-            Part::Hole(None) if matches!(site.text, "+" | "*") => {
+            Part::Hole(None)
+                if matches!(
+                    site.text,
+                    "+" | "*" | "-" | "/" | "#neg" | "inv" | "⊓" | "⊔"
+                ) =>
+            {
                 self.b
                     .operand_parameter(terms, &self.locals, &self.telescope, &[])
             }
             _ => None,
         };
+        if let Some(prefix) = self.b.projected_operator(key, carrier)? {
+            return Ok(FunctionHead::Projected(prefix.to_vec()));
+        }
         let Some(name) = self.b.operator_for(key, carrier)? else {
-            return Ok(None);
+            return Ok(FunctionHead::Global);
         };
-        Ok(Some(
+        Ok(FunctionHead::Local(
             *self.locals.get(name).context("missing local operation")?,
         ))
     }
@@ -973,6 +1063,34 @@ impl Attempt<'_> {
         depth: usize,
         locals: &[Id],
     ) -> Result<()> {
+        let head = terms.first().context("missing proof argument")?;
+        let site = ApplicationSite {
+            text: &head.text,
+            slot,
+            want,
+            arity: head
+                .arity
+                .checked_add(extra)
+                .context("proof arity overflow")?,
+            apply,
+            rewrite: None,
+            depth,
+            locals,
+        };
+        self.fill_term(site, terms)
+    }
+
+    fn fill_term(&mut self, site: ApplicationSite<'_>, terms: &mut &[ProofPath]) -> Result<()> {
+        let ApplicationSite {
+            text,
+            slot,
+            want,
+            arity,
+            apply,
+            depth,
+            locals,
+            ..
+        } = site;
         ensure!(
             depth < APPLICATION_DEPTH,
             "proof application depth limit exceeded"
@@ -981,20 +1099,6 @@ impl Attempt<'_> {
         let input = *terms;
         let (head, rest) = terms.split_first().context("missing proof argument")?;
         *terms = rest;
-        let arity = head
-            .arity
-            .checked_add(extra)
-            .context("proof arity overflow")?;
-        let text = head.text.as_str();
-        let site = ApplicationSite {
-            text,
-            slot,
-            want,
-            arity,
-            apply,
-            depth,
-            locals,
-        };
         // In a type argument (A, B) denotes Prod, while in a value
         // position the same syntax below constructs a pair.
         if matches!(
@@ -1023,7 +1127,7 @@ impl Attempt<'_> {
                     matches!(self.parts[i], Part::Leaf(id) if matches!(self.b.exprs[id.0], Expr::Sort(_)))
                 }
         {
-            ensure!(extra == 0, "cannot apply a type");
+            ensure!(arity == head.arity, "cannot apply a type");
             *terms = input;
             let (value, level) = self.type_argument(terms, depth, locals)?;
             let level = self.b.level(Level::Succ(level));
@@ -1041,16 +1145,82 @@ impl Attempt<'_> {
         if head.overloaded_index() {
             return self.fill_index(site, terms);
         }
-        if let Some(i) = self.local_function(&site, terms)? {
-            let actual = self.read(self.telescope[i].1, &locals[..i], 0)?;
-            if ProofPath::operator_key(text) == ProofPath::CAST_LITERAL {
-                ensure!(arity == 0, "cannot apply a literal");
-                // Elaborate the same application as an explicit R::natCast(n).
-                // Its argument now has type Nat, so it remains a literal.
-                let site = ApplicationSite { arity: 1, ..site };
-                return self.finish_application(site, locals[i], actual, &mut &input[..1]);
+        if text == "#pow" {
+            ensure!(arity == 2, "pow expects a base and a natural exponent");
+            let (base, rest) = terms.split_at(ProofPath::term_len(terms)?);
+            let (exp, rest) = rest.split_at(ProofPath::term_len(rest)?);
+            *terms = rest;
+            let expected = self.root(want)?;
+            let carrier = match self.parts[expected] {
+                Part::Local(i) => Some(i),
+                _ => self.b.unique_carrier(text).or_else(|| {
+                    self.b
+                        .operand_parameter(base, &self.locals, &self.telescope, &[])
+                }),
+            };
+            let prefix = self
+                .b
+                .projected_operator(text, carrier)?
+                .context("missing NPow instance for pow")?;
+            let args = [&prefix[1..], exp, base].concat();
+            return self.fill_implicit(
+                ApplicationSite { arity: 3, ..site },
+                self.global("NPow.npow")?,
+                &mut &args[..],
+            );
+        }
+        match self.function_head(&site, terms)? {
+            FunctionHead::Global => {}
+            FunctionHead::Projected(mut prefix) => {
+                // Feed the explicit instance to the ordinary implicit
+                // argument checker, consuming only this operator's operands.
+                ensure!(arity + 1 == prefix[0].arity, "invalid arity for {text}");
+                for _ in 0..arity {
+                    let (arg, rest) = terms.split_at(ProofPath::term_len(terms)?);
+                    prefix.extend_from_slice(arg);
+                    *terms = rest;
+                }
+                let head = &prefix[0];
+                let path = head
+                    .native_projection()
+                    .context("missing native projection")?;
+                let site = ApplicationSite {
+                    text: &head.text,
+                    arity: head.arity,
+                    ..site
+                };
+                return self.fill_implicit(site, self.global(path)?, &mut &prefix[1..]);
             }
-            return self.finish_application(site, locals[i], actual, terms);
+            FunctionHead::Local(i) => {
+                let actual = self.read(self.telescope[i].1, &locals[..i], 0)?;
+                if ProofPath::operator_key(text) == ProofPath::CAST_LITERAL {
+                    ensure!(arity == 0, "cannot apply a literal");
+                    // Elaborate the same application as an explicit R::natCast(n).
+                    // Its argument now has type Nat, so it remains a literal.
+                    let site = ApplicationSite { arity: 1, ..site };
+                    return self.finish_application(site, locals[i], actual, &mut &input[..1]);
+                }
+                return self.finish_application(site, locals[i], actual, terms);
+            }
+        }
+        if let Some(law) = text.strip_prefix("#order:") {
+            let site = ApplicationSite { text: law, ..site };
+            let Some((path, inferred)) = ProofPath::order_projection(law) else {
+                return self.strict_trans(site, terms);
+            };
+            let name = self.global(path)?;
+            let decl = self
+                .b
+                .declarations
+                .get(&name)
+                .with_context(|| format!("missing order instance for {law}"))?;
+            return self.fill_template(
+                site,
+                terms,
+                decl.ty,
+                decl.level_params.clone(),
+                implicit::Head::OrderLaw(name, inferred),
+            );
         }
         if let Some(path) = head.builtin_application() {
             return self.fill_implicit(site, self.global(path)?, terms);
@@ -1330,6 +1500,8 @@ impl Attempt<'_> {
             }
             "#neg" if signed => Some(("Int.neg", 1)),
             "-" if signed => Some(("Int.sub", 2)),
+            "/" if signed => Some(("AirR.Int.ediv", 2)),
+            "%" if signed => Some(("AirR.Int.emod", 2)),
             "Int::sub" => Some(("Int.sub", 2)),
             "Int::natAbs" => Some(("Int.natAbs", 1)),
             "Int::toNat" => Some(("AirR.Int.toNat", 1)),
@@ -1534,7 +1706,8 @@ impl Attempt<'_> {
                         // Leave this argument as a metavariable. Unifying the
                         // result and checking supplied premises must solve it.
                         *terms = &terms[1..];
-                    } else if matches!(self.b.exprs[binder.body.0], Expr::Forall(_))
+                    } else if (matches!(self.b.exprs[binder.body.0], Expr::Forall(_))
+                        || matches!(text, "Iff::trans" | "Iff::symm"))
                         && self.defer_proof(terms)
                     {
                         let (proof, rest) = terms.split_at(ProofPath::term_len(terms)?);
@@ -1565,12 +1738,18 @@ impl Attempt<'_> {
             ty = binder.body;
         }
         let conclusion = self.read(ty, &args, 0)?;
-        if used < arity
+        // A projection can return another implication. Once the supplied
+        // arguments fix its type, apply may leave its inputs as goals even
+        // when there are no further explicit arguments.
+        if (used < arity || apply)
             && pending.is_empty()
+            && deferred.is_empty()
             && matches!(
                 text,
                 "And::left"
                     | "And::right"
+                    | "Iff::mp"
+                    | "Iff::mpr"
                     | "Nat::succ_ne_zero"
                     | "Nat::not_lt_zero"
                     | "Nat::not_succ_le_zero"
@@ -1764,8 +1943,10 @@ impl Attempt<'_> {
                 break;
             }
             if calls.as_slice().first().is_some_and(|c| {
-                matches!(c.action.text.as_str(), "exact" | "apply")
-                    || matches!(c.kind, StepKind::Split(_) | StepKind::Context { .. })
+                matches!(
+                    c.action.text.as_str(),
+                    "exact" | "apply" | "rw" | "simp" | "simp_only"
+                ) || matches!(c.kind, StepKind::Split(_) | StepKind::Context { .. })
             }) {
                 break;
             }
@@ -1832,6 +2013,58 @@ impl Attempt<'_> {
         slots.truncate(len);
     }
 
+    fn shadowed(&self, i: usize) -> bool {
+        self.locals
+            .get_index(i)
+            .is_some_and(|(key, _)| shadowed_name(key))
+    }
+
+    fn rename_local(&mut self, i: usize, key: String) -> Result<String> {
+        let (old, _) = self
+            .locals
+            .shift_remove_index(i)
+            .context("missing local binder")?;
+        self.telescope[i].0 = self.b.name(NameId(0), &key);
+        self.locals.shift_insert(i, key, i);
+        Ok(old)
+    }
+
+    fn enter_scope(
+        &mut self,
+        name: &str,
+        shadow: Option<usize>,
+        slots: &mut Vec<Id>,
+        values: &mut Vec<(Id, Id)>,
+    ) -> Result<Scope> {
+        let (slot, want) = self.goals.pop().context("no remaining proof goal")?;
+        let (domain, result, universal, ty) = self.introduction(want)?;
+        let body = self.push(Part::Hole(None))?;
+        let shadow = if let Some(i) = shadow {
+            // Earlier proofs and dependent declarations still refer to the
+            // original slot. Only further lookups should see the new one.
+            Some((i, self.rename_local(i, format!("{name}#old{i}"))?))
+        } else {
+            None
+        };
+        let scope = Scope {
+            outer: slots.len(),
+            slot,
+            domain,
+            body,
+            goals: std::mem::take(&mut self.goals),
+            values: std::mem::take(values),
+            shadow,
+        };
+        self.bind(name, ty, slots)?;
+        let result = if universal {
+            self.instantiate(result, *slots.last().unwrap(), 0, 0)?
+        } else {
+            result
+        };
+        self.goals.push((body, result));
+        Ok(scope)
+    }
+
     fn block(
         &mut self,
         target: Id,
@@ -1844,17 +2077,8 @@ impl Attempt<'_> {
         let outer = self.locals.len();
         let pending = std::mem::take(&mut self.goals);
         self.active = None;
-        // A tactic inside an implication sees only its own subgoals.
-        // Restore siblings and their telescope when this branch is complete.
-        struct Scope {
-            outer: usize,
-            slot: Id,
-            domain: Id,
-            body: Id,
-            goals: Vec<(Id, Id)>,
-            values: Vec<(Id, Id)>,
-        }
         let mut scopes = vec![];
+        let mut rewrites = vec![];
         let mut values = vec![];
         let root = self.push(Part::Hole(None))?;
         self.goals.push((root, target));
@@ -1875,25 +2099,11 @@ impl Attempt<'_> {
                 if let StepKind::Intro(names) = &call.kind {
                     for (name, token) in names {
                         self.step = Some(*token);
-                        let (slot, want) = self.goals.pop().context("no remaining proof goal")?;
-                        let (domain, result, universal, ty) = self.introduction(want)?;
-                        let body = self.push(Part::Hole(None))?;
-                        scopes.push(Scope {
-                            outer: slots.len(),
-                            slot,
-                            domain,
-                            body,
-                            goals: std::mem::take(&mut self.goals),
-                            values: std::mem::take(&mut values),
-                        });
-                        self.bind(name, ty, slots)?;
-                        let result = if universal {
-                            self.instantiate(result, *slots.last().unwrap(), 0, 0)?
-                        } else {
-                            result
-                        };
-                        self.goals.push((body, result));
+                        scopes.push(self.enter_scope(name, None, slots, &mut values)?);
                     }
+                } else if let StepKind::Rewrite { at: Some(name), .. } = &call.kind {
+                    let continuation = self.rewrite_hypothesis(name, call, slots)?;
+                    rewrites.push((continuation, name));
                 } else {
                     self.step_call(call, slots, script, &mut values)?;
                 }
@@ -1915,8 +2125,21 @@ impl Attempt<'_> {
                 })?;
                 self.assign(scope.slot, lambda)?;
                 self.truncate_scope(scope.outer, slots);
+                if let Some((i, name)) = scope.shadow {
+                    self.rename_local(i, name)?;
+                }
                 self.goals = scope.goals;
                 values = scope.values;
+            }
+            if let Some(&(slot, name)) = rewrites.last()
+                && self.goals.last().is_some_and(|g| g.0 == slot)
+            {
+                rewrites.pop();
+                let &i = self
+                    .locals
+                    .get(name)
+                    .context("missing rewritten hypothesis")?;
+                scopes.push(self.enter_scope(name, Some(i), slots, &mut values)?);
             }
             if let Some(call) = call {
                 (script.observe)(script.path, StepEvent::After(&call.action), &|| {
@@ -1966,7 +2189,15 @@ impl Attempt<'_> {
     ) -> Result<()> {
         let action = &call.action;
         ensure!(!self.goals.is_empty(), "no remaining proof goal");
-        if let StepKind::Let(name, tokens) = &call.kind {
+        ensure!(
+            !matches!(call.kind, StepKind::Suggest),
+            "unresolved search strategy"
+        );
+        if let StepKind::Let(name, tokens)
+        | StepKind::LetBy {
+            name, ty: tokens, ..
+        } = &call.kind
+        {
             let domain = self.formula(tokens)?;
             let expected = self.read(domain, slots, 0)?;
             if !tokens[0].is_formula() && tokens[0].arity == 0 {
@@ -1976,10 +2207,18 @@ impl Attempt<'_> {
                     "expected a proposition for local proof {name}"
                 );
             }
-            let slot = self.push(Part::Hole(None))?;
-            let mut args = call.arguments.as_slice();
-            self.fill(slot, expected, &mut args, 0, false, 0, slots)?;
-            ensure!(args.is_empty(), "unexpected local proof argument");
+            let slot = if let StepKind::LetBy { steps, end, .. } = &call.kind {
+                // Isolate sibling goals and bind the fact only after its proof closes.
+                let value = self.block(expected, steps, None, Some(*end), slots, script)?;
+                self.step = Some(action.token);
+                value
+            } else {
+                let slot = self.push(Part::Hole(None))?;
+                let mut args = call.arguments.as_slice();
+                self.fill(slot, expected, &mut args, 0, false, 0, slots)?;
+                ensure!(args.is_empty(), "unexpected local proof argument");
+                slot
+            };
             values.push((expected, slot));
             self.bind(name, domain, slots)?;
             return Ok(());
@@ -2004,8 +2243,21 @@ impl Attempt<'_> {
             self.active = None;
             return Ok(());
         }
+        if matches!(call.kind, StepKind::Call) && action.text == "lattice" {
+            ensure!(call.arguments.is_empty(), "lattice takes no arguments");
+            let proof = self.lattice(want, slots)?;
+            self.assign(slot, proof)?;
+            self.active = None;
+            return Ok(());
+        }
         if matches!(action.text.as_str(), "rw" | "simp" | "simp_only") {
+            let siblings = self.goals.len();
             self.rewrite(slot, want, call, slots)?;
+            if let StepKind::Simp(rules) = &call.kind
+                && self.goals.len() > siblings
+            {
+                self.simp_registered(slots, script, rules, siblings, want)?;
+            }
             self.active = None;
             return Ok(());
         }

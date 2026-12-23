@@ -183,7 +183,7 @@ pub(super) fn source_with_items(
             true,
             testing,
             project,
-            None,
+            Context::Program(None),
         )?;
     }
     body(
@@ -193,7 +193,7 @@ pub(super) fn source_with_items(
         entry,
         testing,
         project,
-        parameters,
+        Context::Program(parameters),
     )?;
     Ok(rust)
 }
@@ -569,6 +569,39 @@ pub(super) fn script_awaits(program: &Checked) -> bool {
             .any(|step| matches!(step.instruction, Instruction::Apply(Operator::Await, _)))
 }
 
+enum Context<'a> {
+    Program(Option<&'a mut Vec<u64>>),
+    Helper,
+}
+
+// A local checked body has the caller's ordinary Rust signature. Keep
+// anything that needs program-wide state or private types on the full path.
+pub(super) fn helper(program: &Checked, name: &str, project: &Project<'_>) -> Option<String> {
+    if program.is_async
+        || !program.functions.is_empty()
+        || !program.workers.is_empty()
+        || program.steps.iter().any(|s| {
+            s.allocation_bound || matches!(
+                s.instruction,
+                Instruction::RustCall(..)
+                    | Instruction::Apply(
+                        Operator::Io(IoOp::SetExitCode, _) | Operator::Tensor(_) | Operator::Await, _
+                    )
+            )
+        })
+    {
+        return None;
+    }
+    let mut rust = String::new();
+    let mut features = BTreeSet::new();
+    aggregates::declarations(project, program, &mut rust, &mut features, None).ok()?;
+    if !rust.is_empty() || !features.is_empty() {
+        return None;
+    }
+    body(&mut rust, program, name, true, false, project, Context::Helper).ok()?;
+    Some(rust)
+}
+
 fn body(
     rust: &mut String,
     program: &Checked,
@@ -576,7 +609,7 @@ fn body(
     returns_value: bool,
     testing: bool,
     project: &Project<'_>,
-    mut parameters: Option<&mut Vec<u64>>,
+    context: Context<'_>,
 ) -> Result<(), Diagnostic> {
     let scoped_threads = program.steps.iter().any(|s| {
         matches!(
@@ -650,15 +683,19 @@ fn body(
     let local_tables = local_tables(program, &rewrites, &live, returns_value);
     let steps = &program.steps;
     let qualifier = if program.is_async { "async " } else { "" };
-    write!(
-        rust,
-        "{qualifier}fn {name}(_exit_code: &std::cell::Cell<u8>"
-    )
-    .unwrap();
+    write!(rust, "{qualifier}fn {name}(").unwrap();
+    let helper = matches!(context, Context::Helper);
+    let mut parameters = match context {
+        Context::Program(parameters) => {
+            rust.push_str("_exit_code: &std::cell::Cell<u8>");
+            parameters
+        }
+        Context::Helper => None,
+    };
     if parameters.is_some() {
         rust.push_str(", _repl_args: &[u64]");
     }
-    for &arg in &program.blocks[0].arguments {
+    for (i, &arg) in program.blocks[0].arguments.iter().enumerate() {
         let mutable = if matches!(
             steps[arg].ty,
             Ty::Hash(_) | Ty::Vector(_) | Ty::String | Ty::ByteView | Ty::BigInt | Ty::Nat
@@ -669,9 +706,12 @@ fn body(
         } else {
             ""
         };
+        if !helper || i > 0 {
+            rust.push_str(", ");
+        }
         write!(
             rust,
-            ", {mutable}_value{arg}: {}",
+            "{mutable}_value{arg}: {}",
             rust_type(&steps[arg].ty).ok_or_else(|| unsupported(&steps[arg]))?
         )
         .unwrap();
@@ -688,6 +728,7 @@ fn body(
         "()".into()
     };
     writeln!(rust, ") -> Result<{output}, String> {{").unwrap();
+    let body_start = rust.len();
     if script_awaits(program) {
         rust.push_str("let mut runtime = airr_std::ScriptRuntime::default();\n");
     }
@@ -708,7 +749,7 @@ fn body(
     let mut definitions = std::collections::HashMap::new();
     for (i, worker) in program.workers.iter().enumerate() {
         let mut code = String::new();
-        body(&mut code, worker, "worker", true, testing, project, None)?;
+        body(&mut code, worker, "worker", true, testing, project, Context::Program(None))?;
         let canonical = *definitions.entry(code).or_insert_with_key(|code| {
             rust.push_str(&code.replacen("fn worker(", &format!("fn worker{i}("), 1));
             i
@@ -728,7 +769,7 @@ fn body(
                 true,
                 testing,
                 project,
-                None,
+                Context::Program(None),
             )?;
         }
     }
@@ -821,7 +862,7 @@ fn body(
             let Some(Terminator::Panic(message)) = block.end else {
                 return None;
             };
-            super::flow::panic_arguments(&steps[message]).map(|_| message)
+            super::flow::panic_arguments(&steps[message], steps).map(|_| message)
         })
         .collect();
     let lowering = storage::Lowering::analyze(program, &rewrites, &moves, &live, &outer, vector);
@@ -929,6 +970,18 @@ fn body(
             let mut last_site = None;
             let mut previous = None;
             let block = &blocks[block_id];
+            #[cfg(feature = "compiler")]
+            if !project.cfg.preview.lookup_sites.is_empty() {
+                let mut visited = BTreeSet::new();
+                for (id, ..) in block {
+                    let step = &steps[*id];
+                    let site = (step.pos.line, step.pos.column);
+                    if let Some(name) = project.cfg.preview.lookup_sites.get(&site)
+                        && visited.insert(name) {
+                        writeln!(rust, "{indent}eprintln!(\"airr-plan-lookup {name}\");").unwrap();
+                    }
+                }
+            }
             for (index, (id, ty, instruction, items)) in block.iter().enumerate() {
                 let id = *id;
                 // The checked IR separates the old value and the new table.
@@ -1262,6 +1315,9 @@ fn body(
     )?;
     if scoped_threads {
         rust.push_str("})\n");
+    }
+    if helper && rust[body_start..].contains("airr_std::") {
+        rust.insert_str(body_start, "    use airr_host_std as airr_std;\n");
     }
     rust.push_str("}\n\n");
     Ok(())
@@ -2090,10 +2146,14 @@ fn operation(
             Some(checked_index(step, "vector", *view, *at, &get))
         }
         (Operator::Format(plan) | Operator::PrintFormatted(_, plan), ids) => {
-            let args = ids
-                .iter()
-                .map(|id| format!(", _value{id}"))
-                .collect::<String>();
+            let mut args = String::new();
+            for (spec, &id) in plan.specs().zip(ids) {
+                if spec.diagnostic_value(&steps[id].ty) {
+                    write!(args, ", {}", display(&steps[id].ty, id)?).unwrap();
+                } else {
+                    write!(args, ", _value{id}").unwrap();
+                }
+            }
             let template = plan.template();
             Some(if let Operator::PrintFormatted(output, _) = op {
                 format!("::std::{}!({template:?}{args})", output.name())
@@ -2287,6 +2347,10 @@ fn operation(
             Some(format!(
                 "if !_value{condition} {{ return Err({message:?}.into()); }}"
             ))
+        }
+        (Operator::AssertAbsDiffEq | Operator::AssertRelativeEq | Operator::AssertUlpsEq, _) => {
+            let values = args.iter().map(|id| format!("_value{id}")).collect::<Vec<_>>();
+            super::numeric::tolerance(op, &values, "airr_std", &step.artifact_location())
         }
         (op @ (Operator::AssertEq | Operator::AssertNe), [actual, expected])
             if steps[*actual].ty == steps[*expected].ty =>

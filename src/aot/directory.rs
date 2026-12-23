@@ -3,29 +3,33 @@ mod expansion;
 mod types;
 #[cfg(feature = "compiler")]
 pub(super) use expansion::{module_path, write_expansion};
-use crate::parser::{self, Function, SourceFile, TypeName};
+use super::{emit_rust_blocks, host, structured};
+use crate::{
+    check,
+    diagnostic::Diagnostic,
+    modules::Project,
+    parser::{self, Function, SourceFile, TypeName},
+};
 use crate::value::{NativeType, Ty};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 #[cfg(feature = "compiler")]
-use super::{cargo, emit_rust_blocks, host, structured};
+use super::cargo;
 #[cfg(feature = "compiler")]
 use crate::{
     cfg::Cfg,
-    check,
-    diagnostic::{Diagnostic, Position},
-    modules::{Project, RustInputs},
+    diagnostic::Position,
+    modules::RustInputs,
     rust_crates::{CargoProject, Layout, MODULE_HEADER, Package, run, write_if_changed},
 };
 #[cfg(feature = "compiler")]
 use std::{
-    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
 pub(super) use types::Types;
 
-#[cfg(feature = "compiler")]
 const GENERATED_ITEM: &str = "#[allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, unused_parens)]";
 
 enum Boundary {
@@ -124,7 +128,6 @@ impl Boundary {
         })
     }
 
-    #[cfg(feature = "compiler")]
     fn direct(&self) -> bool {
         match self {
             Self::Native(_) => true,
@@ -135,7 +138,6 @@ impl Boundary {
         }
     }
 
-    #[cfg(feature = "compiler")]
     fn borrows_string(&self) -> bool {
         match self {
             Self::Str => true,
@@ -147,33 +149,31 @@ impl Boundary {
         }
     }
 
-    #[cfg(feature = "compiler")]
-    fn convert(&self, value: &str, into_airr: bool) -> String {
+    fn checked_input(&self, value: &str) -> String {
+        // The checked backend uses Rust's owned strings, tuples, Option and
+        // Result directly. Only borrowed text needs an owned snapshot.
+        if !self.borrows_string() {
+            return value.into();
+        }
         match self {
-            Self::Native(_) => unreachable!("native module interface requires direct emission"),
-            Self::Scalar(_) => value.into(),
-            Self::Str | Self::String if into_airr => {
-                format!("::std::string::String::from({value})")
-            }
-            Self::String => format!("({value}).to_string()"),
-            Self::Str => unreachable!("borrowed output requires direct Rust emission"),
-            Self::Tuple(fields) if fields.is_empty() => value.into(),
+            Self::Str => format!("::std::string::String::from({value})"),
             Self::Tuple(fields) => {
                 let fields: Vec<_> = fields
                     .iter()
                     .enumerate()
-                    .map(|(i, field)| field.convert(&format!("tuple.{i}"), into_airr))
+                    .map(|(i, field)| field.checked_input(&format!("tuple.{i}")))
                     .collect();
                 format!("{{ let tuple = {value}; ({},) }}", fields.join(", "))
             }
             Self::Option(item) => {
-                format!("({value}).map(|item| {})", item.convert("item", into_airr))
+                format!("({value}).map(|item| {})", item.checked_input("item"))
             }
             Self::Result(ok, error) => format!(
                 "({value}).map(|item| {}).map_err(|error| {})",
-                ok.convert("item", into_airr),
-                error.convert("error", into_airr)
+                ok.checked_input("item"),
+                error.checked_input("error")
             ),
+            _ => unreachable!("checked input containing a string borrow"),
         }
     }
 }
@@ -198,7 +198,6 @@ impl fmt::Display for Boundary {
     }
 }
 
-#[cfg(feature = "compiler")]
 struct Export {
     name: String,
     generics: Vec<String>,
@@ -212,7 +211,6 @@ struct Export {
     markers: parser::MarkerLifetimes,
 }
 
-#[cfg(feature = "compiler")]
 impl Export {
     fn read(function: &Function<'_>, file: &str, types: &Types) -> Result<Self, String> {
         let error = |message: &str| {
@@ -349,7 +347,6 @@ impl Export {
 
 pub(super) use crate::check::ordered_sequence;
 
-#[cfg(feature = "compiler")]
 fn order_trait(exports: &[Export]) -> &'static str {
     if !exports.iter().any(|e| e.ordered) {
         return "";
@@ -390,7 +387,6 @@ pub(super) fn generic_projection(f: &Function<'_>) -> bool {
 
 // Slice elements are Sized. Neither element moves nor a Clone impl are
 // needed for references and in-place permutations.
-#[cfg(feature = "compiler")]
 fn generic_slice(f: &Function<'_>) -> bool {
     !f.generics.is_empty()
         && f.bounds.is_empty()
@@ -748,9 +744,6 @@ fn module_source(
         super::source_header(&project.modules[0].artifact_source),
         types.declarations
     );
-    result.push_str(order_trait(exports));
-    let mut emitted_impls = BTreeSet::new();
-    let files = structured::DiagnosticFiles::default();
     // Directory builds read signatures before loading the project. Every
     // body deferred by validate_declarations must still have an entry here.
     let functions = project.modules[0]
@@ -765,6 +758,65 @@ fn module_source(
     {
         return Err(format!("{name}: module exports changed during build"));
     }
+    result.push_str(&module_items(project, exports, functions, types, name, features, None)?);
+    // The editor consumes the markers itself to retain compact source maps.
+    if !project.cfg.editor {
+        super::source_map::finish(project, &mut result);
+    }
+    let cfg = &project.cfg;
+    if cfg.resource_report || cfg.vc_report || cfg.vc_input.is_some() || cfg.vc_output.is_some() {
+        let ordered = exports
+            .iter()
+            .filter(|e| e.ordered)
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>();
+        project
+            .contracts
+            .borrow()
+            .finish_build(project, &result, Some(&ordered))?;
+    }
+    Ok(result)
+}
+
+// Source output can contain an executable entry and ordinary module items.
+// The executable adapter owns main. A script may also use generic or inferred
+// helpers that have no standalone Rust signature.
+pub(super) fn script_items(
+    project: &Project<'_>,
+    features: &mut BTreeSet<&'static str>,
+    direct: &mut BTreeMap<String, String>,
+) -> Result<String, String> {
+    let root = &project.modules[0];
+    let functions = root.file.functions.iter().filter(|f| f.is_module_export() && f.name != "main");
+    if functions.clone().next().is_none() {
+        return Ok(String::new());
+    }
+    let types = Types::read(&root.file)?;
+    let (exports, functions): (Vec<_>, Vec<_>) = functions
+        .filter_map(|f| Export::read(f, &root.source, &types).ok().map(|e| (e, f)))
+        .unzip();
+    if exports.is_empty() {
+        return Ok(String::new());
+    }
+    let items = module_items(
+        project, &exports, functions.into_iter(), &types, &root.source, features, Some(direct),
+    )?;
+    Ok(types.declarations + &items)
+}
+
+fn module_items<'p, 'a: 'p>(
+    project: &Project<'a>,
+    exports: &[Export],
+    functions: impl Iterator<Item = &'p Function<'a>>,
+    types: &Types,
+    name: &str,
+    features: &mut BTreeSet<&'static str>,
+    mut direct: Option<&mut BTreeMap<String, String>>,
+) -> Result<String, String> {
+    let mut result = order_trait(exports).to_owned();
+    let mut emitted_impls = BTreeSet::new();
+    let mut helpers = std::collections::BTreeMap::new();
+    let files = structured::DiagnosticFiles::default();
     for (index, (export, function)) in exports.iter().zip(functions).enumerate() {
         if export.ordered && !check::ordered_parameter(project, 0, function, function.generics[0]) {
             return Err(Diagnostic::new("AbiError", function.pos, "expected std::cmp::TotalPreorder").at(name));
@@ -783,9 +835,11 @@ fn module_source(
             .collect::<Result<Vec<Ty>, _>>()
             .map_err(|e| e.at(name))?;
         let program = check::typed_entry(project, &export.name, &inputs).map_err(|e| e.at(name))?;
+        super::std_features(&program, features);
         if program.frames().any(|frame| frame.steps.iter().any(|s| s.ty == Ty::Nat)) {
             features.insert("num-bigint");
         }
+        #[cfg(feature = "compiler")]
         if project.cfg.prefix_rewrites && export.ordered {
             project.contracts.borrow_mut().prepare_prefix(project, function)?;
         }
@@ -795,21 +849,27 @@ fn module_source(
                 "AbiError", function.pos, "cannot determine generic result borrow sources",
             ).at(name));
         }
-        // Inline Rust can add private helper items that must remain entry-local.
+        // Inline Rust needs the checked backend to emit its private items.
+        // Ordinary helpers and runtime diagnostics already have an entry-local
+        // scope in module_export, even for an all-scalar interface.
         if !program.frames().any(|f| {
             f.steps
                 .iter()
                 .any(|s| matches!(&s.instruction, check::Instruction::RustCall(f, _) if f.body.is_some()))
-        }) && let Some(rust) = structured::module_function(project, &program, &export.name, &inputs, types, &files)
-            .and_then(|source| if function.contract.active() || export.is_async || export.output.direct() || export.output.borrows_string() || export.inputs.iter().any(Boundary::direct)
-                || program.frames().any(|f| f.steps.iter().any(|s| s.static_text && matches!(s.instruction, check::Instruction::RustCall(..))
-                    || matches!(&s.instruction, check::Instruction::Apply(op, _) if op.needs_native_layout()))) {
-                let signature = export.declaration(fields);
-                Some(source.module_export(index, &signature, inputs.len(), export.is_async, &mut emitted_impls))
-            } else { source.public_function() })
+        }) && let Some(source) = structured::module_function(
+            project, &program, &export.name, &inputs, types, &files, &mut helpers,
+        )
         {
-            writeln!(result, "{GENERATED_ITEM}").unwrap();
-            result.push_str(&rust);
+            if let Some(items) = direct.as_mut() {
+                if let Some(body) = source.direct_body() {
+                    items.insert(export.name.clone(), body.to_owned());
+                }
+            } else {
+                writeln!(result, "{GENERATED_ITEM}").unwrap();
+            }
+            result.push_str(&source.module_export(
+                index, &export.declaration(fields), inputs.len(), export.is_async, &mut emitted_impls,
+            ));
             continue;
         }
         if function.contract.active() {
@@ -849,7 +909,6 @@ fn module_source(
         }
         let mut rust = host::source(&program, true, false, project, features)
             .map_err(|e| e.at(name))?;
-        super::std_features(&program, features);
         emit_rust_blocks(&mut rust, &program)?;
         let mut args = vec!["&::std::cell::Cell::new(0)".to_owned()];
         args.extend(
@@ -857,36 +916,23 @@ fn module_source(
                 .inputs
                 .iter()
                 .enumerate()
-                .map(|(i, ty)| ty.convert(&format!("arg{i}"), true)),
+                .map(|(i, ty)| ty.checked_input(&format!("arg{i}"))),
         );
         let call = format!(
             "program({}).unwrap_or_else(|message| panic!(\"{{}}\", message))",
             args.join(", ")
         );
-        let value = export.output.convert("result", false);
         writeln!(
                 result,
-                "{GENERATED_ITEM}\nmod __airr_entry_{index} {{\n{rust}\n{} {{\n    let result = {call};\n    {value}\n}}\n}}\npub use self::__airr_entry_{index}::r#{};",
+                "{GENERATED_ITEM}\nmod __airr_entry_{index} {{\n{rust}\n{} {{\n    {call}\n}}\n}}\npub use self::__airr_entry_{index}::r#{};",
                 export.declaration(None), export.name,
             ).unwrap();
     }
+    for helper in helpers.into_values() {
+        writeln!(result, "{GENERATED_ITEM}").unwrap();
+        result.push_str(&helper);
+    }
     files.emit(&mut result);
-    // The editor consumes the markers itself to retain compact source maps.
-    if !project.cfg.editor {
-        super::source_map::finish(project, &mut result);
-    }
-    let cfg = &project.cfg;
-    if cfg.resource_report || cfg.vc_report || cfg.vc_input.is_some() || cfg.vc_output.is_some() {
-        let ordered = exports
-            .iter()
-            .filter(|e| e.ordered)
-            .map(|e| e.name.as_str())
-            .collect::<Vec<_>>();
-        project
-            .contracts
-            .borrow()
-            .finish_build(project, &result, Some(&ordered))?;
-    }
     Ok(result)
 }
 

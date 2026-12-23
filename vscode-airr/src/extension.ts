@@ -94,8 +94,8 @@ export function activate(context: vscode.ExtensionContext) {
         }));
     registerPreviews(context, files, async () => {
         await pending;
-        if (client?.isRunning() && client.initializeResult?.capabilities.experimental?.airrPreviewRust) return client;
-        output.appendLine('Rust previews require a trusted workspace and an AirR compiler with preview support.');
+        if (client?.isRunning()) return client;
+        output.appendLine('Previews require a trusted workspace and a running AirR language server. Check airr.server.path.');
         output.show(true);
     });
     return reconnect();

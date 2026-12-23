@@ -91,6 +91,7 @@ impl Compiler<'_, '_> {
             "focus_and_done" => FocusAndDone,
             "intros_and_done" => IntrosAndDone,
             "search_tree" => SearchTree,
+            "try_solvers" => TrySolvers,
             "all_goals" => AllGoals,
             "or_else" => OrElse,
             "lift_meta_tactic" => LiftMetaTactic,
@@ -116,9 +117,52 @@ impl Compiler<'_, '_> {
                 },
             )
         };
-        let (callbacks, extra) = args
-            .split_at_checked(if op == OrElse { 2 } else { 1 })
+        let (names, extra) = args
+            .split_at_checked(match op {
+                OrElse => 2,
+                TrySolvers => 0,
+                _ => 1,
+            })
             .ok_or_else(invalid)?;
+        let mut callbacks = vec![];
+        if op == TrySolvers {
+            if !args.is_empty() {
+                return Err(invalid());
+            }
+            if let Some(ctx) = self.const_progress.budget().and_then(|b| b.writable) {
+                callbacks.clone_from(&ctx.borrow().options.solvers);
+            }
+            if callbacks.is_empty() {
+                // The default search never needs to checkpoint the graph
+                // just to discover there is no user-supplied solver.
+                let why = self.push(
+                    module,
+                    Instruction::Literal(Value::String("no search strategies configured".into())),
+                    pos,
+                )?;
+                return self.push_proof_op(module, receiver, Fail, Ty::Null, &[why], pos);
+            }
+        }
+        for &id in names {
+            let Ty::Closure(closure) = &self.steps[id].ty else {
+                return Err(invalid());
+            };
+            let Code::Named(name) = &closure.0.code else {
+                return Err(invalid());
+            };
+            let owner = self
+                .project
+                .modules
+                .iter()
+                .position(|m| m.identity == closure.0.module)
+                .ok_or_else(invalid)?;
+            let Some(Item::Function(m, index)) =
+                self.project.resolve_item(owner, name, pos, None)?
+            else {
+                return Err(invalid());
+            };
+            callbacks.push((m, index));
+        }
         let (limits, extra) = extra
             .split_at_checked(if op == SearchTree { 4 } else { 0 })
             .ok_or_else(invalid)?;
@@ -140,24 +184,7 @@ impl Compiler<'_, '_> {
         };
         self.callback_branch(module, ready, entry, exit, pos)?;
         self.current = body;
-        for (i, &id) in callbacks.iter().enumerate() {
-            let Ty::Closure(closure) = &self.steps[id].ty else {
-                return Err(invalid());
-            };
-            let Code::Named(name) = &closure.0.code else {
-                return Err(invalid());
-            };
-            let owner = self
-                .project
-                .modules
-                .iter()
-                .position(|m| m.identity == closure.0.module)
-                .ok_or_else(invalid)?;
-            let Some(Item::Function(m, index)) =
-                self.project.resolve_item(owner, name, pos, None)?
-            else {
-                return Err(invalid());
-            };
+        for (i, &(m, index)) in callbacks.iter().enumerate() {
             let f = &self.project.modules[m].file.functions[index];
             let mut ids = if op == LiftMetaTactic {
                 if !self.project.is_meta_tactic(m, f)? {
@@ -205,7 +232,7 @@ impl Compiler<'_, '_> {
                 self.push_proof_op(module, receiver, CallbackResult, Ty::Bool, &[result], pos)?;
             if matches!(op, AllGoals | SearchTree) {
                 self.callback_branch(module, more, body, exit, pos)?;
-            } else if op == OrElse && i == 0 {
+            } else if i + 1 < callbacks.len() {
                 let second = self.new_block();
                 self.callback_branch(module, more, second, exit, pos)?;
                 self.current = second;

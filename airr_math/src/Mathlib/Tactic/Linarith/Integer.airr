@@ -1,0 +1,225 @@
+# Rewrite an integer x as a difference of naturals using x + n = p.
+# Keeping both sides nonnegative avoids truncated subtraction.
+use crate::Init::Data::Int::Lemmas::{
+    add_comm, add_zero, zero_add, neg_add_cancel, natCast_add, natCast_mul, convert, mul_comm, neg_mul, one_mul
+}
+use crate::Init::Data::Int::Order::{
+    natCast_le, add_le_add_iff_right, mul_nonneg, mul_nonneg_of_nonpos_of_nonpos
+}
+use crate::Init::Data::Nat::Basic::{
+    le_of_not_lt, lt_of_succ_le, succ_le_of_lt, add_one, not_lt_of_ge, mul_le_mul_left, le_of_eq
+}
+use crate::Init::Prelude::{lt_irrefl, le_antisymm, lt_of_not_le}
+
+pub proof fn atom(x: Int)
+    ensures x + Int::ofNat(Int::toNat(-x)) == Int::ofNat(Int::toNat(x))
+by {
+    cases(x) {
+        ofNat(n) => {
+            cases(n) {
+                zero => { exact(Eq::refl(Int::ofNat(0))) },
+                succ(k) => { convert(add_zero(Int::ofNat(Nat::succ(k)))) },
+            }
+        },
+        negSucc(k) => { convert(neg_add_cancel(Int::ofNat(Nat::succ(k)))) },
+    }
+}
+
+pub proof fn positive(p: Nat) ensures Int::ofNat(p) + Int::ofNat(0) == Int::ofNat(p)
+by { exact(add_zero(Int::ofNat(p))) }
+
+pub proof fn negative(x: Int, p: Nat, n: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures -x + Int::ofNat(p) == Int::ofNat(n)
+by {
+    rw(h.symm(), Int::add_assoc(-x, x, Int::ofNat(n)).symm(), neg_add_cancel(x), zero_add(Int::ofNat(n)))
+}
+
+proof fn shuffle(a: Int, b: Int, c: Int, d: Int)
+    ensures (a + b) + (c + d) == (a + c) + (b + d)
+by {
+    rw(Int::add_assoc(a, b, c + d), Int::add_assoc(b, c, d).symm(), add_comm(b, c),
+        Int::add_assoc(c, b, d), Int::add_assoc(a, c, b + d).symm())
+}
+
+pub proof fn plus(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    ensures (x + y) + Int::ofNat(n + m) == Int::ofNat(p + q)
+by {
+    rw(natCast_add(n, m), natCast_add(p, q), shuffle(x, y, Int::ofNat(n), Int::ofNat(m)), hx, hy)
+}
+
+pub proof fn times(x: Int, p: Nat, n: Nat, k: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures (Int::ofNat(k) * x) + Int::ofNat(k * n) == Int::ofNat(k * p)
+by {
+    rw(natCast_mul(k, n), natCast_mul(k, p), Int::mul_add(Int::ofNat(k), x, Int::ofNat(n)).symm(), h)
+}
+
+pub proof fn times_right(x: Int, p: Nat, n: Nat, k: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures (x * Int::ofNat(k)) + Int::ofNat(k * n) == Int::ofNat(k * p)
+by { rw(mul_comm(x, Int::ofNat(k))) exact(times(x, p, n, k, h)) }
+
+proof fn bounds(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    ensures (x <= y) <-> (p + m <= q + n)
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Iff::mp(natCast_le))
+    rw(natCast_add(p, m), natCast_add(q, n), hx.symm(), hy.symm(),
+        Int::add_assoc(x, Int::ofNat(n), Int::ofNat(m)),
+        Int::add_assoc(y, Int::ofNat(m), Int::ofNat(n)),
+        add_comm(Int::ofNat(m), Int::ofNat(n)))
+    exact(Iff::mpr(add_le_add_iff_right(Int::ofNat(n) + Int::ofNat(m)), h))
+    intro(bound)
+    apply(Iff::mp(add_le_add_iff_right(Int::ofNat(n) + Int::ofNat(m))))
+    rw(Int::add_assoc(x, Int::ofNat(n), Int::ofNat(m)).symm(), hx,
+        add_comm(Int::ofNat(n), Int::ofNat(m)),
+        Int::add_assoc(y, Int::ofNat(m), Int::ofNat(n)).symm(), hy,
+        natCast_add(p, m).symm(), natCast_add(q, n).symm())
+    exact(Iff::mpr(natCast_le, bound))
+}
+
+pub proof fn lower(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    requires h: x <= y
+    ensures p + m <= q + n
+by { exact(Iff::mp(bounds(x, p, n, y, q, m, hx, hy), h)) }
+
+pub proof fn lift(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    requires h: p + m <= q + n
+    ensures x <= y
+by { exact(Iff::mpr(bounds(x, p, n, y, q, m, hx, hy), h)) }
+
+pub proof fn eq_le(x: Int, y: Int) requires h: x == y ensures x <= y
+by { rw(h) exact(Int::le_refl(y)) }
+
+pub proof fn eq_ge(x: Int, y: Int) requires h: x == y ensures y <= x
+by { rw(h) exact(Int::le_refl(y)) }
+
+pub proof fn int_eq(x: Int, y: Int) requires h: x <= y requires g: y <= x ensures x == y
+by { exact(Int::le_antisymm(h, g)) }
+
+pub proof fn nat_eq(x: Nat, y: Nat) requires h: x <= y requires g: y <= x ensures x == y
+by { exact(le_antisymm(h, g)) }
+
+pub proof fn nat_ge(x: Nat, y: Nat) requires h: x == y ensures y <= x
+by { exact(le_of_eq(Eq::symm(h))) }
+
+pub proof fn contradiction(x: Nat, y: Nat)
+    requires refute: (y + 1 <= x) -> (1 <= 0)
+    ensures x <= y
+by {
+    apply(le_of_not_lt)
+    intro(less)
+    apply(lt_irrefl, 0)
+    apply(lt_of_succ_le)
+    apply(refute)
+    rw(add_one(y))
+    exact(succ_le_of_lt(less))
+}
+
+pub proof fn round(k: Nat, a: Nat, b: Nat)
+    requires h: k * a + 1 <= k * (b + 1)
+    ensures a <= b
+by {
+    apply(le_of_not_lt)
+    intro(less)
+    step: b + 1 <= a := succ_le_of_lt(less)
+    exact(not_lt_of_ge(mul_le_mul_left(k, step), lt_of_succ_le(h)))
+}
+
+pub proof fn negative_times(x: Int, p: Nat, n: Nat, k: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures (-Int::ofNat(k) * x) + Int::ofNat(k * p) == Int::ofNat(k * n)
+by {
+    rw(neg_mul(Int::ofNat(k), x))
+    exact(negative(Int::ofNat(k) * x, k * p, k * n, times(x, p, n, k, h)))
+}
+
+pub proof fn negative_right(x: Int, p: Nat, n: Nat, k: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures (x * -Int::ofNat(k)) + Int::ofNat(k * p) == Int::ofNat(k * n)
+by { rw(mul_comm(x, -Int::ofNat(k))) exact(negative_times(x, p, n, k, h)) }
+
+pub proof fn absurd_bound() requires h: 1 <= 0 ensures False
+by { apply(lt_irrefl, 0) apply(lt_of_succ_le) convert(h) }
+
+pub proof fn exclude(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    requires h: !(x <= y)
+    ensures q + n < p + m
+by {
+    apply(lt_of_not_le)
+    intro(le)
+    exact(h(lift(x, p, n, y, q, m, hx, hy, le)))
+}
+
+proof fn add_mul(a: Int, b: Int, c: Int)
+    ensures (a+b)*c == a*c + b*c
+by { rw(mul_comm(a+b, c), Int::mul_add(c, a, b), mul_comm(c, a), mul_comm(c, b)) }
+
+# If x+n=p and y+m=q, the product has positive part p*q+n*m and
+# negative part p*m+n*q. No sign hypothesis on either factor is needed.
+proof fn expand_product(x: Int, p: Int, n: Int, y: Int, q: Int, m: Int)
+    requires hx: x+n == p
+    requires hy: y+m == q
+    ensures x*y + (p*m + n*q) == p*q + n*m
+by {
+    rw(hx.symm(), add_mul(x, n, m), add_mul(x, n, q),
+        Int::add_assoc(x*m, n*m, n*q), add_comm(n*m, n*q),
+        Int::add_assoc(x*y, x*m, n*q+n*m).symm(),
+        Int::mul_add(x, y, m).symm(), hy, Int::add_assoc(x*q, n*q, n*m))
+}
+
+pub proof fn product(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    ensures x*y + Int::ofNat(p*m + n*q) == Int::ofNat(p*q + n*m)
+by {
+    rw(natCast_add(p*m, n*q), natCast_add(p*q, n*m), natCast_mul(p, m),
+        natCast_mul(n, q), natCast_mul(p, q), natCast_mul(n, m))
+    exact(expand_product(x, Int::ofNat(p), Int::ofNat(n), y, Int::ofNat(q), Int::ofNat(m), hx, hy))
+}
+
+pub proof fn balanced(x: Int, p: Nat, n: Nat, y: Int, q: Nat, m: Nat)
+    requires hx: x + Int::ofNat(n) == Int::ofNat(p)
+    requires hy: y + Int::ofNat(m) == Int::ofNat(q)
+    requires eq: p+m == q+n
+    ensures x == y
+by {
+    exact(int_eq(x, y,
+        lift(x, p, n, y, q, m, hx, hy, le_of_eq(eq)),
+        lift(y, q, m, x, p, n, hy, hx, le_of_eq(Eq::symm(eq)))))
+}
+
+pub proof fn square_nonneg(x: Int) ensures 0 <= x*x
+by {
+    apply(Or::elim, Int::le_total(0, x))
+    intro(pos)
+    exact(mul_nonneg(pos, pos))
+    intro(neg)
+    exact(mul_nonneg_of_nonpos_of_nonpos(neg, neg))
+}
+
+pub proof fn power_zero(x: Int)
+    ensures Int::pow(x, 0) + Int::ofNat(0) == Int::ofNat(1)
+by { rw(Int::pow_zero(x), add_zero(1)) }
+
+pub proof fn power_one(x: Int, p: Nat, n: Nat)
+    requires h: x + Int::ofNat(n) == Int::ofNat(p)
+    ensures Int::pow(x, 1) + Int::ofNat(n) == Int::ofNat(p)
+by { rw(Int::pow_succ(x, 0), Int::pow_zero(x), one_mul(x)) exact(h) }
+
+pub proof fn power_step(x: Int, k: Nat, p: Nat, n: Nat)
+    requires h: Int::pow(x, k)*x + Int::ofNat(n) == Int::ofNat(p)
+    ensures Int::pow(x, k+1) + Int::ofNat(n) == Int::ofNat(p)
+by { rw(Int::pow_succ(x, k)) exact(h) }

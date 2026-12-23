@@ -110,7 +110,7 @@ pub(super) fn check_ts(dir: &Path, product: &Module, aot: bool, root: &Path) -> 
 impl Module {
     // ES imports are hoisted. Append them after the generated body so their
     // paths cannot affect the source locations recorded by the emitter.
-    pub(super) fn link(&mut self, dir: &Path) -> Result<(), String> {
+    pub(crate) fn link(&mut self, dir: &Path) -> Result<(), String> {
         if self.imports.is_empty() {
             return Ok(());
         }
@@ -194,6 +194,33 @@ fn parent(file: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+// Editor previews share emission with the CLI, but never publish, package,
+// type-check with Bun or execute the result.
+pub(crate) fn generate(
+    project: &Project<'_>,
+    program: Option<&Checked>,
+    library: bool,
+    executable: bool,
+) -> Result<Module, String> {
+    let result = if library {
+        exports::generate(project)
+    } else {
+        let argv = match (project.cfg.runtime, executable) {
+            (Runtime::Bun, true) => Some("[process.execPath, ...process.argv.slice(2)]"),
+            (Runtime::Bun, false) => Some("process.argv.slice(1)"),
+            _ => None,
+        };
+        if executable {
+            script_module(program, argv)
+        } else {
+            exports::emit(project, program, argv)
+        }
+    };
+    let product = result.map_err(|e| e.at(&project.modules[0].source))?;
+    project.contracts.borrow().finish(project)?;
+    Ok(product)
+}
+
 pub(crate) fn build(
     file: &Path,
     cfg: &Cfg,
@@ -211,17 +238,7 @@ pub(crate) fn build(
     let program = check::check_file(&project, 0, None).map_err(|e| e.at(&source))?;
     stage("check");
     let library = matches!(emit, Some("--emit=ts-module" | "--emit=npm"));
-    let mut product = if library {
-        exports::generate(&project).map_err(|e| e.at(&source))?
-    } else {
-        let argv = match (cfg.runtime, emit) {
-            (Runtime::Bun, None) => Some("[process.execPath, ...process.argv.slice(2)]"),
-            (Runtime::Bun, Some(_)) => Some("process.argv.slice(1)"),
-            _ => None,
-        };
-        script_module(program.as_ref(), argv).map_err(|e| e.at(&source))?
-    };
-    project.contracts.borrow().finish(&project)?;
+    let mut product = generate(&project, program.as_ref(), library, emit.is_none())?;
     stage("ts_source");
     let check_output = |path: &Path, product: &Module| -> Result<(), String> {
         if path.is_dir() {

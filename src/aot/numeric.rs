@@ -4,6 +4,27 @@ use crate::{
     value::{Operator, Ty},
 };
 
+// Keep argument expressions in source order. The host checks integer
+// promotions after all arguments have been evaluated.
+pub(super) fn tolerance(
+    op: &Operator,
+    args: &[String],
+    library: &str,
+    site: &str,
+) -> Option<String> {
+    use Operator::*;
+    let (function, values) = match (op, args) {
+        (AssertAbsDiffEq, [a, b, epsilon]) => ("assert_close", format!("{a}, {b}, 0.0, {epsilon}")),
+        (AssertRelativeEq, [a, b, rel]) => ("assert_close", format!("{a}, {b}, {rel}, 0.0")),
+        (AssertRelativeEq, [_, _, _, _]) => ("assert_close", args.join(", ")),
+        (AssertUlpsEq, [_, _, _]) => ("assert_ulps", args.join(", ")),
+        _ => return None,
+    };
+    Some(format!(
+        "{library}::tolerance::{function}({values}, {site:?})?"
+    ))
+}
+
 pub(super) fn checked_shift(op: &Operator, a: &str, b: &str, error: &str) -> String {
     let method = if *op == Operator::ShiftLeft {
         "checked_shl"
@@ -26,7 +47,7 @@ pub(super) fn expression<'a>(
 ) -> Option<String> {
     use Operator::*;
     let float = |i| match ty(i) {
-        Ty::F64 => value(i),
+        ty if ty.is_float() => value(i),
         Ty::U8 => format!("f64::from({})", value(i)),
         _ => format!(
             "airr_std::exact_f64({}).ok_or_else(|| {})?",
@@ -61,7 +82,7 @@ pub(super) fn expression<'a>(
             };
             format!("({}).{method}({}){field}", value(0), value(1))
         }
-        Neg if *ty(0) == Ty::F64 => format!("(-{})", value(0)),
+        Neg if ty(0).is_float() => format!("(-{})", value(0)),
         Neg => format!("{}.checked_neg().ok_or_else(|| {})?", value(0), overflow()),
         AsF64 => format!("({} as f64)", value(0)),
         CheckedF64 => float(0),

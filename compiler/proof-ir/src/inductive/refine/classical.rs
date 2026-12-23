@@ -50,7 +50,7 @@ impl Attempt<'_> {
         Ok(name == NameId(0))
     }
 
-    fn set_element(&mut self, ty: Id) -> Result<Id> {
+    pub(super) fn set_element(&mut self, ty: Id) -> Result<Id> {
         if let Some((set, elem)) = self.application(ty)?
             && self.named_leaf(set, "Set")?
         {
@@ -115,13 +115,17 @@ impl Attempt<'_> {
         Ok(None)
     }
 
-    fn membership_body(&mut self, domain: Id, set: Id) -> Result<Id> {
+    pub(super) fn membership_body(&mut self, domain: Id, set: Id) -> Result<Id> {
         // Reuse the predicate's binder as the new forall binder. All other
         // free variables already refer to absolute telescope slots.
         if let Some(body) = self.set_predicate(set)? {
             return Ok(body);
         }
-        let mem = self.leaf(Expr::Const(self.global("Set.Mem")?, Box::new([LevelId(0)])))?;
+        let level = self.carrier_level(domain)?;
+        let Level::Succ(u) = self.b.levels[level.0] else {
+            bail!("set elements must live in Type");
+        };
+        let mem = self.leaf(Expr::Const(self.global("Set.Mem")?, Box::new([u])))?;
         let x = self.push(Part::Bound(0))?;
         self.applications(mem, &[domain, set, x])
     }

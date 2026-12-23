@@ -1,0 +1,586 @@
+pub proof fn ge_trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires arg: a ≤ b
+    requires arg1: b ≤ c
+    ensures a ≤ c
+by { exact(le_trans(arg, arg1)) }
+
+pub proof fn gt_trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires arg: a < b
+    requires arg1: b < c
+    ensures a < c
+by { exact(lt_of_lt_of_le(arg, And::left(Iff::mp(lt_iff_le_not_ge, arg1)))) }
+
+pub proof fn le_trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires arg: b ≤ a
+    requires arg1: c ≤ b
+    ensures c ≤ a
+by { exact(le_trans(arg1, arg)) }
+
+pub proof fn lt_self_iff_false<α: Type(_)>(instance inst: Preorder<α>, x: α)
+    ensures x < x <-> False
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_rfl))
+    intro(h1)
+    exact(False::elim(h1))
+}
+
+pub proof fn lt_trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires arg: b < a
+    requires arg1: c < b
+    ensures c < a
+by { exact(lt_of_lt_of_le(arg1, And::left(Iff::mp(lt_iff_le_not_ge, arg)))) }
+
+pub proof fn ne_of_not_ge<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    requires h: !(b ≤ a)
+    ensures !(a == b)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(h(le_rfl))
+}
+
+pub proof fn ne_of_not_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    requires h: !(a ≤ b)
+    ensures !(a == b)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(h(le_rfl))
+}
+
+pub mod Eq {
+    pub proof fn ge<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+        requires hab: a == b
+        ensures b ≤ a
+    by {
+        rw(hab)
+        exact(le_rfl)
+    }
+
+    pub proof fn le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+        requires hab: a == b
+        ensures a ≤ b
+    by {
+        rw(hab)
+        exact(le_rfl)
+    }
+
+    pub proof fn not_gt<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+        requires hab: a == b
+        ensures !(b < a)
+    by {
+        intro(rev)
+        rw(hab, at = rev)
+        exact(And::right(Iff::mp(lt_iff_le_not_ge, rev), le_rfl))
+    }
+
+    pub proof fn not_lt<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+        requires hab: a == b
+        ensures !(a < b)
+    by {
+        intro(rev)
+        rw(hab, at = rev)
+        exact(And::right(Iff::mp(lt_iff_le_not_ge, rev), le_rfl))
+    }
+
+    pub proof fn trans_ge<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LE<α>)
+        requires h₁: a == b
+        requires h₂: c ≤ b
+        ensures c ≤ a
+    by {
+        rw(h₁)
+        exact(h₂)
+    }
+
+    pub proof fn trans_gt<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LT<α>)
+        requires h₁: a == b
+        requires h₂: c < b
+        ensures c < a
+    by {
+        rw(h₁)
+        exact(h₂)
+    }
+
+    pub proof fn trans_le<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LE<α>)
+        requires h₁: a == b
+        requires h₂: b ≤ c
+        ensures a ≤ c
+    by {
+        rw(h₁)
+        exact(h₂)
+    }
+
+    pub proof fn trans_lt<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LT<α>)
+        requires h₁: a == b
+        requires h₂: b < c
+        ensures a < c
+    by {
+        rw(h₁)
+        exact(h₂)
+    }
+}
+
+pub mod LT {
+    pub mod lt {
+        pub proof fn ne_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires h: b < a
+            ensures !(a == b)
+        by {
+            intro(eq)
+            rw(eq, at = h)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_rfl))
+        }
+
+        pub proof fn ne<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires h: a < b
+            ensures !(a == b)
+        by {
+            intro(eq)
+            rw(eq, at = h)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_rfl))
+        }
+
+        pub proof fn le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires hab: a < b
+            ensures a ≤ b
+        by { exact(And::left(Iff::mp(lt_iff_le_not_ge, hab))) }
+
+        pub proof fn asymm<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires h: a < b
+            ensures !(b < a)
+        by {
+            intro(rev)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), And::left(Iff::mp(lt_iff_le_not_ge, rev))))
+        }
+
+        pub proof fn gt<α: Type(_)>(instance inst: LT<α>, implicit a b: α)
+            requires h: a < b
+            ensures a < b
+        by { exact(h) }
+
+        pub proof fn not_gt<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires h: a < b
+            ensures !(b < a)
+        by {
+            intro(rev)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), And::left(Iff::mp(lt_iff_le_not_ge, rev))))
+        }
+
+        pub proof fn trans<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires arg: a < b
+            requires arg1: b < c
+            ensures a < c
+        by { exact(lt_of_lt_of_le(arg, And::left(Iff::mp(lt_iff_le_not_ge, arg1)))) }
+
+        pub proof fn trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires arg: b < a
+            requires arg1: c < b
+            ensures c < a
+        by { exact(lt_of_lt_of_le(arg1, And::left(Iff::mp(lt_iff_le_not_ge, arg)))) }
+
+        pub proof fn trans_eq<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LT<α>)
+            requires h₁: a < b
+            requires h₂: b == c
+            ensures a < c
+        by {
+            rw(h₂.symm())
+            exact(h₁)
+        }
+
+        pub proof fn trans_eq_prime<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LT<α>)
+            requires h₁: b < a
+            requires h₂: b == c
+            ensures c < a
+        by {
+            rw(h₂.symm())
+            exact(h₁)
+        }
+
+        pub proof fn trans_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires hab: a < b
+            requires hbc: b ≤ c
+            ensures a < c
+        by { exact(lt_of_lt_of_le(hab, hbc)) }
+
+        pub proof fn trans_le_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires hab: b < a
+            requires hbc: c ≤ b
+            ensures c < a
+        by { exact(lt_of_le_of_lt(hbc, hab)) }
+
+        pub proof fn false_<α: Type(_)>(instance inst: Preorder<α>, implicit a: α)
+            requires arg: a < a
+            ensures False
+        by { exact(And::right(Iff::mp(lt_iff_le_not_ge, arg), le_rfl)) }
+    }
+}
+
+pub mod Ne {
+    pub proof fn le_iff_lt<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+        requires h: !(a == b)
+        ensures a ≤ b <-> a < b
+    by {
+        apply(Iff::intro)
+        intro(h1)
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(h1)
+        intro(rev)
+        exact(h(le_antisymm(h1, rev)))
+        intro(h2)
+        exact(And::left(Iff::mp(lt_iff_le_not_ge, h2)))
+    }
+
+    pub proof fn lt_of_le<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+        requires arg: !(a == b)
+        requires arg1: a ≤ b
+        ensures a < b
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(arg1)
+        intro(rev)
+        exact(arg(le_antisymm(arg1, rev)))
+    }
+
+    pub proof fn lt_of_le_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+        requires arg: !(a == b)
+        requires arg1: b ≤ a
+        ensures b < a
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(arg1)
+        intro(rev)
+        exact(arg(le_antisymm(rev, arg1)))
+    }
+
+    pub proof fn ge_iff_gt<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+        requires h: !(a == b)
+        ensures b ≤ a <-> b < a
+    by {
+        apply(Iff::intro)
+        intro(h1)
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(h1)
+        intro(rev)
+        exact(h(le_antisymm(rev, h1)))
+        intro(h2)
+        exact(And::left(Iff::mp(lt_iff_le_not_ge, h2)))
+    }
+}
+
+pub mod GE {
+    pub mod ge {
+        pub proof fn le<α: Type(_)>(instance inst: LE<α>, implicit a b: α)
+            requires h: b ≤ a
+            ensures b ≤ a
+        by { exact(h) }
+    }
+}
+
+pub mod GT {
+    pub mod gt {
+        pub proof fn lt<α: Type(_)>(instance inst: LT<α>, implicit a b: α)
+            requires h: b < a
+            ensures b < a
+        by { exact(h) }
+    }
+}
+
+pub mod LE {
+    pub mod le {
+        pub proof fn antisymm<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires arg: a ≤ b
+            requires arg1: b ≤ a
+            ensures a == b
+        by { exact(le_antisymm(arg, arg1)) }
+
+        pub proof fn antisymm_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires arg: b ≤ a
+            requires arg1: a ≤ b
+            ensures a == b
+        by { exact(le_antisymm(arg1, arg)) }
+
+        pub proof fn ge<α: Type(_)>(instance inst: LE<α>, implicit a b: α)
+            requires h: a ≤ b
+            ensures a ≤ b
+        by { exact(h) }
+
+        pub proof fn ge_iff_eq<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires h: a ≤ b
+            ensures b ≤ a <-> (a == b)
+        by {
+            apply(Iff::intro)
+            intro(h1)
+            exact(le_antisymm(h, h1))
+            intro(h2)
+            rw(h2)
+            exact(le_rfl)
+        }
+
+        pub proof fn ge_iff_eq_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires h: b ≤ a
+            ensures a ≤ b <-> (a == b)
+        by {
+            apply(Iff::intro)
+            intro(h1)
+            exact(le_antisymm(h1, h))
+            intro(h2)
+            rw(h2)
+            exact(le_rfl)
+        }
+
+        pub proof fn lt_of_ne<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires arg: a ≤ b
+            requires arg1: !(a == b)
+            ensures a < b
+        by {
+            apply(Iff::mpr, lt_iff_le_not_ge)
+            apply(And::intro)
+            exact(arg)
+            intro(rev)
+            exact(arg1(le_antisymm(arg, rev)))
+        }
+
+        pub proof fn lt_iff_ne<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires h: a ≤ b
+            ensures a < b <-> !(a == b)
+        by {
+            apply(Iff::intro)
+            intro(h1)
+            intro(eq)
+            rw(eq, at = h1)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h1), le_rfl))
+            intro(h2)
+            apply(Iff::mpr, lt_iff_le_not_ge)
+            apply(And::intro)
+            exact(h)
+            intro(rev)
+            exact(h2(le_antisymm(h, rev)))
+        }
+
+        pub proof fn lt_of_ne_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires arg: b ≤ a
+            requires arg1: !(a == b)
+            ensures b < a
+        by {
+            apply(Iff::mpr, lt_iff_le_not_ge)
+            apply(And::intro)
+            exact(arg)
+            intro(rev)
+            exact(arg1(le_antisymm(rev, arg)))
+        }
+
+        pub proof fn lt_iff_ne_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+            requires h: b ≤ a
+            ensures b < a <-> !(a == b)
+        by {
+            apply(Iff::intro)
+            intro(h1)
+            intro(eq)
+            rw(eq, at = h1)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h1), le_rfl))
+            intro(h2)
+            apply(Iff::mpr, lt_iff_le_not_ge)
+            apply(And::intro)
+            exact(h)
+            intro(rev)
+            exact(h2(le_antisymm(rev, h)))
+        }
+
+        pub proof fn lt_of_not_ge<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+            requires hab: a ≤ b
+            requires hba: !(b ≤ a)
+            ensures a < b
+        by { exact(Iff::mpr(lt_iff_le_not_ge, And::intro(hab, hba))) }
+
+        pub proof fn trans<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires arg: a ≤ b
+            requires arg1: b ≤ c
+            ensures a ≤ c
+        by { exact(le_trans(arg, arg1)) }
+
+        pub proof fn trans_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires arg: b ≤ a
+            requires arg1: c ≤ b
+            ensures c ≤ a
+        by { exact(le_trans(arg1, arg)) }
+
+        pub proof fn trans_eq<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LE<α>)
+            requires h₁: a ≤ b
+            requires h₂: b == c
+            ensures a ≤ c
+        by {
+            rw(h₂.symm())
+            exact(h₁)
+        }
+
+        pub proof fn trans_eq_prime<α: Type(_)>(implicit a: α, implicit b: α, implicit c: α, instance inst: LE<α>)
+            requires h₁: b ≤ a
+            requires h₂: b == c
+            ensures c ≤ a
+        by {
+            rw(h₂.symm())
+            exact(h₁)
+        }
+
+        pub proof fn trans_lt<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires hab: a ≤ b
+            requires hbc: b < c
+            ensures a < c
+        by { exact(lt_of_le_of_lt(hab, hbc)) }
+
+        pub proof fn trans_lt_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+            requires hab: b ≤ a
+            requires hbc: c < b
+            ensures c < a
+        by { exact(lt_of_lt_of_le(hbc, hab)) }
+    }
+}
+
+pub proof fn le_of_forall_ge<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    requires H: (forall |c: α| (a ≤ c -> b ≤ c))
+    ensures b ≤ a
+by { exact(H(a, le_rfl)) }
+
+pub proof fn forall_ge_iff_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    ensures (forall |implicit c: α| (a ≤ c -> b ≤ c)) <-> b ≤ a
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(le_rfl))
+    intro(le, x, hx)
+    exact(le_trans(le, hx))
+}
+
+pub proof fn le_of_forall_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    requires H: (forall |c: α| (c ≤ a -> c ≤ b))
+    ensures a ≤ b
+by { exact(H(a, le_rfl)) }
+
+pub proof fn forall_le_iff_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b: α)
+    ensures (forall |implicit c: α| (c ≤ a -> c ≤ b)) <-> a ≤ b
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(h(le_rfl))
+    intro(le, x, hx)
+    exact(le_trans(hx, le))
+}
+
+pub proof fn ge_imp_ge_of_le_of_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b c d: α)
+    requires h₁: a ≤ c
+    requires h₂: d ≤ b
+    requires arg: b ≤ a
+    ensures d ≤ c
+by { exact(le_trans(le_trans(h₂, arg), h₁)) }
+
+pub proof fn ge_imp_gt_of_lt<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires h: a < b
+    requires arg: c ≤ a
+    ensures c < b
+by { exact(lt_of_le_of_lt(arg, h)) }
+
+pub proof fn ge_imp_gt_of_lt_prime<α: Type(_)>(instance inst: Preorder<α>, implicit a b c: α)
+    requires h: b < a
+    requires arg: a ≤ c
+    ensures b < c
+by { exact(lt_of_lt_of_le(h, arg)) }
+
+pub proof fn gt_imp_gt_of_le_of_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b c d: α)
+    requires h₁: a ≤ c
+    requires h₂: d ≤ b
+    requires arg: b < a
+    ensures d < c
+by {
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(le_trans(le_trans(h₂, And::left(Iff::mp(lt_iff_le_not_ge, arg))), h₁))
+    intro(rev)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, arg), le_trans(le_trans(h₁, rev), h₂)))
+}
+
+pub proof fn le_imp_le_of_le_of_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b c d: α)
+    requires h₁: c ≤ a
+    requires h₂: b ≤ d
+    requires arg: a ≤ b
+    ensures c ≤ d
+by { exact(le_trans(le_trans(h₁, arg), h₂)) }
+
+pub proof fn lt_iff_le_and_ne<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+    ensures a < b <-> (a ≤ b && !(a == b))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    exact(And::left(Iff::mp(lt_iff_le_not_ge, h)))
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_rfl))
+    intro(h1)
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(And::left(h1))
+    intro(rev)
+    exact(And::right(h1)(le_antisymm(And::left(h1), rev)))
+}
+
+pub proof fn lt_iff_le_and_ne_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+    ensures b < a <-> (b ≤ a && !(a == b))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(And::intro)
+    exact(And::left(Iff::mp(lt_iff_le_not_ge, h)))
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_rfl))
+    intro(h1)
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(And::left(h1))
+    intro(rev)
+    exact(And::right(h1)(le_antisymm(rev, And::left(h1))))
+}
+
+pub proof fn lt_imp_lt_of_le_of_le<α: Type(_)>(instance inst: Preorder<α>, implicit a b c d: α)
+    requires h₁: c ≤ a
+    requires h₂: b ≤ d
+    requires arg: a < b
+    ensures c < d
+by {
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(le_trans(le_trans(h₁, And::left(Iff::mp(lt_iff_le_not_ge, arg))), h₂))
+    intro(rev)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, arg), le_trans(le_trans(h₂, rev), h₁)))
+}
+
+pub proof fn commutative_of_le<α: Type(_), β: Type(_)>(instance inst: PartialOrder<α>, implicit f: fn(β, β) -> α)
+    requires comm: (forall |a: β| (forall |b: β| f(a, b) ≤ f(b, a)))
+    ensures forall |a: β, b: β| f(a, b) == f(b, a)
+by { intro(a, b) exact(LE::le::antisymm(inst, comm(a, b), comm(b, a))) }
+
+pub proof fn le_imp_eq_iff_le_imp_ge<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+    ensures (a ≤ b -> (a == b)) <-> (a ≤ b -> b ≤ a)
+by {
+    apply(Iff::intro)
+    intro(h, hab)
+    exact(Eq::ge(PartialOrder::toPreorder(inst), h(hab)))
+    intro(h1, hab1)
+    exact(LE::le::antisymm(inst, hab1, h1(hab1)))
+}
+
+pub proof fn le_imp_eq_iff_le_imp_ge_prime<α: Type(_)>(instance inst: PartialOrder<α>, implicit a b: α)
+    ensures (b ≤ a -> (a == b)) <-> (b ≤ a -> a ≤ b)
+by {
+    apply(Iff::intro)
+    intro(h, hab)
+    exact(Eq::le(PartialOrder::toPreorder(inst), h(hab)))
+    intro(h1, hab1)
+    exact(LE::le::antisymm_prime(inst, hab1, h1(hab1)))
+}

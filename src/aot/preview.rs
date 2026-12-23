@@ -1,5 +1,8 @@
 //! Generate from the open buffer, without creating an output directory or a Cargo project.
-use super::{Kind, Lowering, Project, check, generate, source_map};
+#[cfg(feature = "lsp")]
+pub(crate) mod request;
+
+use super::{Emission, Kind, Lowering, Project, Purpose, check, generate, source_map};
 #[cfg(feature = "lsp")]
 use {
     super::{Cfg, directory},
@@ -27,6 +30,31 @@ pub struct Preview {
 }
 
 #[cfg(feature = "lsp")]
+fn open<'a>(
+    path: &Path,
+    text: &str,
+    arena: &'a typed_arena::Arena<String>,
+    cfg: &'a Cfg,
+    workspace: &'a crate::workspace::Inputs<'a>,
+    module: bool,
+) -> Result<Project<'a>, String> {
+    let name = path.to_string_lossy();
+    Project::open_with_cargo(
+        path,
+        Some(text.into()),
+        name.to_string(),
+        arena,
+        false,
+        cfg,
+        RustInputs::Workspace {
+            inputs: workspace,
+            module,
+        },
+    )
+    .map_err(|e| e.at(&name))
+}
+
+#[cfg(feature = "lsp")]
 pub(crate) fn render(
     path: &Path,
     text: &str,
@@ -50,20 +78,7 @@ pub(crate) fn render(
     };
     let arena = typed_arena::Arena::new();
     let name = path.to_string_lossy();
-    let inputs = RustInputs::Workspace {
-        inputs: workspace,
-        module: options.module,
-    };
-    let mut project = Project::open_with_cargo(
-        path,
-        Some(text.into()),
-        name.to_string(),
-        &arena,
-        false,
-        &cfg,
-        inputs,
-    )
-    .map_err(|e| e.at(&name))?;
+    let mut project = open(path, text, &arena, &cfg, workspace, options.module)?;
     if options.module {
         return Ok(mapped(
             &project,
@@ -89,12 +104,13 @@ pub(crate) fn program(
         None,
         Kind::Exe,
         lowering,
-        false,
+        Purpose::Source,
     )?;
     let actual = match (program, source.lowering) {
-        (None, _) => "empty",
-        (_, Lowering::Structured) => "structured",
-        _ => "checked",
+        (None, Emission::Checked) => "empty",
+        (_, Emission::Structured) => "structured",
+        (_, Emission::Mixed) => "mixed",
+        (_, Emission::Checked) => "checked",
     };
     Ok(mapped(project, source.rust, actual))
 }

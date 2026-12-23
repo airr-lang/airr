@@ -36,3 +36,221 @@ by { rfl() }
 pub proof fn diag_preimage_prod<α: Type(_)>(s: Set<α>, t: Set<α>)
     ensures Set::ofPred(α = α, (|p| member(diag(p), Set::prod(s, t)))) == inter(s, t)
 by { rfl() }
+
+pub proof fn exists_prod_set<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit p: fn((α, β)) -> Prop)
+    ensures (exists |x: (α, β)| (member(x, Set::prod(s, t)) && p(x))) <-> (exists |x: α| (member(x, s) && (exists |y: β| (member(y, t) && p((x, y))))))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, h)
+    intro(p1, hp)
+    apply(Exists::intro, p1.0)
+    apply(And::intro)
+    exact(And::left(And::left(hp)))
+    exact(Exists::intro(p1.1, And::intro(And::right(And::left(hp)), And::right(hp))))
+    intro(k)
+    apply(Exists::elim, k)
+    intro(x, hx)
+    apply(Exists::elim, And::right(hx))
+    intro(y, hy)
+    exact(Exists::intro((x, y), And::intro(And::intro(And::left(hx), And::left(hy)), And::right(hy))))
+}
+
+pub proof fn prod_subset_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit P: Set<(α, β)>)
+    ensures subset(Set::prod(s, t), P) <-> (forall |x: α| (member(x, s) -> (forall |y: β| (member(y, t) -> member((x, y), P)))))
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(x, hx, y, hy)
+    exact(h((x, y), And::intro(hx, hy)))
+    intro(k, p, hp)
+    exact(k(p.0, And::left(hp), p.1, And::right(hp)))
+}
+
+pub proof fn forall_prod_set<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit p: fn((α, β)) -> Prop)
+    ensures (forall |x: (α, β)| (member(x, Set::prod(s, t)) -> p(x))) <-> (forall |x: α| (member(x, s) -> (forall |y: β| (member(y, t) -> p((x, y))))))
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(x, hx, y, hy)
+    exact(h((x, y), And::intro(hx, hy)))
+    intro(k, p1, hp)
+    exact(k(p1.0, And::left(hp), p1.1, And::right(hp)))
+}
+
+pub proof fn mapsTo_fst_prod<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+    ensures (forall |implicit x: (α, β)| member(x, Set::prod(s, t)) -> member(x.0, s))
+by {
+    intro(p, hp)
+    exact(And::left(hp))
+}
+
+pub proof fn mapsTo_snd_prod<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+    ensures (forall |implicit x: (α, β)| member(x, Set::prod(s, t)) -> member(x.1, t))
+by {
+    intro(p, hp)
+    exact(And::right(hp))
+}
+
+pub proof fn prod_mono<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>)
+    requires hs: subset(s₁, s₂)
+    requires ht: subset(t₁, t₂)
+    ensures subset(Set::prod(s₁, t₁), Set::prod(s₂, t₂))
+by {
+    intro(p, hp)
+    exact(And::intro(hs(p.0, And::left(hp)), ht(p.1, And::right(hp))))
+}
+
+pub proof fn prod_mono_left<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t: Set<β>)
+    requires hs: subset(s₁, s₂)
+    ensures subset(Set::prod(s₁, t), Set::prod(s₂, t))
+by {
+    intro(p, hp)
+    exact(And::intro(hs(p.0, And::left(hp)), And::right(hp)))
+}
+
+pub proof fn prod_mono_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>)
+    requires ht: subset(t₁, t₂)
+    ensures subset(Set::prod(s, t₁), Set::prod(s, t₂))
+by {
+    intro(p, hp)
+    exact(And::intro(And::left(hp), ht(p.1, And::right(hp))))
+}
+
+pub proof fn prod_nonempty_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+    ensures Set::Nonempty(Set::prod(s, t)) <-> (Set::Nonempty(s) && Set::Nonempty(t))
+by {
+    apply(Iff::intro)
+    intro(h)
+    apply(Exists::elim, h)
+    intro(p, hp)
+    exact(And::intro(Exists::intro(p.0, And::left(hp)), Exists::intro(p.1, And::right(hp))))
+    intro(k)
+    apply(Exists::elim, And::left(k))
+    intro(x, hx)
+    apply(Exists::elim, And::right(k))
+    intro(y, hy)
+    exact(Exists::intro((x, y), And::intro(hx, hy)))
+}
+
+pub proof fn prod_self_subset_prod_self<α: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>)
+    ensures subset(Set::prod(s₁, s₁), Set::prod(s₂, s₂)) <-> subset(s₁, s₂)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(x, hx)
+    exact(And::left(h((x, x), And::intro(hx, hx))))
+    intro(k)
+    intro(p, hp)
+    exact(And::intro(k(p.0, And::left(hp)), k(p.1, And::right(hp))))
+}
+
+pub proof fn prod_subset_preimage_fst<α: Type(_), β: Type(_)>(s: Set<α>, t: Set<β>)
+    ensures subset(Set::prod(s, t), Set::ofPred(α = (α, β), (|p| member(p.0, s))))
+by {
+    intro(p, hp)
+    exact(And::left(hp))
+}
+
+pub proof fn prod_subset_preimage_snd<α: Type(_), β: Type(_)>(s: Set<α>, t: Set<β>)
+    ensures subset(Set::prod(s, t), Set::ofPred(α = (α, β), (|p| member(p.1, t))))
+by {
+    intro(p, hp)
+    exact(And::right(hp))
+}
+
+pub proof fn prod_subset_prod_iff_prime<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit t: Set<β>, implicit t₁: Set<β>)
+    requires h: Set::Nonempty(Set::prod(s, t))
+    ensures subset(Set::prod(s, t), Set::prod(s₁, t₁)) <-> (subset(s, s₁) && subset(t, t₁))
+by {
+    apply(Iff::intro)
+    intro(h1)
+    apply(Exists::elim, h)
+    intro(w, hw)
+    apply(And::intro)
+    intro(x, hx)
+    exact(And::left(h1((x, w.1), And::intro(hx, And::right(hw)))))
+    intro(y, hy)
+    exact(And::right(h1((w.0, y), And::intro(And::left(hw), hy))))
+    intro(k)
+    intro(p, hp)
+    exact(And::intro(And::left(k)(p.0, And::left(hp)), And::right(k)(p.1, And::right(hp))))
+}
+
+pub proof fn prod_subset_prod_iff_left<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit s₁: Set<α>, implicit t: Set<β>)
+    requires h: Set::Nonempty(t)
+    ensures subset(Set::prod(s, t), Set::prod(s₁, t)) <-> subset(s, s₁)
+by {
+    apply(Iff::intro)
+    intro(h1)
+    apply(Exists::elim, h)
+    intro(w, hw)
+    intro(x, hx)
+    exact(And::left(h1((x, w), And::intro(hx, hw))))
+    intro(k)
+    intro(p, hp)
+    exact(And::intro(k(p.0, And::left(hp)), And::right(hp)))
+}
+
+pub proof fn prod_subset_prod_iff_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit t₁: Set<β>)
+    requires h: Set::Nonempty(s)
+    ensures subset(Set::prod(s, t), Set::prod(s, t₁)) <-> subset(t, t₁)
+by {
+    apply(Iff::intro)
+    intro(h1)
+    apply(Exists::elim, h)
+    intro(w, hw)
+    intro(y, hy)
+    exact(And::right(h1((w, y), And::intro(hw, hy))))
+    intro(k)
+    intro(p, hp)
+    exact(And::intro(And::left(hp), k(p.1, And::right(hp))))
+}
+
+pub proof fn prod_subset_prod_left<α: Type(_), β: Type(_)>(implicit s₁: Set<α>, implicit s₂: Set<α>, implicit t: Set<β>)
+    requires hs: subset(s₁, s₂)
+    ensures subset(Set::prod(s₁, t), Set::prod(s₂, t))
+by {
+    intro(p, hp)
+    exact(And::intro(hs(p.0, And::left(hp)), And::right(hp)))
+}
+
+pub proof fn prod_subset_prod_right<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t₁: Set<β>, implicit t₂: Set<β>)
+    requires ht: subset(t₁, t₂)
+    ensures subset(Set::prod(s, t₁), Set::prod(s, t₂))
+by {
+    intro(p, hp)
+    exact(And::intro(And::left(hp), ht(p.1, And::right(hp))))
+}
+
+pub mod Nonempty {
+    pub proof fn fst<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+        requires arg: Set::Nonempty(Set::prod(s, t))
+        ensures Set::Nonempty(s)
+    by {
+        apply(Exists::elim, arg)
+        intro(p, hp)
+        exact(Exists::intro(p.0, And::left(hp)))
+    }
+
+    pub proof fn snd<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+        requires arg: Set::Nonempty(Set::prod(s, t))
+        ensures Set::Nonempty(t)
+    by {
+        apply(Exists::elim, arg)
+        intro(p, hp)
+        exact(Exists::intro(p.1, And::right(hp)))
+    }
+
+    pub proof fn prod<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>)
+        requires arg: Set::Nonempty(s)
+        requires arg1: Set::Nonempty(t)
+        ensures Set::Nonempty(Set::prod(s, t))
+    by {
+        apply(Exists::elim, arg)
+        intro(x, hx)
+        apply(Exists::elim, arg1)
+        intro(y, hy)
+        exact(Exists::intro((x, y), And::intro(hx, hy)))
+    }
+}

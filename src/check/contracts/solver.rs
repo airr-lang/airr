@@ -4,6 +4,13 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Solver {
+    // Sample postconditions normally point at the declaration. Keep the
+    // concrete call site for diagnostics without changing the VC archive.
+    #[cfg(feature = "compiler")]
+    pub(super) sample_at: Option<Position>,
+    pub(super) floats: airr_proof_ir::vc::float::Model,
+    pub(super) float_domains: Vec<airr_proof_ir::vc::float::reduction::Domain>,
+    pub(super) real_method: Option<airr_proof_ir::vc::float::real::Method>,
     pub(super) labels: goals::Labels,
     pub(super) replay: Option<counterexample::Snapshot>,
     profile: bool,
@@ -12,8 +19,21 @@ pub(super) struct Solver {
     pub(super) calls: Vec<call::Use>,
     pub(super) orders: std::collections::BTreeMap<String, V>,
     pub(super) comparison: Option<order::Instance>,
+    pub(super) record_law: Option<observations::Instance>,
     pub(super) predicates: Vec<predicate::Use>,
     pub(super) lemmas: Vec<lemma::Use>,
+    pub(super) theorem: Option<lemma::Theorem>,
+    pub(super) integer_theorems: Vec<lemma::Theorem>,
+    pub(super) indexed: bool,
+    // Unsigned literal or SSA operand shifted by one SSA value. A solver owns
+    // one set of bindings, so an id cannot name a different iteration or call.
+    pub(super) shifts: HashMap<(V, usize, u32, bool), (V, Position)>,
+    pub(super) views: record::Views,
+    // Explicit integer and order proofs must have replayable evidence
+    // even if the caller permits fallback for ordinary program checks.
+    pub(super) native_steps: HashSet<usize>,
+    // Diagnostic only. Running out of optional hints never alters a VC.
+    pub(super) auto_limits: Vec<(Position, usize)>,
     // Defining module and conclusion operation of a universal lemma.
     pub(super) lemma_goal: Option<(usize, usize)>,
     pub(super) conditions: Conditions,
@@ -27,6 +47,11 @@ impl Solver {
         let track =
             cfg.vc_report || cfg.vc_trace || cfg.vc_input.is_some() || cfg.vc_output.is_some();
         Self {
+            #[cfg(feature = "compiler")]
+            sample_at: None,
+            floats: Default::default(),
+            float_domains: vec![],
+            real_method: None,
             labels: goals::Labels::default(),
             replay: None,
             profile: cfg.vc_profile,
@@ -35,8 +60,16 @@ impl Solver {
             calls: vec![],
             orders: Default::default(),
             comparison: None,
+            record_law: None,
             predicates: vec![],
             lemmas: vec![],
+            theorem: None,
+            integer_theorems: vec![],
+            indexed: false,
+            shifts: HashMap::new(),
+            views: record::Views::default(),
+            auto_limits: Vec::new(),
+            native_steps: HashSet::new(),
             lemma_goal: None,
             conditions: Conditions::default(),
             read: None,
@@ -71,6 +104,12 @@ impl Solver {
         pos: Position,
     ) -> Result<(), Diagnostic> {
         match value {
+            Term::Unit => (),
+            Term::Tuple(fields) => {
+                for field in fields {
+                    self.fresh_version(name, field, facts, pos)?;
+                }
+            }
             Term::Word(t, x) => {
                 *x = self.fresh(Sort::Int);
                 facts.push(machine::range(t, x));
@@ -80,6 +119,11 @@ impl Solver {
                 facts.push(x.between(i64::MIN, i64::MAX));
             }
             Term::Bool(x) => *x = self.fresh(Sort::Bool),
+            Term::Float(fmt, ..) => *value = self.fresh_float(*fmt, facts),
+            Term::Element(_, id) => *id = self.fresh(Sort::Int),
+            _ if let Some(shape) = value.choice() => {
+                *value = self.fresh_choice(facts, shape);
+            }
             Term::Seq(xs) => {
                 xs.data = self.fresh(Sort::Array);
                 xs.counts = xs.data.counts(&xs.len);
@@ -112,12 +156,26 @@ impl Solver {
         }
     }
     pub fn share_sequence(&mut self, seq: &mut Seq) {
+        if self.indexed {
+            return;
+        }
         self.conditions.define(&mut seq.data, Sort::Array);
         self.conditions.define(&mut seq.counts, Sort::Array);
     }
     pub fn share(&mut self, term: &mut Term) {
+        // A global definition cannot depend on a locally bound index.
+        if self.indexed {
+            return;
+        }
         match term {
             Term::Seq(seq) => self.share_sequence(seq),
+            Term::Float(_, rank, bits) => {
+                for x in [rank, bits] {
+                    if matches!(x.node(), airr_proof_ir::vc::Node::If(..)) {
+                        self.conditions.define(x, Sort::Int);
+                    }
+                }
+            }
             Term::Int(x) | Term::Word(_, x) | Term::Element(_, x) => {
                 self.conditions.define(x, Sort::Int)
             }
@@ -136,6 +194,14 @@ impl Solver {
         }
         self.conditions
             .push(pos.line, pos.column, kind, &state.facts, goal);
+        if kind != airr_proof_ir::vc::float::DECIDE {
+            self.conditions.goals[id]
+                .facts
+                .extend_from_slice(&self.views.ranges);
+            self.conditions.goals[id]
+                .facts
+                .extend_from_slice(&self.floats.facts);
+        }
         if let Some(t) = started {
             self.emit_ns += t.elapsed().as_nanos() as u64;
         }
@@ -161,20 +227,29 @@ impl Solver {
         state.assume(goal, Some(origin));
     }
     pub fn check(
-        self,
+        mut self,
         project: &crate::modules::Project<'_>,
         owner: usize,
         f: &Function<'_>,
         caller: Option<Call<'_>>,
     ) -> Result<Option<read::EntryRead>, Diagnostic> {
+        let limits = std::mem::take(&mut self.auto_limits);
         project
             .contracts
             .borrow_mut()
             .check(project, owner, f, caller, self)
+            .map_err(|mut diagnostic| {
+                if let Some((_, n)) = limits.iter().find(|(pos, _)| *pos == diagnostic.pos) {
+                    diagnostic
+                        .message
+                        .push_str(&format!("\n  auto search attempt limit reached ({n})"));
+                }
+                diagnostic
+            })
     }
     pub(super) fn z3(
         conditions: &Conditions,
-        body: Option<(&Solver, &Function<'_>)>,
+        body: Option<(&Solver, Option<&Function<'_>>)>,
         name: &str,
         pending: &[usize],
     ) -> Result<(), Diagnostic> {
@@ -189,13 +264,16 @@ impl Solver {
                 column: goal.column,
             }
         };
-        let fail = |reason: &str| {
-            error(
-                position(first),
-                format!("{name}: verification unavailable ({reason})"),
-            )
-            .with_proof_state(goals::state(conditions, host, &conditions.goals[first]))
+        let failed_goal = |id: usize, reason: &str| {
+            let goal = &conditions.goals[id];
+            let mut why = format!("{name}: cannot prove {}{reason}", goal.kind);
+            if let Some(example) = counterexample::find(body, goal) {
+                why.push_str(&format!("\n  counterexample: {example}"));
+            }
+            error(position(id), why).with_proof_state(goals::state(conditions, host, goal))
         };
+        let fail =
+            |reason: &str| failed_goal(first, &format!(" (verification unavailable: {reason})"));
         let input = conditions.smt(pending).map_err(|e| fail(&e.to_string()))?;
         let output = run_z3(&input).map_err(|e| fail(&format!("z3: {e}")))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -212,13 +290,7 @@ impl Solver {
             };
             match lines.next() {
                 Some("unsat") => (),
-                Some("sat") => {
-                    let mut why = format!("{name}: cannot prove {kind}");
-                    if let Some(example) = counterexample::find(body, &conditions.goals[id]) {
-                        why.push_str(&format!("\n  counterexample: {example}"));
-                    }
-                    return Err(unresolved(why));
-                }
+                Some("sat") => return Err(failed_goal(id, "")),
                 Some(reason) => {
                     return Err(unresolved(format!("{name}: {kind} unresolved ({reason})")));
                 }

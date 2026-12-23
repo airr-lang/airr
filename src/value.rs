@@ -1,4 +1,6 @@
 mod format;
+#[cfg(feature = "frontend")]
+pub(crate) use format::LimitedText;
 pub use format::{FormatPiece, FormatPlan, FormatSpec, PrintMacro};
 mod hash;
 mod proof;
@@ -1163,6 +1165,10 @@ impl Ty {
         matches!(self, Self::I64 | Self::F64)
     }
 
+    pub(crate) fn is_float(&self) -> bool {
+        matches!(self, Self::F64 | Self::RustNumber(RustNumber::F32))
+    }
+
     // Rust casts include host primitives that do not participate in AirR's
     // implicit arithmetic promotions or machine-integer proofs.
     pub(crate) fn primitive_number(&self) -> bool {
@@ -1360,6 +1366,7 @@ impl Ty {
     pub(crate) fn unsigned_bits(&self) -> Option<u32> {
         Some(match self {
             Self::U8 => 8,
+            Self::RustNumber(RustNumber::U16) => 16,
             Self::Usize => usize::BITS,
             Self::RustNumber(RustNumber::U64) => 64,
             Self::RustNumber(RustNumber::U32) => 32,
@@ -1379,6 +1386,7 @@ impl Ty {
     pub(crate) fn shift_message(&self) -> &'static str {
         match self {
             Self::U8 => "u8 shift count must be between 0 and 7",
+            Self::RustNumber(RustNumber::U16) => "u16 shift count must be between 0 and 15",
             Self::RustNumber(RustNumber::U32) => "u32 shift count must be between 0 and 31",
             Self::RustNumber(RustNumber::U64) => "u64 shift count must be between 0 and 63",
             Self::Usize if usize::BITS == 32 => "usize shift count must be between 0 and 31",
@@ -1392,6 +1400,7 @@ impl Ty {
         match self {
             Self::Usize => "result outside usize range",
             Self::U8 => "result outside u8 range",
+            Self::RustNumber(RustNumber::U16) => "result outside u16 range",
             Self::RustNumber(RustNumber::U32) => "result outside u32 range",
             Self::RustNumber(RustNumber::U64) => "result outside u64 range",
             _ => "result outside i64 range",
@@ -1404,6 +1413,7 @@ impl Value {
     pub(crate) fn unsigned(&self) -> Option<u64> {
         Some(match self {
             Self::U8(n) => u64::from(*n),
+            Self::U16(n) => u64::from(*n),
             Self::U32(n) => u64::from(*n),
             Self::U64(n) => *n,
             Self::Usize(n) => *n as u64,
@@ -1553,7 +1563,7 @@ impl fmt::Display for Value {
             Self::I64(n) => write!(f, "{n}"),
             Self::I32(n) => write!(f, "{n}"),
             Self::Usize(n) => write!(f, "{n}"),
-            Self::F64(bits) => write!(f, "{}", crate::host_std::FloatText(f64::from_bits(*bits))),
+            Self::F64(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
             Self::Bool(b) => write!(f, "{b}"),
             Self::String(s) => write!(f, "{s:?}"),
             Self::Null => f.write_str("NULL"),
@@ -2101,7 +2111,9 @@ impl Operator {
             }
             (Format(plan) | PrintFormatted(_, plan), inputs)
                 if plan.specs().count() == inputs.len()
-                    && plan.specs().zip(inputs).all(|(s, t)| s.accepts(t)) =>
+                    && plan.specs().zip(inputs).all(|(s, t)| {
+                        s.accepts(t) || matches!(self, Format(_)) && s.diagnostic_value(t)
+                    }) =>
             {
                 Ok(if matches!(self, PrintFormatted(..)) {
                     Ty::Null
@@ -2165,7 +2177,7 @@ impl Operator {
                 .ok_or_else(|| format!("{} has no field {name}", record.0.name)),
             (Print, [a]) => Ok(a.clone()),
             (Assert, [Ty::Bool]) => Ok(Ty::Null),
-            (IsNan | IsFinite, [a]) if a.numeric() => Ok(Ty::Bool),
+            (IsNan | IsFinite, [a]) if *a == Ty::I64 || a.is_float() => Ok(Ty::Bool),
             (AssertAbsDiffEq | AssertRelativeEq, [_, _, _]) | (AssertRelativeEq, [_, _, _, _])
                 if inputs.iter().all(Ty::numeric) =>
             {
@@ -2237,7 +2249,10 @@ impl Operator {
             }
             (Lt | Le | Gt | Ge, [Ty::RustNumber(a),Ty::RustNumber(b)]) if a==b => Ok(Ty::Bool),
             (Lt | Le | Gt | Ge, [Ty::Usize, Ty::Usize]) => Ok(Ty::Bool),
-            (Neg | Pos, [a]) if a.numeric() => Ok(a.clone()),
+            (Neg | Pos, [a]) if *a == Ty::I64 || a.is_float() => Ok(a.clone()),
+            // Same-width arithmetic rounds at the declared precision. Do
+            // not add f32 to the i64/f64 implicit promotion rules below.
+            (Add | Sub | Mul | Div, [a, b]) if a == b && a.is_float() => Ok(a.clone()),
             (Div, [Ty::I64, Ty::F64] | [Ty::F64, Ty::I64]) => Err(
                 "division requires two i64 or two f64 operands. Use as_f64 for a floating quotient"
                     .into(),

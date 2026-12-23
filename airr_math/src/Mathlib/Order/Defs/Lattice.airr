@@ -1,0 +1,280 @@
+use crate::Init::Core::eq_comm
+use crate::Init::SimpLemmas::and_assoc
+use crate::Mathlib::Order::Defs::PartialOrder::{eq_of_forall_ge_iff, eq_of_forall_le_iff}
+
+pub proof fn le_inf<α: Type(_)>(instance inst: SemilatticeInf<α>, implicit c a b: α)
+    requires arg: c ≤ a
+    requires arg1: c ≤ b
+    ensures c ≤ a ⊓ b
+by { exact(SemilatticeInf::le_inf(inst, c, a, b, arg, arg1)) }
+
+pub proof fn le_inf_iff<α: Type(_)>(instance inst: SemilatticeInf<α>, implicit c a b: α)
+    ensures c ≤ a ⊓ b <-> (c ≤ a && c ≤ b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(le_trans(h, inf_le_left), le_trans(h, inf_le_right)))
+    intro(hs)
+    exact(le_inf(And::left(hs), And::right(hs)))
+}
+
+#[to_dual(inf_le_left)]
+pub proof fn le_sup_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures a ≤ a ⊔ b
+by { exact(SemilatticeSup::le_sup_left(inst, a, b)) }
+
+#[to_dual(inf_le_right)]
+pub proof fn le_sup_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures b ≤ a ⊔ b
+by { exact(SemilatticeSup::le_sup_right(inst, a, b)) }
+
+pub proof fn sup_le<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    requires arg: a ≤ c
+    requires arg1: b ≤ c
+    ensures a ⊔ b ≤ c
+by { exact(SemilatticeSup::sup_le(inst, a, b, c, arg, arg1)) }
+
+pub proof fn sup_le_iff<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    ensures a ⊔ b ≤ c <-> (a ≤ c && b ≤ c)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::intro(le_trans(le_sup_left, h), le_trans(le_sup_right, h)))
+    intro(hs)
+    exact(sup_le(And::left(hs), And::right(hs)))
+}
+
+#[to_dual(inf_eq_right)]
+pub proof fn sup_eq_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures (a ⊔ b == b) <-> a ≤ b
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm())
+    exact(le_sup_left)
+    intro(h1)
+    exact(le_antisymm(sup_le(h1, le_rfl), le_sup_right))
+}
+
+#[to_dual(inf_of_le_right)]
+pub proof fn sup_of_le_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires arg: a ≤ b
+    ensures a ⊔ b == b
+by { exact(Iff::mpr(sup_eq_right, arg)) }
+
+#[to_dual(inf_eq_left)]
+pub proof fn sup_eq_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures (a ⊔ b == a) <-> b ≤ a
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h.symm())
+    exact(le_sup_right)
+    intro(h1)
+    exact(le_antisymm(sup_le(le_rfl, h1), le_sup_left))
+}
+
+#[to_dual(inf_of_le_left)]
+pub proof fn sup_of_le_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires arg: b ≤ a
+    ensures a ⊔ b == a
+by { exact(Iff::mpr(sup_eq_left, arg)) }
+
+pub proof fn inf_le_inf_left<α: Type(_)>(instance inst: SemilatticeInf<α>, implicit a b: α, c: α)
+    requires h₁: b ≤ a
+    ensures c ⊓ b ≤ c ⊓ a
+by { exact(inf_le_inf(le_rfl, h₁)) }
+
+pub proof fn inf_le_inf_right<α: Type(_)>(instance inst: SemilatticeInf<α>, implicit a b: α, c: α)
+    requires h₁: b ≤ a
+    ensures b ⊓ c ≤ a ⊓ c
+by { exact(inf_le_inf(h₁, le_rfl)) }
+
+pub proof fn inf_le_sup<α: Type(_)>(instance inst: Lattice<α>, implicit a b: α)
+    ensures a ⊓ b ≤ a ⊔ b
+by { exact(le_trans(inf_le_left, le_sup_left)) }
+
+pub proof fn inf_left_le_sup_left<α: Type(_)>(instance inst: Lattice<α>, implicit a b c: α)
+    ensures a ⊓ b ≤ c ⊔ b
+by { exact(le_trans(inf_le_right, le_sup_right)) }
+
+#[to_dual(inf_right_le_sup_left)]
+pub proof fn inf_left_le_sup_right<α: Type(_)>(instance inst: Lattice<α>, implicit a b c: α)
+    ensures a ⊓ b ≤ b ⊔ c
+by { exact(le_trans(inf_le_right, le_sup_left)) }
+
+pub proof fn inf_right_le_sup_right<α: Type(_)>(instance inst: Lattice<α>, implicit a b c: α)
+    ensures b ⊓ a ≤ b ⊔ c
+by { exact(le_trans(inf_le_left, le_sup_left)) }
+
+#[to_dual(sup_inf_self)]
+pub proof fn inf_sup_self<α: Type(_)>(instance inst: Lattice<α>, implicit a b: α)
+    ensures a ⊓ (a ⊔ b) == a
+by { exact(inf_of_le_left(le_sup_left)) }
+
+#[to_dual(le_of_inf_eq_prime)]
+pub proof fn le_of_sup_eq<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires arg: a ⊔ b == b
+    ensures a ≤ b
+by { exact(Iff::mp(sup_eq_right, arg)) }
+
+#[to_dual(le_of_inf_eq)]
+pub proof fn le_of_sup_eq_prime<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires arg: a ⊔ b == a
+    ensures b ≤ a
+by { exact(Iff::mp(sup_eq_left, arg)) }
+
+#[to_dual(inf_le_of_left_le)]
+pub proof fn le_sup_of_le_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    requires h: c ≤ a
+    ensures c ≤ a ⊔ b
+by { exact(le_trans(h, le_sup_left)) }
+
+#[to_dual(inf_le_of_right_le)]
+pub proof fn le_sup_of_le_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    requires h: c ≤ b
+    ensures c ≤ a ⊔ b
+by { exact(le_trans(h, le_sup_right)) }
+
+#[to_dual(left_eq_inf)]
+pub proof fn left_eq_sup<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures (a == a ⊔ b) <-> b ≤ a
+by { exact(Iff::trans(eq_comm, sup_eq_left)) }
+
+#[to_dual(inf_lt_of_left_lt)]
+pub proof fn lt_sup_of_lt_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    requires h: c < a
+    ensures c < a ⊔ b
+by { exact(lt_of_lt_of_le(h, le_sup_left)) }
+
+#[to_dual(inf_lt_of_right_lt)]
+pub proof fn lt_sup_of_lt_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c: α)
+    requires h: c < b
+    ensures c < a ⊔ b
+by { exact(lt_of_lt_of_le(h, le_sup_right)) }
+
+#[to_dual(right_eq_inf)]
+pub proof fn right_eq_sup<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    ensures (b == a ⊔ b) <-> a ≤ b
+by { exact(Iff::trans(eq_comm, sup_eq_right)) }
+
+#[to_dual(inf_assoc)]
+pub proof fn sup_assoc<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ b ⊔ c == a ⊔ (b ⊔ c)
+by {
+    apply(eq_of_forall_ge_iff)
+    intro(x)
+    simp_only(sup_le_iff)
+    rw(and_assoc)
+}
+
+#[to_dual(inf_comm)]
+pub proof fn sup_comm<α: Type(_)>(instance inst: SemilatticeSup<α>, a b: α)
+    ensures a ⊔ b == b ⊔ a
+by {
+    exact(le_antisymm(sup_le(le_sup_right, le_sup_left), sup_le(le_sup_right, le_sup_left)))
+}
+
+#[to_dual(inf_eq_iff_sup_eq)]
+pub proof fn sup_eq_iff_inf_eq<α: Type(_)>(instance inst: Lattice<α>, implicit a b: α)
+    ensures (a ⊔ b == b) <-> (a ⊓ b == a)
+by { rw(sup_eq_right, inf_eq_left.symm()) }
+
+#[to_dual(inf_idem)]
+pub proof fn sup_idem<α: Type(_)>(instance inst: SemilatticeSup<α>, a: α)
+    ensures a ⊔ a == a
+by { exact(sup_of_le_left(le_rfl)) }
+
+#[to_dual(inf_le_inf)]
+pub proof fn sup_le_sup<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b c d: α)
+    requires h₁: a ≤ b
+    requires h₂: c ≤ d
+    ensures a ⊔ c ≤ b ⊔ d
+by { exact(sup_le(le_sup_of_le_left(h₁), le_sup_of_le_right(h₂))) }
+
+pub proof fn sup_le_sup_left<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires h₁: a ≤ b
+    ensures forall |c: α| c ⊔ a ≤ c ⊔ b
+by {
+    intro(c)
+    exact(sup_le_sup(le_rfl, h₁))
+}
+
+#[to_dual(le_inf_sup)]
+pub proof fn sup_inf_le<α: Type(_)>(instance inst: Lattice<α>, implicit a b c: α)
+    ensures a ⊔ b ⊓ c ≤ (a ⊔ b) ⊓ (a ⊔ c)
+by {
+    apply(le_inf)
+    exact(sup_le_sup(le_rfl, inf_le_left))
+    exact(sup_le_sup(le_rfl, inf_le_right))
+}
+
+pub proof fn sup_le_inf<α: Type(_)>(instance inst: Lattice<α>, implicit a b: α)
+    ensures a ⊔ b ≤ a ⊓ b <-> (a == b)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(le_trans(le_sup_left, le_trans(h, inf_le_right)),
+                      le_trans(le_sup_right, le_trans(h, inf_le_left))))
+    intro(h1)
+    rw(h1, sup_idem, inf_idem)
+    exact(le_rfl)
+}
+
+pub proof fn sup_le_sup_right<α: Type(_)>(instance inst: SemilatticeSup<α>, implicit a b: α)
+    requires h₁: a ≤ b
+    ensures forall |c: α| a ⊔ c ≤ b ⊔ c
+by {
+    intro(c)
+    exact(sup_le_sup(h₁, le_rfl))
+}
+
+#[to_dual(inf_left_comm)]
+pub proof fn sup_left_comm<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ (b ⊔ c) == b ⊔ (a ⊔ c)
+by { rw(sup_assoc.symm(), sup_assoc.symm(), sup_comm(inst, a)) }
+
+#[to_dual(inf_left_idem)]
+pub proof fn sup_left_idem<α: Type(_)>(instance inst: SemilatticeSup<α>, a b: α)
+    ensures a ⊔ (a ⊔ b) == a ⊔ b
+by { exact(sup_of_le_right(le_sup_left)) }
+
+#[to_dual(inf_left_right_swap)]
+pub proof fn sup_left_right_swap<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ b ⊔ c == c ⊔ b ⊔ a
+by { rw(sup_comm, sup_comm(inst, a), sup_assoc) }
+
+#[to_dual(inf_right_comm)]
+pub proof fn sup_right_comm<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ b ⊔ c == a ⊔ c ⊔ b
+by { rw(sup_assoc, sup_assoc, sup_comm(inst, b)) }
+
+#[to_dual(inf_right_idem)]
+pub proof fn sup_right_idem<α: Type(_)>(instance inst: SemilatticeSup<α>, a b: α)
+    ensures a ⊔ b ⊔ b == a ⊔ b
+by { exact(sup_of_le_left(le_sup_right)) }
+
+#[to_dual(inf_rotate)]
+pub proof fn sup_rotate<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ b ⊔ c == b ⊔ c ⊔ a
+by { rw(sup_assoc, sup_comm) }
+
+#[to_dual(inf_rotate_prime)]
+pub proof fn sup_rotate_prime<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ (b ⊔ c) == b ⊔ (c ⊔ a)
+by { rw(sup_comm, sup_assoc) }
+
+#[to_dual(inf_inf_inf_comm)]
+pub proof fn sup_sup_sup_comm<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c d: α)
+    ensures a ⊔ b ⊔ (c ⊔ d) == a ⊔ c ⊔ (b ⊔ d)
+by { rw(sup_assoc, sup_left_comm(inst, b), sup_assoc.symm()) }
+
+#[to_dual(inf_inf_distrib_left)]
+pub proof fn sup_sup_distrib_left<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ (b ⊔ c) == a ⊔ b ⊔ (a ⊔ c)
+by { rw(sup_sup_sup_comm, sup_idem) }
+
+#[to_dual(inf_inf_distrib_right)]
+pub proof fn sup_sup_distrib_right<α: Type(_)>(instance inst: SemilatticeSup<α>, a b c: α)
+    ensures a ⊔ b ⊔ c == a ⊔ c ⊔ (b ⊔ c)
+by { rw(sup_sup_sup_comm, sup_idem) }

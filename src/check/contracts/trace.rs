@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) enum Origin {
     Precondition { kind: &'static str, slot: usize },
     Goal(usize),
+    IntegerTheorem(usize),
     Postcondition { call: usize, slot: usize },
     Invariant(usize),
 }
@@ -116,6 +117,7 @@ impl Unit {
                 json!({"fact":fact,"precondition":{"kind":kind,"slot":slot}})
             }
             Origin::Goal(id) => json!({"fact":fact,"operation":id,"source":self.sources[id]}),
+            Origin::IntegerTheorem(id) => json!({"fact":fact,"integer_theorem":id}),
             Origin::Postcondition { call, slot } => {
                 json!({"fact":fact,"postcondition":{"call":call,"slot":slot}})
             }
@@ -133,7 +135,11 @@ impl Unit {
 
     pub fn report(&self, unit: usize) {
         let t = &self.target;
-        let role = if self.plan.is_none() {
+        let role = if !t["struct"].is_null() {
+            "struct invariant"
+        } else if !t["record_law"].is_null() {
+            "trait law"
+        } else if self.plan.is_none() {
             "device"
         } else if !t["comparison"].is_null() {
             "comparison"

@@ -6,9 +6,15 @@ edition = "2024"
 use std::{env, io, path::Path, process::Command};
 
 fn wasm(ts: bool) -> io::Result<()> {
-    // The Pages editor imports preview_ts. Standalone bindings opt in with --ts.
+    // Pages loads the math sources separately. Standalone bindings stay self-contained.
     let website = Path::new("playground/package.json").try_exists()?;
-    let features = if website || ts { "wasm,ts" } else { "wasm" };
+    let features = if website {
+        "web-packages"
+    } else if ts {
+        "wasm,ts"
+    } else {
+        "wasm"
+    };
     let status = Command::new("cargo")
         .args([
             "+nightly-2026-12-13",
@@ -69,7 +75,10 @@ fn wasm(ts: bool) -> io::Result<()> {
         }
         Ok(())
     };
-    if !Path::new("playground/node_modules/.bin/vite").try_exists()? {
+    if !Path::new("playground/node_modules/.bin/vite").try_exists()?
+        || !Path::new("playground/node_modules/@codemirror/lang-cpp/package.json").try_exists()?
+        || !Path::new("playground/node_modules/fzstd/package.json").try_exists()?
+    {
         npm(&["ci", "--no-audit", "--no-fund"])?;
     }
     npm(&["run", "build"])
@@ -80,23 +89,28 @@ fn main() -> io::Result<()> {
     let mut lsp = true;
     let mut query = true;
     let mut ts = false;
+    let mut native = Vec::new();
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "--no-lsp" if lsp => lsp = false,
             "--no-query" if query => query = false,
             "--ts" if !ts => ts = true,
+            "--cpp" if !native.contains(&"cpp") => native.push("cpp"),
             "core" | "cuda" | "pjrt" | "full" | "mlir" | "wasm" if profile.is_none() => {
                 profile = Some(arg)
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full|wasm] [--ts] [--no-lsp] [--no-query]",
+                    "usage: tools/build-airr.rs [core|cuda|pjrt|mlir|full|wasm] [--ts] [--cpp] [--no-lsp] [--no-query]",
                 ));
             }
         }
     }
     let profile = profile.as_deref().unwrap_or("core");
     if profile == "wasm" {
+        if let Some(feature) = native.first() {
+            return Err(io::Error::other(format!("--{feature} requires a native compiler profile")));
+        }
         return wasm(ts);
     }
     let mut features = profile.to_owned();
@@ -104,10 +118,14 @@ fn main() -> io::Result<()> {
         features.push_str(",ts");
     }
     if lsp {
-        features.push_str(",lsp");
+        native.push("lsp");
     }
     if query {
-        features.push_str(",query");
+        native.push("query");
+    }
+    for feature in native {
+        features.push(',');
+        features.push_str(feature);
     }
     let mut cargo = Command::new("cargo");
     let prefix = Path::new("target/airr-deps/llvm");

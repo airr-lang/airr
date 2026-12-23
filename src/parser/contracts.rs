@@ -6,11 +6,53 @@ use std::collections::HashMap;
 
 pub(crate) type Nodes<'a> = Vec<(Expr<'a>, Position)>;
 
+pub(crate) enum ContractStep<'a> {
+    Unfold(String, Position),
+    Intro(&'a str, Position),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContractTactic {
+    Default,
+    Native,
+    Arithmetic(&'static str, Position),
+    FloatDecide,
+    Interval,
+    Roundoff,
+}
+
+impl ContractTactic {
+    pub(crate) fn is_float(&self) -> bool {
+        matches!(self, Self::FloatDecide | Self::Interval | Self::Roundoff)
+    }
+
+    fn from_name(name: &str) -> Self {
+        match name {
+            "omega" | "grind" => Self::Native,
+            "float_decide" => Self::FloatDecide,
+            "interval" => Self::Interval,
+            "roundoff" => Self::Roundoff,
+            _ => Self::Default,
+        }
+    }
+}
+
 pub(crate) struct Clause<'a> {
+    pub steps: Vec<ContractStep<'a>>,
+    pub tactic: ContractTactic,
     pub pos: Position,
     pub quantifier: Option<(&'a str, Nodes<'a>)>,
     pub goal: Nodes<'a>,
     pub apply: Option<Application<'a>>,
+    pub search: Option<Box<ContractSearch<'a>>>,
+}
+
+pub(crate) struct ContractSearch<'a> {
+    pub pos: Position,
+    pub automatic: bool,
+    pub max_attempts: usize,
+    pub sets: Vec<&'a str>,
+    pub rules: Vec<Application<'a>>,
 }
 
 pub(crate) struct Application<'a> {
@@ -19,8 +61,24 @@ pub(crate) struct Application<'a> {
     pub arguments: Vec<(&'a str, Nodes<'a>)>,
 }
 
+pub(crate) enum ExactArg<'a> {
+    Value(Nodes<'a>),
+    Premise(usize),
+}
+
+pub(crate) struct Exact<'a> {
+    pub name: String,
+    pub pos: Position,
+    pub arguments: Vec<ExactArg<'a>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Contract<'a> {
+    pub work: Option<u32>,
+    pub samples: Vec<super::samples::Row>,
+    pub progress: Vec<super::samples::Progress>,
+    pub exact: Option<Box<Exact<'a>>>,
+    pub search_rules: Vec<SearchRule<'a>>,
     // Byte range between the parsed braces, excluding both delimiters.
     pub body_span: Option<std::ops::Range<usize>>,
     pub resources: Option<Box<resources::Resources<'a>>>,
@@ -49,6 +107,47 @@ impl Contract<'_> {
 }
 
 impl<'a> Grammar<'_, 'a> {
+    // A model is an expression over the snapshot's fields, never a call
+    // back into the model, a user predicate, or an executable method.
+    pub(super) fn sequence_model(&mut self) -> Result<Nodes<'a>, ParseError> {
+        let mut nodes = vec![];
+        self.expression(&mut nodes, 0, 0)?;
+        for (expr, _) in &nodes {
+            match expr {
+                Expr::Name(n) if n == "self" => (),
+                Expr::Field(_)
+                | Expr::Number { .. }
+                | Expr::IndexBase(_)
+                | Expr::Index { range: true }
+                | Expr::ArgumentValue(_)
+                | Expr::Binary(Operator::Add | Operator::Sub)
+                | Expr::Unary(Operator::Neg) => (),
+                Expr::Method {
+                    name: "len",
+                    arguments,
+                    types,
+                    field_first: false,
+                    ..
+                } if arguments.is_empty() && types.is_empty() => (),
+                Expr::Callee {
+                    name,
+                    dotted: false,
+                }
+                | Expr::Call {
+                    name,
+                    dotted: false,
+                    ..
+                } if name.as_ref() == "concat" => (),
+                _ => {
+                    return Err(
+                        self.error("expected a sequence model over fields, slices or concat")
+                    );
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
     pub(super) fn at_iff(&self) -> bool {
         let token = self.current();
         token.text == "<"
@@ -87,20 +186,27 @@ impl<'a> Grammar<'_, 'a> {
         Ok(())
     }
 
-    fn clause(&mut self) -> Result<Clause<'a>, ParseError> {
+    pub(super) fn index_domain(
+        &mut self,
+        depth: usize,
+    ) -> Result<(&'a str, Nodes<'a>), ParseError> {
+        self.open();
+        let var = self.identifier()?.text;
+        self.require("in", "expected 'in' after index")?;
+        let mut domain = vec![];
+        self.expression(&mut domain, 0, depth)?;
+        self.require(":", "expected ':' after index domain")?;
+        Ok((var, domain))
+    }
+
+    pub(super) fn clause(&mut self) -> Result<Clause<'a>, ParseError> {
         self.newlines();
         let pos = self.current().pos;
         let quantifier = if self.eat("forall") {
             if self.current().text != "(" {
                 return Err(self.error("expected '(' after forall"));
             }
-            self.open();
-            let var = self.identifier()?.text;
-            self.require("in", "expected 'in' after index")?;
-            let mut domain = vec![];
-            self.expression(&mut domain, 0, 0)?;
-            self.require(":", "expected ':' after index domain")?;
-            Some((var, domain))
+            Some(self.index_domain(0)?)
         } else {
             None
         };
@@ -112,10 +218,13 @@ impl<'a> Grammar<'_, 'a> {
             self.close()?;
         }
         Ok(Clause {
+            steps: vec![],
+            tactic: ContractTactic::Default,
             pos,
             quantifier,
             goal,
             apply: None,
+            search: None,
         })
     }
 
@@ -165,25 +274,63 @@ impl<'a> Grammar<'_, 'a> {
         Ok(body)
     }
 
-    fn specification(&mut self, f: &mut Function<'a>) -> Result<Contract<'a>, ParseError> {
-        let mut c = self.contract_parameters(f)?;
-        self.newlines();
-        while matches!(self.current().text, "requires" | "ensures") {
+    // A trait signature may end at the newline before its next member.
+    pub(super) fn contract_clauses(&mut self, c: &mut Contract<'a>) -> Result<(), ParseError> {
+        self.clauses(c, None)
+    }
+
+    fn clauses(
+        &mut self,
+        c: &mut Contract<'a>,
+        mut labels: Option<&mut HashMap<&'a str, usize>>,
+    ) -> Result<(), ParseError> {
+        loop {
+            let end = self.rest;
+            self.newlines();
+            if !matches!(self.current().text, "requires" | "ensures") {
+                self.rest = end;
+                return Ok(());
+            }
             let pre = self.current().text == "requires";
             self.advance();
+            if pre
+                && let Some(names) = labels.as_mut()
+                && self.rest.get(1).is_some_and(|t| t.text == ":")
+            {
+                let name = self.identifier()?;
+                if names.insert(name.text, c.requires.len()).is_some() {
+                    return Err(self.error("duplicate lemma premise"));
+                }
+                self.advance();
+            }
             let condition = self.clause()?;
             if pre {
                 c.requires.push(condition);
             } else {
                 c.ensures.push(condition);
             }
-            self.newlines();
         }
+    }
+
+    fn specification(&mut self, f: &mut Function<'a>) -> Result<Contract<'a>, ParseError> {
+        let mut c = self.contract_parameters(f)?;
+        self.contract_clauses(&mut c)?;
+        self.newlines();
         Ok(c)
     }
 
     pub(super) fn lemma_body(&mut self, f: &mut Function<'a>) -> Result<(), ParseError> {
-        f.contract = self.specification(f)?;
+        f.contract = self.contract_parameters(f)?;
+        let mut labels = HashMap::new();
+        self.clauses(&mut f.contract, Some(&mut labels))?;
+        self.newlines();
+        if f.parameters.iter().any(|p| labels.contains_key(p.name))
+            || f.contract
+                .implicit
+                .is_some_and(|(n, _)| labels.contains_key(n))
+        {
+            return Err(self.error("lemma premise shadows a parameter"));
+        }
         if f.returns.is_some()
             || f.raises.is_some()
             || f.infer_raises
@@ -191,7 +338,91 @@ impl<'a> Grammar<'_, 'a> {
         {
             return Err(self.error("expected a pure lemma with one ensures clause"));
         }
-        self.auto_proof()
+        self.require("by", "expected by after lemma specification")?;
+        let open = self.current().start;
+        self.require("{", "expected '{' after by")?;
+        self.newlines();
+        f.contract.progress = self.leading_progress()?;
+        let clause = &mut f.contract.ensures[0];
+        self.contract_steps(clause)?;
+        let tactic = self.current();
+        if !matches!(tactic.text, "auto" | "omega" | "grind")
+            && !(matches!(
+                tactic.text,
+                "apply" | "exact" | "float_decide" | "interval" | "roundoff"
+            ) && clause.steps.is_empty())
+        {
+            return Err(self.error(
+                "expected auto(), omega(), grind(), float_decide(), interval(), roundoff(), apply(...) or exact(...)",
+            ));
+        }
+        clause.tactic = ContractTactic::from_name(tactic.text);
+        self.advance();
+        self.require("(", "expected '('")?;
+        if tactic.text == "apply" {
+            clause.apply = Some(self.lemma_application(tactic.pos)?);
+        } else if tactic.text == "exact" {
+            f.contract.exact = Some(self.exact_application(tactic.pos, &labels)?);
+        }
+        self.require(")", "expected ')'")?;
+        self.newlines();
+        f.contract.body_span = Some(open + 1..self.current().start);
+        self.require("}", "expected '}' after lemma proof")
+    }
+
+    fn exact_application(
+        &mut self,
+        pos: Position,
+        labels: &HashMap<&str, usize>,
+    ) -> Result<Box<Exact<'a>>, ParseError> {
+        let name = self.path(false)?.join("::");
+        self.require("(", "expected a theorem application in exact")?;
+        let mut arguments = vec![];
+        self.newlines();
+        while self.current().text != ")" {
+            let mut value = vec![];
+            self.expression(&mut value, 0, 0)?;
+            arguments.push(match value.as_slice() {
+                [(Expr::Name(n), _)] if labels.contains_key(n.as_str()) => {
+                    ExactArg::Premise(labels[n.as_str()])
+                }
+                _ => ExactArg::Value(value),
+            });
+            self.newlines();
+            if !self.eat(",") {
+                break;
+            }
+            self.newlines();
+        }
+        self.require(")", "expected a value or named premise in exact")?;
+        Ok(Box::new(Exact {
+            name,
+            pos,
+            arguments,
+        }))
+    }
+
+    fn contract_steps(&mut self, clause: &mut Clause<'a>) -> Result<(), ParseError> {
+        while matches!(self.current().text, "unfold" | "intro") {
+            let action = self.current();
+            self.advance();
+            self.require("(", "expected '('")?;
+            loop {
+                let pos = self.current().pos;
+                clause.steps.push(if action.text == "unfold" {
+                    ContractStep::Unfold(self.path(false)?.join("::"), pos)
+                } else {
+                    ContractStep::Intro(self.identifier()?.text, pos)
+                });
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.require(")", "expected ')'")?;
+            self.eat(";");
+            self.newlines();
+        }
+        Ok(())
     }
 
     pub(super) fn law_specification(&mut self, f: &mut Function<'a>) -> Result<(), ParseError> {
@@ -212,12 +443,19 @@ impl<'a> Grammar<'_, 'a> {
         Ok(())
     }
 
-    pub(super) fn auto_proof(&mut self) -> Result<(), ParseError> {
+    pub(super) fn impl_proof(&mut self, law: &mut Function<'a>) -> Result<(), ParseError> {
         self.require("by", "expected by after lemma specification")?;
         self.require("{", "expected '{' after by")?;
         self.newlines();
-        self.require("auto", "expected auto() to prove the lemma")?;
+        let pos = self.current().pos;
+        let exact = self.eat("exact");
+        if !exact {
+            self.require("auto", "expected auto() or exact(...) to prove the law")?;
+        }
         self.require("(", "expected '('")?;
+        if exact {
+            law.contract.exact = Some(self.exact_application(pos, &HashMap::new())?);
+        }
         self.require(")", "expected ')'")?;
         self.newlines();
         self.require("}", "expected '}' after lemma proof")
@@ -237,6 +475,14 @@ impl<'a> Grammar<'_, 'a> {
             contract.resources = self.resources(&mut f.no_alloc)?.map(Box::new);
         }
         self.newlines();
+        self.body_with_contract(f, contract)
+    }
+
+    pub(super) fn body_with_contract(
+        &mut self,
+        f: &mut Function<'a>,
+        contract: Contract<'a>,
+    ) -> Result<(), ParseError> {
         let tokens = self.rest;
         self.contract = Some(contract);
         f.body = self.body()?;
@@ -288,26 +534,50 @@ impl<'a> Grammar<'_, 'a> {
             self.require("by", "expected by")?;
             self.require("{", "expected '{' after by")?;
             self.newlines();
+            self.contract_steps(&mut clause)?;
+            if self.current().text == "apply"
+                && clause
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step, ContractStep::Intro(..)))
+            {
+                return Err(self.error(
+                    "local apply(...) cannot follow intro(h). Apply the integer theorem directly to the implication, or use if condition { proof { ... } } for an executable condition",
+                ));
+            }
             let tactic = self.identifier()?;
-            if !matches!(tactic.text, "omega" | "auto" | "apply") {
-                return Err(self.error("unsupported local proof tactic"));
+            clause.tactic = match tactic.text {
+                "ring" => ContractTactic::Arithmetic("ring", tactic.pos),
+                "linarith" => ContractTactic::Arithmetic("linarith", tactic.pos),
+                "nlinarith" => ContractTactic::Arithmetic("nlinarith", tactic.pos),
+                _ => ContractTactic::from_name(tactic.text),
+            };
+            if !clause.steps.is_empty() && !matches!(tactic.text, "omega" | "grind" | "auto") {
+                return Err(
+                    self.error("finish contract introductions with omega(), grind() or auto()")
+                );
+            }
+            if clause.tactic == ContractTactic::Default
+                && !matches!(tactic.text, "auto" | "apply" | "aesop")
+            {
+                return Err(ParseError {
+                    diagnostic: Diagnostic::new(
+                        "ParseError",
+                        tactic.pos,
+                        format!("unsupported local proof tactic {}", tactic.text),
+                    ),
+                    incomplete: false,
+                });
             }
             self.require("(", "expected '('")?;
-            if tactic.text == "apply" {
-                let name = self.path(false)?.join("::");
-                let mut arguments = vec![];
-                while self.eat(",") {
-                    let param = self.identifier()?.text;
-                    self.require("=", "expected a named lemma argument")?;
-                    let mut value = vec![];
-                    self.expression(&mut value, 0, 0)?;
-                    arguments.push((param, value));
+            if clause.steps.is_empty() && matches!(tactic.text, "auto" | "aesop" | "grind") {
+                let search = self.contract_search(tactic.pos, tactic.text == "auto")?;
+                if !search.automatic || search.max_attempts != 0 {
+                    clause.search = Some(Box::new(search));
                 }
-                clause.apply = Some(Application {
-                    name,
-                    pos: tactic.pos,
-                    arguments,
-                });
+            }
+            if tactic.text == "apply" {
+                clause.apply = Some(self.lemma_application(tactic.pos)?);
             }
             self.require(")", "expected ')'")?;
             goals.push(clause);
@@ -325,5 +595,112 @@ impl<'a> Grammar<'_, 'a> {
             Expr::Name("NULL".into()),
             pos,
         )]))
+    }
+
+    fn contract_search(
+        &mut self,
+        pos: Position,
+        automatic: bool,
+    ) -> Result<ContractSearch<'a>, ParseError> {
+        const AUTO_LIMIT: usize = 8;
+        const EXPLICIT_LIMIT: usize = 4096;
+        let mut sets = Vec::new();
+        let mut rules = Vec::new();
+        let mut attempts = None;
+        self.newlines();
+        while self.current().text != ")" {
+            let at = self.current().pos;
+            let name = self.path(false)?.join("::");
+            if name == "config" && self.eat("(") {
+                if attempts.is_some() {
+                    return Err(self.error("duplicate contract search config"));
+                }
+                self.newlines();
+                self.require("max_attempts", "expected config(max_attempts = number)")?;
+                self.require("=", "expected max_attempts = number")?;
+                let limit = if automatic {
+                    AUTO_LIMIT
+                } else {
+                    EXPLICIT_LIMIT
+                };
+                let value = self
+                    .current()
+                    .text
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n <= limit)
+                    .ok_or_else(|| self.error(&format!("expected max_attempts in 0..={limit}")))?;
+                attempts = Some(value);
+                self.advance();
+                self.newlines();
+                self.require(")", "expected ')' after contract search config")?;
+            } else if automatic {
+                return Err(self.error("use aesop(...) to select contract rules"));
+            } else if name == "rules" && self.eat("(") {
+                loop {
+                    sets.push(self.identifier()?.text);
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.require(")", "expected ')' after rule sets")?;
+            } else {
+                let mut arguments = vec![];
+                if self.eat("(") {
+                    while self.current().text != ")" {
+                        arguments.push(self.lemma_argument()?);
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    self.require(")", "expected ')' after lemma arguments")?;
+                }
+                rules.push(Application {
+                    name,
+                    pos: at,
+                    arguments,
+                });
+            }
+            self.newlines();
+            if !self.eat(",") {
+                break;
+            }
+            self.newlines();
+        }
+        Ok(ContractSearch {
+            pos,
+            automatic,
+            sets,
+            rules,
+            max_attempts: attempts.unwrap_or(if automatic { AUTO_LIMIT } else { 64 }),
+        })
+    }
+
+    fn lemma_application(&mut self, pos: Position) -> Result<Application<'a>, ParseError> {
+        self.newlines();
+        let name = self.path(false)?.join("::");
+        let mut arguments = vec![];
+        self.newlines();
+        while self.eat(",") {
+            self.newlines();
+            arguments.push(self.lemma_argument()?);
+            self.newlines();
+        }
+        Ok(Application {
+            name,
+            pos,
+            arguments,
+        })
+    }
+
+    fn lemma_argument(&mut self) -> Result<(&'a str, Nodes<'a>), ParseError> {
+        if self.current().kind != Kind::Name {
+            return Err(self.error("expected a named lemma argument such as n = x"));
+        }
+        let param = self.identifier()?.text;
+        self.require("=", "expected a named lemma argument")?;
+        let mut value = vec![];
+        self.expression(&mut value, 0, 0)?;
+        Ok((param, value))
     }
 }

@@ -521,6 +521,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
         needed: bool,
         repeated: bool,
     ) -> Option<Operand<'p, 'a>> {
+        let outer = self.site_before();
         let mut stack = Vec::<Operand>::new();
         let mut start = 0;
         if let Some((consumed, code)) = self.string_alternatives(nodes, scope) {
@@ -532,6 +533,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
             if i < consumed {
                 continue;
             }
+            self.mark(*pos);
             let static_text = (needed || i + 1 < nodes.len())
                 && matches!(node, Expr::If { .. } | Expr::Match(_))
                 && self.site(*pos).is_some_and(|(_, step)| step.static_text);
@@ -1224,11 +1226,11 @@ impl<'p, 'a> Emitter<'p, 'a> {
                                 )
                             }
                             Item::Variant(_, _, _) => {
-                                let (site, step) = self.site(*pos)?;
+                                let (frame, site) = self.site_in_frame(*pos)?;
                                 stack.push(self.call(
                                     *pos,
                                     site,
-                                    step,
+                                    frame,
                                     vec![],
                                     &[],
                                     scope,
@@ -1296,14 +1298,14 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 }
                 Expr::ArgumentValue(_) | Expr::IndexBase(_) => continue,
                 Expr::Expand { input, .. } => {
-                    let (site, step) = self.site(*pos)?;
+                    let (frame, site) = self.site_in_frame(*pos)?;
                     let args = input
                         .expressions
                         .iter()
                         .map(|arg| self.expression(arg, scope, true, repeated))
                         .collect::<Option<Vec<_>>>()?;
                     let labels = vec![None; args.len()];
-                    stack.push(self.call(*pos, site, step, args, &labels, scope, repeated, needed)?);
+                    stack.push(self.call(*pos, site, frame, args, &labels, scope, repeated, needed)?);
                     continue;
                 }
                 Expr::Range => {
@@ -1348,6 +1350,11 @@ impl<'p, 'a> Emitter<'p, 'a> {
                     }
                     let a = lhs.value()?;
                     let b = rhs.value()?;
+                    #[cfg(feature = "compiler")]
+                    if a.ty == b.ty && self.float_identity(nodes, i, &a.ty) {
+                        stack.push(Operand::Value(a));
+                        continue;
+                    }
                     #[cfg(feature = "compiler")]
                     if a.ty == Ty::I64 && b.ty == Ty::I64
                         && let Some(end) = self.integer_identity(nodes, i)
@@ -1397,7 +1404,10 @@ impl<'p, 'a> Emitter<'p, 'a> {
                 Expr::Unary(op) => {
                     let mut a = stack.pop()?.value()?;
                     let (_, step) = self.site(*pos)?;
-                    if !matches!(&step.instruction, Instruction::Apply(actual, _) if actual == op) {
+                    if !matches!(&step.instruction, Instruction::Apply(actual, _) if actual == op)
+                        && !matches!((op, &step.instruction),
+                            (Operator::Neg, Instruction::Literal(crate::value::Value::F64(_))))
+                    {
                         return None;
                     }
                     match (op, &a.ty) {
@@ -1408,7 +1418,10 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         (Operator::Not, _) if a.ty == Ty::Bool || a.ty.integer_bits().is_some() => {
                             a.code = format!("(!{})", a.code)
                         }
-                        (Operator::Neg, Ty::F64) => a.code = format!("(-{})", a.code),
+                        (Operator::Neg, Ty::F64) if a.code == "f64::INFINITY" => {
+                            a.code = "f64::NEG_INFINITY".into();
+                        }
+                        (Operator::Neg, ty) if ty.is_float() => a.code = format!("(-{})", a.code),
                         (Operator::Neg, Ty::I64) if step.overflow_guard.is_some() => {
                             a.code = self
                                 .overflow_expr(format!("{}.checked_neg()", a.receiver()), step)?;
@@ -1422,7 +1435,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                             a.code = format!("{}.checked_neg().ok_or({e})?", a.receiver());
                             a.fallible = true;
                         }
-                        (Operator::Pos, Ty::I64 | Ty::F64) => {}
+                        (Operator::Pos, ty) if *ty == Ty::I64 || ty.is_float() => {}
                         _ => return None,
                     }
                     a.local = false;
@@ -1646,7 +1659,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
                         stack.push(self.call(
                             *pos,
                             site,
-                            &frame.steps[site.value],
+                            frame,
                             args,
                             &labels,
                             scope,
@@ -1850,6 +1863,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
         if stack.len() != 1 {
             return None;
         }
+        self.restore_site(outer);
         stack.pop()
     }
 
@@ -1924,7 +1938,8 @@ impl<'p, 'a> Emitter<'p, 'a> {
         }
         if actual != op
             || a.ty != b.ty
-            || !(matches!(a.ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char)
+            || !(matches!(a.ty, Ty::I64 | Ty::Bool | Ty::Char)
+                || a.ty.is_float()
                 || a.ty.unsigned_bits().is_some()
                 || a.ty == Ty::String && matches!(op, Eq | Ne)
                 || matches!(a.ty, Ty::RustNumber(_)) && matches!(op, Eq | Ne | Lt | Le | Gt | Ge))
@@ -1986,7 +2001,7 @@ impl<'p, 'a> Emitter<'p, 'a> {
             Add => "+",
             Sub => "-",
             Mul => "*",
-            Div if a.ty == Ty::F64 || a.ty.unsigned_bits().is_some() => "/",
+            Div if a.ty.is_float() || a.ty.unsigned_bits().is_some() => "/",
             Rem if a.ty.unsigned_bits().is_some() => "%",
             Lt => "<",
             Le => "<=",

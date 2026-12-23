@@ -1,6 +1,7 @@
 use crate::Init::Data::Nat::Basic::{
     add_le_add, add_le_add_left, le_add_right, le_of_add_le_add_right, le_total,
-    lt_or_eq_of_le, mul_comm, mul_le_mul_left, mul_lt_mul_of_pos_left
+    lt_or_eq_of_le, mul_comm, mul_le_mul_left, mul_lt_mul_of_pos_left,
+    add_one, le_of_not_lt, not_lt_of_ge, succ_le_of_lt
 }
 use crate::Init::Prelude::{le_refl, le_trans, lt_irrefl, lt_of_lt_of_le, zero_lt_succ}
 use crate::Mathlib::Tactic::Ring::Basic::{eval_add, eval_mul, horner_add, horner_mul, horner_pair}
@@ -84,9 +85,21 @@ pub const fn linarith_lp(mut ctx: ProofContext) -> Result<Null, ProofError> {
     ctx.nat_scaled_combination(c(add, pair, mul, plus, times, comm, scale, sum, balance, cancel), certificate)
 }
 
-# Each row represents right - left, subtracting one for a strict bound.
+# Each Nat row represents right - left, subtracting one for a strict bound.
 # Subtract premise rows until the remaining coefficients are nonnegative.
 pub const fn linarith(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    # For ==, <= and < the last argument is the right operand. The integer
+    # eliminator checks the relation and its instance before using any bounds.
+    match ctx.as_app(ctx.get_main_target()?) {
+        Ok(parts) => {
+            let (_, rhs) = parts
+            match ctx.const_name(ctx.infer_type(rhs)?) {
+                Ok(name) => { if name == "Int" { return eliminate(mut ctx, false) } },
+                Err(_) => NULL,
+            }
+        },
+        Err(_) => NULL,
+    }
     add := ctx.lemma("horner_add")?
     pair := ctx.lemma("horner_pair")?
     mul := ctx.lemma("horner_mul")?
@@ -155,4 +168,44 @@ pub const fn linarith(mut ctx: ProofContext) -> Result<Null, ProofError> {
     if count == 0 { return ctx.fail("no linear combination with total weight at most 16") }
     ctx.fail_with_worker("no linear combination with total weight at most 16",
         "linarith", "rational linear weights", "airr_math::tactic::linarith_lp")
+}
+
+use super::Integer::{
+    atom, positive, negative, plus, times, times_right, lower, lift, eq_le, eq_ge, int_eq,
+    nat_eq, nat_ge, contradiction, round, negative_times, negative_right, absurd_bound, exclude,
+    product, power_zero, power_one, power_step, square_nonneg
+}
+use crate::Init::Prelude::{zero_le, mod_lt, lt_of_not_le}
+use crate::Init::Data::Nat::Basic::le_of_eq
+use crate::Init::Data::Nat::Div::Basic::div_add_mod
+
+# The search proposes integer row combinations. Every edge, including
+# rounding a derived inequality, becomes a checked application of a lemma.
+pub const fn omega(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    eliminate(mut ctx, false)
+}
+
+# Normalize Nat and Int polynomials and solve for their common monomials. Each
+# equality contributes both directions. No products of premises are added.
+pub const fn nlinarith(mut ctx: ProofContext) -> Result<Null, ProofError> {
+    eliminate(mut ctx, true)
+}
+
+const fn eliminate(mut ctx: ProofContext, expand: bool) -> Result<Null, ProofError> {
+    rules := c(
+        ctx.lemma("horner_add")?, ctx.lemma("horner_pair")?, ctx.lemma("horner_mul")?,
+        ctx.lemma("eval_add")?, ctx.lemma("eval_mul")?, ctx.lemma("mul_comm")?,
+        ctx.lemma("scale_le")?, ctx.lemma("add_le_add")?, ctx.lemma("le_of_balance")?,
+        ctx.lemma("atom")?, ctx.lemma("positive")?, ctx.lemma("negative")?,
+        ctx.lemma("plus")?, ctx.lemma("times")?, ctx.lemma("times_right")?,
+        ctx.lemma("lower")?, ctx.lemma("lift")?, ctx.lemma("eq_le")?,
+        ctx.lemma("eq_ge")?, ctx.lemma("int_eq")?, ctx.lemma("nat_eq")?,
+        ctx.lemma("le_of_eq")?, ctx.lemma("nat_ge")?, ctx.lemma("contradiction")?,
+        ctx.lemma("round")?, ctx.lemma("zero_le")?, ctx.lemma("div_add_mod")?,
+        ctx.lemma("mod_lt")?, ctx.lemma("zero_lt_succ")?, ctx.lemma("negative_times")?,
+        ctx.lemma("negative_right")?, ctx.lemma("absurd_bound")?, ctx.lemma("lt_of_not_le")?,
+        ctx.lemma("exclude")?, ctx.lemma("product")?, ctx.lemma("power_zero")?,
+        ctx.lemma("power_one")?, ctx.lemma("power_step")?, ctx.lemma("square_nonneg")?)
+    if expand { return ctx.nat_polynomial_elimination(rules) }
+    ctx.integer_elimination(rules)
 }

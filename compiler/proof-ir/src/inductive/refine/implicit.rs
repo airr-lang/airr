@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) enum Head {
     Constant(NameId),
+    OrderLaw(NameId, usize),
     Inline(ExprId),
 }
 
@@ -38,12 +39,416 @@ impl Builder {
     }
 }
 
+// Follow only declared parent projections. Stored parents can precede
+// a computed one (e.g. AddGroup -> SubNegMonoid -> AddMonoid -> AddZeroClass).
+fn parent_path(mut child: &str, target: &str) -> Option<Vec<&'static str>> {
+    let mut path = Vec::new();
+    while child != target {
+        let step = match (child, target) {
+            ("Lattice", "SemilatticeInf") => "Lattice.toSemilatticeInf",
+            ("Lattice", "PartialOrder") => "Lattice.toSemilatticeSup",
+            ("SemilatticeSup", "PartialOrder") => "SemilatticeSup.toPartialOrder",
+            ("SemilatticeInf", "PartialOrder") => "SemilatticeInf.toPartialOrder",
+            ("Monoid", "Semigroup") => "Monoid.toSemigroup",
+            ("Monoid", "MulOneClass") => "Monoid.toMulOneClass",
+            ("CommGroup", "DivisionCommMonoid") => "CommGroup.toDivisionCommMonoid",
+            ("CommGroup", "CommMonoid" | "CommSemigroup" | "CommMagma") => "CommGroup.toCommMonoid",
+            ("CommGroup", _) => "CommGroup.toGroup",
+            ("Group", "DivisionMonoid" | "InvolutiveInv") => "Group.toDivisionMonoid",
+            ("Group", _) => "Group.toDivInvMonoid",
+            ("DivisionCommMonoid", "CommMonoid" | "CommSemigroup" | "CommMagma") => {
+                "DivisionCommMonoid.toCommMonoid"
+            }
+            ("DivisionCommMonoid", _) => "DivisionCommMonoid.toDivisionMonoid",
+            ("CommMonoid", "CommSemigroup" | "CommMagma") => "CommMonoid.toCommSemigroup",
+            ("CommMonoid", _) => "CommMonoid.toMonoid",
+            ("DivisionMonoid", "InvolutiveInv") => "DivisionMonoid.toInvolutiveInv",
+            ("DivisionMonoid", _) => "DivisionMonoid.toDivInvMonoid",
+            ("DivInvOneMonoid", "InvOneClass") => "DivInvOneMonoid.toInvOneClass",
+            ("DivInvOneMonoid", _) => "DivInvOneMonoid.toDivInvMonoid",
+            ("DivInvMonoid", _) => "DivInvMonoid.toMonoid",
+            ("CommSemigroup", "Semigroup") => "CommSemigroup.toSemigroup",
+            ("CommSemigroup", "CommMagma") => "CommSemigroup.toCommMagma",
+            ("AddCommGroup", "SubtractionCommMonoid") => "AddCommGroup.toDivisionAddCommMonoid",
+            ("AddCommGroup", "AddCommMonoid" | "AddCommSemigroup" | "AddCommMagma") => {
+                "AddCommGroup.toAddCommMonoid"
+            }
+            ("AddCommGroup", _) => "AddCommGroup.toAddGroup",
+            ("SubtractionCommMonoid", "AddCommMonoid" | "AddCommSemigroup" | "AddCommMagma") => {
+                "SubtractionCommMonoid.toAddCommMonoid"
+            }
+            ("SubtractionCommMonoid", _) => "SubtractionCommMonoid.toSubtractionMonoid",
+            ("AddCommMonoid", "AddCommSemigroup" | "AddCommMagma") => {
+                "AddCommMonoid.toAddCommSemigroup"
+            }
+            ("AddCommMonoid", _) => "AddCommMonoid.toAddMonoid",
+            ("AddCommSemigroup", "AddSemigroup") => "AddCommSemigroup.toAddSemigroup",
+            ("AddCommSemigroup", "AddCommMagma") => "AddCommSemigroup.toAddCommMagma",
+            ("AddGroup", "SubtractionMonoid" | "InvolutiveNeg") => "AddGroup.toSubtractionMonoid",
+            ("SubtractionMonoid", "InvolutiveNeg") => "SubtractionMonoid.toInvolutiveNeg",
+            ("SubtractionMonoid", _) => "SubtractionMonoid.toSubNegMonoid",
+            ("AddGroup", _) => "AddGroup.toSubNegMonoid",
+            ("SubNegZeroMonoid", "NegZeroClass") => "SubNegZeroMonoid.toNegZeroClass",
+            ("SubNegZeroMonoid", _) => "SubNegZeroMonoid.toSubNegMonoid",
+            ("SubNegMonoid", _) => "SubNegMonoid.toAddMonoid",
+            ("AddMonoid", "AddSemigroup") => "AddMonoid.toAddSemigroup",
+            ("AddMonoid", "AddZeroClass") => "AddMonoid.toAddZeroClass",
+            _ => return None,
+        };
+        child = match step {
+            "AddCommGroup.toDivisionAddCommMonoid" => "SubtractionCommMonoid",
+            _ => step.split_once(".to")?.1,
+        };
+        path.push(step);
+    }
+    Some(path)
+}
+
 impl Attempt<'_> {
+    // Both the operation and its laws can occupy positional instance slots.
+    // Match the head of the entire application, including multi-parameter
+    // classes. Stay within the same depth limit as read_template.
+    fn instance_class(&self, mut domain: ExprId) -> Option<NameId> {
+        for _ in 0..64 {
+            match self.b.exprs[domain.0] {
+                Expr::App(f, _) => domain = f,
+                Expr::Const(c, _) => return Some(c),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    // A mixin such as IsLeftCancelAdd A op is tied to the exact operation
+    // in the telescope. Compare the instantiated domain only after the
+    // operands have fixed the carrier, the operation and its universe.
+    fn indexed_instance(
+        &mut self,
+        class: NameId,
+        expected: Id,
+        locals: &[Id],
+        text: &str,
+    ) -> Result<Option<Id>> {
+        let mut candidate = None;
+        for (i, &local) in locals.iter().enumerate() {
+            self.tick()?;
+            let domain = self.telescope[i].1;
+            if self.shadowed(i) || self.instance_class(domain) != Some(class) {
+                continue;
+            }
+            let actual = self.read(domain, &locals[..i], 0)?;
+            if self.identical(expected, actual)? {
+                if candidate.is_some() {
+                    bail!(Mismatch(format!(
+                        "ambiguous instance for {text}, supply it explicitly"
+                    )));
+                }
+                candidate = Some(local);
+            }
+        }
+        Ok(candidate)
+    }
+
+    // A computed parent projects differently from a stored one. Materialize
+    // a unique candidate before reading the lemma so its fields reduce to
+    // those of the original witness. A competing local must not be hidden.
+    // Once the carrier is fixed a reversed rewrite may expose no
+    // operations at all on its matching side. Also allow the local
+    // instance itself at that point, including PartialOrder for apply.
+    fn local_instance(
+        &mut self,
+        domain: ExprId,
+        args: &[Id],
+        locals: &[Id],
+        early: bool,
+    ) -> Result<Option<Id>> {
+        let Expr::App(head, carrier) = self.b.exprs[domain.0] else {
+            return Ok(None);
+        };
+        let Expr::Const(class, _) = self.b.exprs[head.0] else {
+            return Ok(None);
+        };
+        let Name::Str(NameId(0), label) = &self.b.names[class.0] else {
+            return Ok(None);
+        };
+        if early
+            && !matches!(
+                label.as_ref(),
+                "SemilatticeInf"
+                    | "Semigroup"
+                    | "CommMagma"
+                    | "CommSemigroup"
+                    | "CommMonoid"
+                    | "Group"
+                    | "Monoid"
+                    | "DivInvMonoid"
+                    | "DivisionMonoid"
+                    | "DivisionCommMonoid"
+                    | "InvolutiveInv"
+                    | "InvOneClass"
+                    | "MulOneClass"
+                    | "AddSemigroup"
+                    | "AddCommMagma"
+                    | "AddCommSemigroup"
+                    | "AddCommMonoid"
+                    | "AddGroup"
+                    | "SubtractionMonoid"
+                    | "SubtractionCommMonoid"
+                    | "AddZeroClass"
+                    | "AddMonoid"
+                    | "SubNegMonoid"
+                    | "InvolutiveNeg"
+                    | "NegZeroClass"
+            )
+        {
+            return Ok(None);
+        }
+        let label = label.clone();
+        let ty = self.read(carrier, args, 0)?;
+        if !early && self.is_hole(ty)? {
+            return Ok(None);
+        }
+        let mut candidate = None;
+        for (i, &local) in locals.iter().enumerate() {
+            if self.shadowed(i) {
+                continue;
+            }
+            let Expr::App(head, a) = self.b.exprs[self.telescope[i].1.0] else {
+                continue;
+            };
+            let Expr::Const(name, ref us) = self.b.exprs[head.0] else {
+                continue;
+            };
+            let Name::Str(NameId(0), child) = &self.b.names[name.0] else {
+                continue;
+            };
+            let Some(path) = parent_path(child, &label) else {
+                continue;
+            };
+            let &[u] = us.as_ref() else { continue };
+            let a = self.read(a, &locals[..i], 0)?;
+            if !self.is_hole(ty)? && !self.identical(ty, a)? {
+                continue;
+            }
+            if (early && name == class) || candidate.is_some() {
+                return Ok(None);
+            }
+            candidate = Some((a, local, u, path));
+        }
+        let Some((a, mut local, u, path)) = candidate else {
+            return Ok(None);
+        };
+        self.unify(ty, a)?;
+        for step in path {
+            let op = self.leaf(Expr::Const(self.global(step)?, Box::new([u])))?;
+            local = self.applications(op, &[a, local])?;
+        }
+        Ok(Some(local))
+    }
+
+    // Reduce a field of an explicitly constructed parent to its stored
+    // projection. Keep the actual carrier and witness for kernel checking.
+    pub(super) fn parent_field(
+        &mut self,
+        op: Id,
+        ty: Id,
+        inst: Id,
+        constants: &[(Id, ExprId)],
+    ) -> Result<Option<Id>> {
+        let Some((f, witness)) = self.application(inst)? else {
+            return Ok(None);
+        };
+        let Some((parent, carrier)) = self.application(f)? else {
+            return Ok(None);
+        };
+        let Some(p) = self.template_leaf(parent, constants)? else {
+            return Ok(None);
+        };
+        let Expr::Const(parent, ref levels) = self.b.exprs[p.0] else {
+            return Ok(None);
+        };
+        let &[u] = levels.as_ref() else {
+            return Ok(None);
+        };
+        let Some(field) = self.template_leaf(op, constants)? else {
+            return Ok(None);
+        };
+        let Expr::Const(field, _) = self.b.exprs[field.0] else {
+            return Ok(None);
+        };
+        let projection = |id: NameId| {
+            let Name::Str(scope, field) = &self.b.names[id.0] else {
+                return None;
+            };
+            let Name::Str(NameId(0), class) = &self.b.names[scope.0] else {
+                return None;
+            };
+            Some((class.as_ref(), field.as_ref()))
+        };
+        let (Some(parent), Some(field)) = (projection(parent), projection(field)) else {
+            return Ok(None);
+        };
+        let path: &[&str] = match (parent, field) {
+            (("Lattice", "toSemilatticeInf"), ("SemilatticeInf", "inf")) => &["Lattice.inf"],
+            (("Lattice", "toSemilatticeInf"), ("SemilatticeInf", "toPartialOrder")) => {
+                &["Lattice.toSemilatticeSup", "SemilatticeSup.toPartialOrder"]
+            }
+            (("CommSemigroup", "toCommMagma"), ("CommMagma", "toMul")) => {
+                &["CommSemigroup.toSemigroup", "Semigroup.toMul"]
+            }
+            (("CommMonoid", "toCommSemigroup"), ("CommSemigroup", "toSemigroup")) => {
+                &["CommMonoid.toMonoid", "Monoid.toSemigroup"]
+            }
+            (("CommGroup", "toCommMonoid"), ("CommMonoid", "toMonoid")) => &[
+                "CommGroup.toGroup",
+                "Group.toDivInvMonoid",
+                "DivInvMonoid.toMonoid",
+            ],
+            (("CommGroup", "toDivisionCommMonoid"), ("DivisionCommMonoid", "toDivisionMonoid")) => {
+                &["CommGroup.toGroup", "Group.toDivisionMonoid"]
+            }
+            (("Group", "toDivisionMonoid"), ("DivisionMonoid", "toDivInvMonoid")) => {
+                &["Group.toDivInvMonoid"]
+            }
+            (("DivisionCommMonoid", "toCommMonoid"), ("CommMonoid", "toMonoid")) => &[
+                "DivisionCommMonoid.toDivisionMonoid",
+                "DivisionMonoid.toDivInvMonoid",
+                "DivInvMonoid.toMonoid",
+            ],
+            (("DivisionMonoid", "toInvolutiveInv"), ("InvolutiveInv", "toInv")) => {
+                &["DivisionMonoid.toDivInvMonoid", "DivInvMonoid.toInv"]
+            }
+            (("DivInvOneMonoid", "toInvOneClass"), ("InvOneClass", "toOne")) => &[
+                "DivInvOneMonoid.toDivInvMonoid",
+                "DivInvMonoid.toMonoid",
+                "Monoid.toOne",
+            ],
+            (("DivInvOneMonoid", "toInvOneClass"), ("InvOneClass", "toInv")) => {
+                &["DivInvOneMonoid.toDivInvMonoid", "DivInvMonoid.toInv"]
+            }
+            (("AddCommSemigroup", "toAddCommMagma"), ("AddCommMagma", "toAdd")) => {
+                &["AddCommSemigroup.toAddSemigroup", "AddSemigroup.toAdd"]
+            }
+            (("AddCommMonoid", "toAddCommSemigroup"), ("AddCommSemigroup", "toAddSemigroup")) => {
+                &["AddCommMonoid.toAddMonoid", "AddMonoid.toAddSemigroup"]
+            }
+            (("AddCommGroup", "toAddCommMonoid"), ("AddCommMonoid", "toAddMonoid")) => &[
+                "AddCommGroup.toAddGroup",
+                "AddGroup.toSubNegMonoid",
+                "SubNegMonoid.toAddMonoid",
+            ],
+            (("SubtractionCommMonoid", "toAddCommMonoid"), ("AddCommMonoid", "toAddMonoid")) => &[
+                "SubtractionCommMonoid.toSubtractionMonoid",
+                "SubtractionMonoid.toSubNegMonoid",
+                "SubNegMonoid.toAddMonoid",
+            ],
+            (
+                ("AddCommGroup", "toDivisionAddCommMonoid"),
+                ("SubtractionCommMonoid", "toSubtractionMonoid"),
+            ) => &["AddCommGroup.toAddGroup", "AddGroup.toSubtractionMonoid"],
+            (("AddGroup", "toSubtractionMonoid"), ("SubtractionMonoid", "toSubNegMonoid")) => {
+                &["AddGroup.toSubNegMonoid"]
+            }
+            (("AddMonoid", "toAddSemigroup"), ("AddSemigroup", "toAdd"))
+            | (("AddMonoid", "toAddZeroClass"), ("AddZeroClass", "toAdd")) => &["AddMonoid.toAdd"],
+            (("AddMonoid", "toAddZeroClass"), ("AddZeroClass", "toZero")) => &["AddMonoid.toZero"],
+            (("SubtractionMonoid", "toInvolutiveNeg"), ("InvolutiveNeg", "toNeg")) => {
+                &["SubtractionMonoid.toSubNegMonoid", "SubNegMonoid.toNeg"]
+            }
+            (("SubNegZeroMonoid", "toNegZeroClass"), ("NegZeroClass", "toZero")) => &[
+                "SubNegZeroMonoid.toSubNegMonoid",
+                "SubNegMonoid.toAddMonoid",
+                "AddMonoid.toZero",
+            ],
+            (("SubNegZeroMonoid", "toNegZeroClass"), ("NegZeroClass", "toNeg")) => {
+                &["SubNegZeroMonoid.toSubNegMonoid", "SubNegMonoid.toNeg"]
+            }
+            (("Monoid", "toSemigroup"), ("Semigroup", "toMul"))
+            | (("Monoid", "toMulOneClass"), ("MulOneClass", "toMul")) => &["Monoid.toMul"],
+            (("Monoid", "toMulOneClass"), ("MulOneClass", "toOne")) => &["Monoid.toOne"],
+            _ => return Ok(None),
+        };
+        self.unify(ty, carrier)?;
+        let mut result = witness;
+        for &name in path {
+            let proj = self.leaf(Expr::Const(self.global(name)?, Box::new([u])))?;
+            // A computed parent may itself be built from another computed
+            // parent. Each reduction follows the stored side of that diamond.
+            result = match self.parent_field(proj, ty, result, constants)? {
+                Some(reduced) => reduced,
+                None => self.applications(proj, &[ty, result])?,
+            };
+        }
+        Ok(Some(result))
+    }
+
     pub(super) fn vector_family(&mut self, f: Id) -> Result<bool> {
         if let Some((head, _)) = self.application(f)? {
             return self.named_leaf(head, "Vector");
         }
         Ok(false)
+    }
+
+    // A subset premise may expose the source set only as a predicate:
+    // ∀ x, x ∈ ?s → ... against ∀ x, (x ∈ t ∧ p x) → ...
+    // Recover the set at the bound variable, never at an arbitrary point.
+    // Later membership arguments must still match that same predicate.
+    pub(super) fn match_membership(
+        &mut self,
+        f: Id,
+        x: Id,
+        actual: Id,
+        work: &mut Vec<(Id, Id)>,
+    ) -> Result<bool> {
+        let Some((partial, set)) = self.application(f)? else {
+            return Ok(false);
+        };
+        if !matches!(self.parts[set], Part::Hole(_)) {
+            return Ok(false);
+        }
+        let Some((op, carrier)) = self.application(partial)? else {
+            return Ok(false);
+        };
+        let op = self.root(op)?;
+        if !self.named_leaf(op, "Set.Mem")?
+            && !self
+                .pending_constant(op)
+                .is_some_and(|n| Some(n) == self.global("Set.Mem").ok())
+        {
+            return Ok(false);
+        }
+        if let Some(body) = self.set_predicate(set)? {
+            work.push((self.instantiate(body, x, 0, 0)?, actual));
+            return Ok(true);
+        }
+        if !self.is_hole(set)? || !matches!(self.parts[x], Part::Bound(0)) {
+            return Ok(false);
+        }
+        let Some((left, _)) = self.application(actual)? else {
+            return Ok(false);
+        };
+        let Some((op, _)) = self.application(left)? else {
+            return Ok(false);
+        };
+        if !(self.named_leaf(op, "And")? || self.named_leaf(op, "Or")?) {
+            return Ok(false);
+        }
+        let mut closed = true;
+        self.visit_proof(actual, |_, part| {
+            closed &= !matches!(part, Part::Bound(i) if i > 0);
+            Ok(())
+        })?;
+        if !closed || self.is_hole(carrier)? {
+            return Ok(false);
+        }
+        let level = self.carrier_level(carrier)?;
+        let Level::Succ(u) = self.b.levels[level.0] else {
+            return Ok(false);
+        };
+        let pred = self.push(Part::Lambda(carrier, actual))?;
+        let ctor = self.leaf(Expr::Const(self.global("Set.ofPred")?, Box::new([u])))?;
+        work.push((set, self.applications(ctor, &[carrier, pred])?));
+        Ok(true)
     }
 
     // Match an unknown family at an index, e.g. ?B(x) = U(t). Infer
@@ -100,6 +505,11 @@ impl Attempt<'_> {
     }
 
     pub(super) fn carrier_level(&mut self, ty: Id) -> Result<LevelId> {
+        self.carrier_level_at(ty, 0)
+    }
+
+    fn carrier_level_at(&mut self, ty: Id, depth: usize) -> Result<LevelId> {
+        ensure!(depth < 64, "implicit type nesting limit exceeded");
         let mut ty = self.root(ty)?;
         // List A, Option A and Set A live in the same universe as A, even when a
         // theorem such as length_map is instantiated with List A itself.
@@ -176,6 +586,24 @@ impl Attempt<'_> {
             let level = self.b.product_level(u, v);
             return Ok(self.b.level(Level::Succ(level)));
         }
+        // While matching membership against a nested proof such as
+        // Nonempty.prod hs ht, its Prod constant still awaits instantiation.
+        // The two argument types are already known from hs and ht.
+        if let Some((partial, right)) = self.application(ty)?
+            && let Some((head, left)) = self.application(partial)?
+            && let head = self.root(head)?
+            && let Some(name) = self.pending_constant(head)
+            && name == self.global("Prod")?
+        {
+            let a = self.carrier_level_at(left, depth + 1)?;
+            let b = self.carrier_level_at(right, depth + 1)?;
+            let (Level::Succ(u), Level::Succ(v)) = (&self.b.levels[a.0], &self.b.levels[b.0])
+            else {
+                bail!(Mismatch("product components must live in Type".into()));
+            };
+            let level = self.b.product_level(*u, *v);
+            return Ok(self.b.level(Level::Succ(level)));
+        }
         if self.data_domain(ty)? {
             let one = self
                 .b
@@ -185,7 +613,10 @@ impl Attempt<'_> {
                 .context("missing Type universe")?;
             return Ok(LevelId(one));
         }
-        bail!(Mismatch("cannot infer universe of implicit type".into()))
+        bail!(Mismatch(format!(
+            "cannot infer universe of implicit type {}",
+            self.describe(ty)
+        )))
     }
 
     // Once a pair is known to denote a type, its children are also type
@@ -362,6 +793,32 @@ impl Attempt<'_> {
                     .is_some_and(|d| matches!(self.b.exprs[d.ty.0], Expr::Sort(_))))
     }
 
+    // Both rw(comm(inst, x)) and rw(comm(x, y)) have two arguments.
+    // Leave partial applications alone when the first argument is a
+    // dictionary or when we cannot distinguish it from one.
+    fn rewrite_starts_with_value(&self, terms: &[ProofPath], domain: ExprId) -> bool {
+        let Some(head) = terms.first() else {
+            return false;
+        };
+        // A projected operation such as -x or an applied proof is a
+        // value, too. Keep explicit dictionary projections positional.
+        if head.arity > 0 {
+            return self
+                .b
+                .native_operators
+                .contains_key(ProofPath::operator_key(&head.text))
+                || self.b.implicit_claims.contains_key(&head.text);
+        }
+        let Some(&slot) = self.locals.get(&head.text) else {
+            return false;
+        };
+        let Some(class) = self.instance_class(domain) else {
+            return false;
+        };
+        let ty = self.telescope[slot].1;
+        self.instance_class(ty) != Some(class) && !self.positional_type(head)
+    }
+
     pub(super) fn fill_template(
         &mut self,
         site: ApplicationSite<'_>,
@@ -380,6 +837,8 @@ impl Attempt<'_> {
         let mut ty = declared;
         let mut template = Implicits::default();
         let mut args = Vec::new();
+        let mut implicit_domains = Vec::new();
+        let mut indexed_instances = Vec::new();
         let mut families = vec![];
         let mut named = std::collections::BTreeMap::new();
         // Keep the original argument slice unless a named argument
@@ -427,8 +886,10 @@ impl Attempt<'_> {
         let mut leading_implicit = 0;
         let mut cursor = ty;
         let mut index = 0;
+        let mut defaults = 0;
         while let Expr::Forall(binder) = &self.b.exprs[cursor.0] {
             index += 1;
+            defaults += usize::from(binder.info == BinderInfo::Default);
             ensure!(index < kernel::TERM_LIMIT, "proof telescope limit exceeded");
             if binder.info == BinderInfo::Implicit && leading_implicit + 1 == index {
                 leading_implicit = index;
@@ -475,16 +936,36 @@ impl Attempt<'_> {
                             && explicit > total - last_slot)
                 });
         while let Expr::Forall(binder) = self.b.exprs[ty.0].clone() {
+            // A bare rule or a complete proof such as le_sup_of_le_left(h)
+            // can infer its instance from the premises and conclusion.
+            // A partial rewrite such as add_comm(c) can fix the first
+            // operand. An explicit witness still occupies its own slot.
+            let infer = match definition {
+                Head::OrderLaw(_, count) => args.len() < count,
+                Head::Constant(_) => {
+                    binder.info == BinderInfo::InstImplicit
+                        && self.b.implicit_claims.contains_key(text)
+                        && (arity == 0
+                            || !all_explicit
+                                && ((!site.apply && arity == defaults)
+                                    || (site.rewrite.is_some()
+                                        && arity <= defaults
+                                        && self
+                                            .rewrite_starts_with_value(positional, binder.domain))))
+                }
+                Head::Inline(_) => false,
+            };
             // Strict implicits are inserted only when a later argument
             // is supplied. A bare function can retain its strict binder.
             if binder.info == BinderInfo::StrictImplicit && explicit == 0 && named.is_empty() {
                 break;
             }
-            if all_explicit
-                || !matches!(
-                    binder.info,
-                    BinderInfo::Implicit | BinderInfo::StrictImplicit
-                )
+            if !infer
+                && (all_explicit
+                    || !matches!(
+                        binder.info,
+                        BinderInfo::Implicit | BinderInfo::StrictImplicit
+                    ))
             {
                 if args.len() >= last_slot || explicit == 0 {
                     break;
@@ -582,6 +1063,32 @@ impl Attempt<'_> {
                 }
                 ensure!(value.is_empty(), "invalid argument {label}");
             }
+            // Structure projections bind the structure's own class
+            // parameters as ordinary implicits, e.g. SemigroupAction.mul_smul.
+            if matches!(binder.info, BinderInfo::InstImplicit | BinderInfo::Implicit)
+                && !sort
+                && self.is_hole(arg)?
+                && let Some(parent) = self.local_instance(binder.domain, &args, locals, true)?
+            {
+                self.assign(arg, parent)?;
+            }
+            if binder.info == BinderInfo::InstImplicit
+                && self.is_hole(arg)?
+                && let Expr::App(head, _) = self.b.exprs[binder.domain.0]
+                && matches!(self.b.exprs[head.0], Expr::App(..))
+                && let Some(class) = self.instance_class(head)
+            {
+                let expected = self.read_template(binder.domain, &args, 0, 0, &mut template)?;
+                indexed_instances.push((arg, class, expected));
+            }
+            if !sort
+                && self.is_hole(arg)?
+                && (site.rewrite.is_some()
+                    || !template.types.is_empty()
+                        && matches!(self.b.exprs[binder.domain.0], Expr::Forall(_)))
+            {
+                implicit_domains.push((args.len(), binder.domain));
+            }
             args.push(arg);
             ty = binder.body;
         }
@@ -627,15 +1134,44 @@ impl Attempt<'_> {
         let actual = self.read_template(ty, &args, 0, 0, &mut template)?;
         let head = self.push(Part::Hole(None))?;
         let result = match definition {
-            Head::Constant(_) => self.applications(head, &args)?,
+            Head::Constant(_) | Head::OrderLaw(..) => self.applications(head, &args)?,
             Head::Inline(_) => head,
         };
-        let start = self.diagnostic_constants.len();
-        self.diagnostic_constants
-            .extend_from_slice(&template.constants);
+        let start = self.active_constants.len();
+        self.active_constants.extend_from_slice(&template.constants);
+        let before = self.goals.len();
+        let rewrite = site.rewrite;
+        let want = site.want;
         let checked = self.finish_application(site, result, actual, &mut positional);
-        self.diagnostic_constants.truncate(start);
+        self.active_constants.truncate(start);
         checked?;
+
+        // A premise g(f(x)) = x fixes the functions and the type of x.
+        // The intermediate type may be visible only in f's local signature.
+        let mut missing_type = false;
+        for &(_, arg, _) in &template.types {
+            missing_type |= self.is_hole(arg)?;
+        }
+        let mut inferred_inputs = Vec::new();
+        for (index, domain) in implicit_domains {
+            let arg = self.root(args[index])?;
+            if missing_type && let Part::Local(i) = self.parts[arg] {
+                let expected = self.read_template(domain, &args[..index], 0, 0, &mut template)?;
+                let actual = self.read(self.telescope[i].1, &locals[..i], 0)?;
+                self.unify(expected, actual)?;
+            } else if rewrite.is_some() && self.is_hole(arg)? {
+                let expected = self.read_template(domain, &args[..index], 0, 0, &mut template)?;
+                inferred_inputs.push((arg, expected));
+            }
+        }
+        // Bare polymorphic rules can also get their arguments from the
+        // occurrence. Resolve the constants at the inferred levels below.
+        if let Some(target) = rewrite
+            && (missing_type || !inferred_inputs.is_empty())
+        {
+            inferred_inputs.extend_from_slice(&self.goals[before..]);
+            self.match_rewrite(target, want, locals, &inferred_inputs, &template.constants)?;
+        }
 
         // With only y : B(x) supplied, the domain of the inferred family
         // may be the sole source of the type and universe of x.
@@ -749,15 +1285,45 @@ impl Attempt<'_> {
             let value = self.leaf(Expr::Const(c, args))?;
             self.unify(hole, value)?;
         }
+        for (arg, class, expected) in indexed_instances {
+            if self.is_hole(arg)?
+                && let Some(local) = self.indexed_instance(class, expected, locals, text)?
+            {
+                self.unify(arg, local)?;
+            }
+        }
         // In Iff::mp(lemma, h), h and the outer goal can still determine
         // lemma's arguments. Emission rejects any holes left in the term.
         if depth == 0 {
             let mut ty = declared;
-            for &arg in &args {
-                let open = self.is_hole(arg)?;
-                let Expr::Forall(binder) = &self.b.exprs[ty.0] else {
+            for (i, &arg) in args.iter().enumerate() {
+                let Expr::Forall(binder) = self.b.exprs[ty.0].clone() else {
                     unreachable!()
                 };
+                if binder.info == BinderInfo::InstImplicit
+                    && self.is_hole(arg)?
+                    && let Some(inst) =
+                        self.local_instance(binder.domain, &args[..i], locals, false)?
+                {
+                    self.unify(arg, inst)?;
+                }
+                let open = self.is_hole(arg)?;
+                if open && self.infer_from_premises {
+                    // An apply may infer this argument from a pending
+                    // premise, just like a nested exact application.
+                    let mut deferred = false;
+                    let root = self.root(arg)?;
+                    for i in before..self.goals.len() {
+                        self.visit_proof(self.goals[i].1, |id, _| {
+                            deferred |= id == root;
+                            Ok(())
+                        })?;
+                    }
+                    if deferred {
+                        ty = binder.body;
+                        continue;
+                    }
+                }
                 if open {
                     bail!(Mismatch(format!(
                         "cannot infer implicit parameter {} of {text}",
@@ -768,7 +1334,9 @@ impl Attempt<'_> {
             }
         }
         let c = match definition {
-            Head::Constant(name) => self.leaf(Expr::Const(name, us.into_boxed_slice()))?,
+            Head::Constant(name) | Head::OrderLaw(name, _) => {
+                self.leaf(Expr::Const(name, us.into_boxed_slice()))?
+            }
             Head::Inline(value) => self.read_template(
                 value,
                 &args,

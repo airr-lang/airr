@@ -1,0 +1,445 @@
+pub proof fn bot_le<α: Type(_)>(instance inst: LE<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures ⊥ ≤ a
+by { exact(OrderBot::bot_le(inst1, a)) }
+
+pub proof fn bot_unique<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    requires h: a ≤ ⊥
+    ensures a == ⊥
+by { exact(le_antisymm(h, OrderBot::bot_le(inst1, a))) }
+
+pub proof fn eq_bot_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: b ≤ a
+    requires h₂: a == ⊥
+    ensures b == ⊥
+by {
+    rw(h₂, at = h)
+    exact(le_antisymm(h, OrderBot::bot_le(inst1, b)))
+}
+
+pub proof fn bot_eq_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: b ≤ a
+    requires h₂: ⊥ == a
+    ensures ⊥ == b
+by {
+    rw(h₂.symm(), at = h)
+    exact(le_antisymm(OrderBot::bot_le(inst1, b), h))
+}
+
+pub proof fn bot_lt_iff_ne_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures ⊥ < a <-> !(a == ⊥)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderBot::bot_le(inst1, ⊥)))
+    intro(h1)
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(OrderBot::bot_le(inst1, a))
+    intro(rev)
+    exact(h1(le_antisymm(rev, OrderBot::bot_le(inst1, a))))
+}
+
+pub proof fn bot_lt_iff_not_le_bot<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures ⊥ < a <-> !(a ≤ ⊥)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h)))
+    intro(h1)
+    exact(Iff::mpr(lt_iff_le_not_ge, And::intro(OrderBot::bot_le(inst1, a), h1)))
+}
+
+pub proof fn bot_lt_of_lt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: b < a
+    ensures ⊥ < a
+by {
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(le_trans(OrderBot::bot_le(inst1, b), And::left(Iff::mp(lt_iff_le_not_ge, h))))
+    intro(rev)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_trans(rev, OrderBot::bot_le(inst1, b))))
+}
+
+pub proof fn bot_ne_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: a ≤ b
+    requires h₂: !(⊥ == a)
+    ensures !(⊥ == b)
+by {
+    intro(eq)
+    rw(eq.symm(), at = h)
+    exact(h₂(le_antisymm(OrderBot::bot_le(inst1, a), h)))
+}
+
+pub proof fn le_bot_iff<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures a ≤ ⊥ <-> (a == ⊥)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(h, OrderBot::bot_le(inst1, a)))
+    intro(h1)
+    rw(h1)
+    exact(OrderBot::bot_le(inst1, ⊥))
+}
+
+pub proof fn eq_bot_iff<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures (a == ⊥) <-> a ≤ ⊥
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h)
+    exact(OrderBot::bot_le(inst1, ⊥))
+    intro(h1)
+    exact(le_antisymm(h1, OrderBot::bot_le(inst1, a)))
+}
+
+pub proof fn le_top<α: Type(_)>(instance inst: LE<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures a ≤ ⊤
+by { exact(OrderTop::le_top(inst1, a)) }
+
+pub proof fn top_le_iff<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures ⊤ ≤ a <-> (a == ⊤)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(OrderTop::le_top(inst1, a), h))
+    intro(h1)
+    rw(h1)
+    exact(OrderTop::le_top(inst1, ⊤))
+}
+
+pub proof fn eq_top_iff<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures (a == ⊤) <-> ⊤ ≤ a
+by {
+    apply(Iff::intro)
+    intro(h)
+    rw(h)
+    exact(OrderTop::le_top(inst1, ⊤))
+    intro(h1)
+    exact(le_antisymm(OrderTop::le_top(inst1, a), h1))
+}
+
+pub proof fn top_unique<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    requires h: ⊤ ≤ a
+    ensures a == ⊤
+by { exact(le_antisymm(OrderTop::le_top(inst1, a), h)) }
+
+pub proof fn eq_top_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: a ≤ b
+    requires h₂: a == ⊤
+    ensures b == ⊤
+by {
+    rw(h₂, at = h)
+    exact(le_antisymm(OrderTop::le_top(inst1, b), h))
+}
+
+pub proof fn isBot_bot<α: Type(_)>(instance inst: LE<α>, instance inst1: OrderBot<α>)
+    ensures (forall |x: α| ⊥ ≤ x)
+by {
+    intro(x)
+    exact(OrderBot::bot_le(inst1, x))
+}
+
+pub proof fn isBot_iff_eq_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures (forall |x: α| a ≤ x) <-> (a == ⊥)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(h(⊥), OrderBot::bot_le(inst1, a)))
+    intro(h1)
+    rw(h1)
+    intro(x)
+    exact(OrderBot::bot_le(inst1, x))
+}
+
+pub proof fn isMax_iff_eq_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures (forall |implicit x: α| a ≤ x -> x ≤ a) <-> (a == ⊤)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(OrderTop::le_top(inst1, a), h(OrderTop::le_top(inst1, a))))
+    intro(h1)
+    rw(h1)
+    intro(x, hx)
+    exact(OrderTop::le_top(inst1, x))
+}
+
+pub proof fn isTop_top<α: Type(_)>(instance inst: LE<α>, instance inst1: OrderTop<α>)
+    ensures (forall |x: α| x ≤ ⊤)
+by {
+    intro(x)
+    exact(OrderTop::le_top(inst1, x))
+}
+
+pub proof fn isMax_top<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>)
+    ensures (forall |implicit x: α| ⊤ ≤ x -> x ≤ ⊤)
+by {
+    intro(x, hx)
+    exact(OrderTop::le_top(inst1, x))
+}
+
+pub proof fn isMin_bot<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>)
+    ensures (forall |implicit x: α| x ≤ ⊥ -> ⊥ ≤ x)
+by {
+    intro(x, hx)
+    exact(OrderBot::bot_le(inst1, x))
+}
+
+pub proof fn isMin_iff_eq_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures (forall |implicit x: α| x ≤ a -> a ≤ x) <-> (a == ⊥)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(h(OrderBot::bot_le(inst1, a)), OrderBot::bot_le(inst1, a)))
+    intro(h1)
+    rw(h1)
+    intro(x, hx)
+    exact(OrderBot::bot_le(inst1, x))
+}
+
+pub proof fn isTop_iff_eq_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures (forall |x: α| x ≤ a) <-> (a == ⊤)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(le_antisymm(OrderTop::le_top(inst1, a), h(⊤)))
+    intro(h1)
+    rw(h1)
+    intro(x)
+    exact(OrderTop::le_top(inst1, x))
+}
+
+pub proof fn lt_top_iff_ne_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures a < ⊤ <-> !(a == ⊤)
+by {
+    apply(Iff::intro)
+    intro(h)
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderTop::le_top(inst1, ⊤)))
+    intro(h1)
+    apply(Iff::mpr, lt_iff_le_not_ge)
+    apply(And::intro)
+    exact(OrderTop::le_top(inst1, a))
+    intro(rev)
+    exact(h1(le_antisymm(OrderTop::le_top(inst1, a), rev)))
+}
+
+pub proof fn lt_top_iff_not_top_le<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures a < ⊤ <-> !(⊤ ≤ a)
+by {
+    apply(Iff::intro)
+    intro(h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h)))
+    intro(h1)
+    exact(Iff::mpr(lt_iff_le_not_ge, And::intro(OrderTop::le_top(inst1, a), h1)))
+}
+
+pub proof fn lt_top_of_lt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: a < b
+    ensures a < ⊤
+by { exact(lt_of_lt_of_le(h, OrderTop::le_top(inst1, b))) }
+
+pub proof fn ne_bot_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: a ≤ b
+    requires h₂: !(a == ⊥)
+    ensures !(b == ⊥)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(h₂(le_antisymm(h, OrderBot::bot_le(inst1, a))))
+}
+
+pub proof fn ne_bot_of_gt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires h: b < a
+    ensures !(a == ⊥)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderBot::bot_le(inst1, b)))
+}
+
+pub proof fn ne_bot_of_le_ne_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+    requires hb: !(b == ⊥)
+    requires hab: b ≤ a
+    ensures !(a == ⊥)
+by {
+    intro(eq)
+    rw(eq, at = hab)
+    exact(hb(le_antisymm(hab, OrderBot::bot_le(inst1, b))))
+}
+
+pub proof fn ne_top_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: b ≤ a
+    requires h₂: !(a == ⊤)
+    ensures !(b == ⊤)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(h₂(le_antisymm(OrderTop::le_top(inst1, a), h)))
+}
+
+pub proof fn ne_top_of_le_ne_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires hb: !(b == ⊤)
+    requires hab: a ≤ b
+    ensures !(a == ⊤)
+by {
+    intro(eq)
+    rw(eq, at = hab)
+    exact(hb(le_antisymm(OrderTop::le_top(inst1, b), hab)))
+}
+
+pub proof fn ne_top_of_lt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: a < b
+    ensures !(a == ⊤)
+by {
+    intro(eq)
+    rw(eq, at = h)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderTop::le_top(inst1, b)))
+}
+
+pub proof fn not_lt_bot<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a: α)
+    ensures !(a < ⊥)
+by {
+    intro(rev)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, rev), OrderBot::bot_le(inst1, a)))
+}
+
+pub proof fn not_top_lt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a: α)
+    ensures !(⊤ < a)
+by {
+    intro(rev)
+    exact(And::right(Iff::mp(lt_iff_le_not_ge, rev), OrderTop::le_top(inst1, a)))
+}
+
+pub proof fn top_eq_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: a ≤ b
+    requires h₂: ⊤ == a
+    ensures ⊤ == b
+by {
+    rw(h₂.symm(), at = h)
+    exact(le_antisymm(h, OrderTop::le_top(inst1, b)))
+}
+
+pub proof fn top_ne_mono<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+    requires h: b ≤ a
+    requires h₂: !(⊤ == a)
+    ensures !(⊤ == b)
+by {
+    intro(eq)
+    rw(eq.symm(), at = h)
+    exact(h₂(le_antisymm(h, OrderTop::le_top(inst1, a))))
+}
+
+pub mod Ne {
+    pub proof fn bot_lt<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+        requires h: !(a == ⊥)
+        ensures ⊥ < a
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(OrderBot::bot_le(inst1, a))
+        intro(rev)
+        exact(h(le_antisymm(rev, OrderBot::bot_le(inst1, a))))
+    }
+
+    pub proof fn lt_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+        requires h: !(a == ⊤)
+        ensures a < ⊤
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(OrderTop::le_top(inst1, a))
+        intro(rev)
+        exact(h(le_antisymm(OrderTop::le_top(inst1, a), rev)))
+    }
+
+    pub proof fn bot_lt_prime<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+        requires h: !(⊥ == a)
+        ensures ⊥ < a
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(OrderBot::bot_le(inst1, a))
+        intro(rev)
+        exact(h(le_antisymm(OrderBot::bot_le(inst1, a), rev)))
+    }
+
+    pub proof fn lt_top_prime<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+        requires h: !(⊤ == a)
+        ensures a < ⊤
+    by {
+        apply(Iff::mpr, lt_iff_le_not_ge)
+        apply(And::intro)
+        exact(OrderTop::le_top(inst1, a))
+        intro(rev)
+        exact(h(le_antisymm(rev, OrderTop::le_top(inst1, a))))
+    }
+}
+
+pub mod IsBot {
+    pub proof fn eq_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+        requires arg: (forall |x: α| a ≤ x)
+        ensures a == ⊥
+    by { exact(le_antisymm(arg(⊥), OrderBot::bot_le(inst1, a))) }
+}
+
+pub mod IsMax {
+    pub proof fn eq_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+        requires arg: (forall |implicit x: α| a ≤ x -> x ≤ a)
+        ensures a == ⊤
+    by { exact(le_antisymm(OrderTop::le_top(inst1, a), arg(OrderTop::le_top(inst1, a)))) }
+}
+
+pub mod IsMin {
+    pub proof fn eq_bot<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderBot<α>, implicit a: α)
+        requires arg: (forall |implicit x: α| x ≤ a -> a ≤ x)
+        ensures a == ⊥
+    by { exact(le_antisymm(arg(OrderBot::bot_le(inst1, a)), OrderBot::bot_le(inst1, a))) }
+}
+
+pub mod IsTop {
+    pub proof fn eq_top<α: Type(_)>(instance inst: PartialOrder<α>, instance inst1: OrderTop<α>, implicit a: α)
+        requires arg: (forall |x: α| x ≤ a)
+        ensures a == ⊤
+    by { exact(le_antisymm(OrderTop::le_top(inst1, a), arg(⊤))) }
+}
+
+pub mod LT {
+    pub mod lt {
+        pub proof fn bot_lt<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+            requires h: b < a
+            ensures ⊥ < a
+        by {
+            apply(Iff::mpr, lt_iff_le_not_ge)
+            apply(And::intro)
+            exact(le_trans(OrderBot::bot_le(inst1, b), And::left(Iff::mp(lt_iff_le_not_ge, h))))
+            intro(rev)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), le_trans(rev, OrderBot::bot_le(inst1, b))))
+        }
+
+        pub proof fn lt_top<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+            requires h: a < b
+            ensures a < ⊤
+        by { exact(lt_of_lt_of_le(h, OrderTop::le_top(inst1, b))) }
+
+        pub proof fn ne_bot<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderBot<α>, implicit a b: α)
+            requires h: b < a
+            ensures !(a == ⊥)
+        by {
+            intro(eq)
+            rw(eq, at = h)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderBot::bot_le(inst1, b)))
+        }
+
+        pub proof fn ne_top<α: Type(_)>(instance inst: Preorder<α>, instance inst1: OrderTop<α>, implicit a b: α)
+            requires h: a < b
+            ensures !(a == ⊤)
+        by {
+            intro(eq)
+            rw(eq, at = h)
+            exact(And::right(Iff::mp(lt_iff_le_not_ge, h), OrderTop::le_top(inst1, b)))
+        }
+    }
+}

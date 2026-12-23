@@ -18,11 +18,35 @@ This builds LLVM, the full AirR profile, the [XLA](docs/glossary.md#xla) CPU plu
 [StableHLO](docs/glossary.md#stablehlo) tools, the cuTile writer, [TensorIR](docs/glossary.md#tensorir) and [Lean](docs/glossary.md#lean). Set the runtime
 variables below for the tools you use. Each section can also run separately.
 
+## Galactic
+
+Enable the optional `galactic` feature to build the coding agent harness.
+Use an ARM64 Linux machine and OpenCode 2.6.6. Everyday use requires no
+Python or cloud controller.
+
+```sh
+cargo build --locked --release --no-default-features --features galactic --bin airr
+export PATH="$PWD/target/release:$PATH"
+airr galactic driver opencode
+```
+
+In a trusted project, run `airr galactic run "Fix the failing sample" --preview`
+to inspect the prompt without making model requests. Omit `--preview`
+to start OpenCode with your configured model. Review the draft using
+`airr galactic view RUN --json` before applying it with
+`airr galactic apply RUN`.
+
 ## TypeScript and Bun
 
 TypeScript is opt-in, including for the `full` profile. Use
 `./tools/build-airr.rs core --ts` for the CLI or `./tools/build-airr.rs wasm --ts`
 for WebAssembly bindings with `preview_ts`. See the [TypeScript guide](docs/typescript.md).
+
+## C++20
+
+Run `./tools/build-airr.rs core --cpp` to add C++ source generation. Use
+`--cpp --ts` for both backends. See [C++ and C clients](docs/cpp.md) and
+[source debugging with LLDB](docs/lldb.md#debug-airr-through-c).
 
 ## LLVM and MLIR
 

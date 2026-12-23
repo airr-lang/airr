@@ -483,6 +483,57 @@ pub(super) fn scope_file(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("{:016x}.json", hash.finish()))
 }
 
+fn library_source(sysroot: &Path, name: &str) -> PathBuf {
+    sysroot.join(format!("lib/rustlib/src/rust/library/{name}/src/lib.rs"))
+}
+
+// Some nightlies distribute the Apple silicon rust-docs-json package to Intel Macs.
+// Rebuild from the selected sysroot, including private paths needed to resolve
+// public re-exports. Graph::add still checks the generated target and visibility.
+fn intel_mac_doc(sysroot: &Path, name: &str, out: &Path) -> Result<PathBuf, String> {
+    let source = library_source(sysroot, name);
+    if !source.is_file() {
+        return Err(format!(
+            "Intel Mac Rust API metadata requires rust-src for the selected toolchain; \
+             run `rustup component add rust-src` (missing {})",
+            source.display()
+        ));
+    }
+    let mut cmd = std::process::Command::new(sysroot.join("bin/rustdoc"));
+    cmd.arg("--sysroot")
+        .arg(sysroot)
+        .args(["--target", crate::cfg::triple(), "--crate-name", name])
+        .args(["--edition=2024", "-Zunstable-options"])
+        .arg("--output-format=json")
+        .args(["--document-private-items", "--document-hidden-items"])
+        .args(["--cap-lints=allow", "-o"])
+        .arg(out)
+        .arg(source);
+    if name == "std" {
+        // Supply std/build.rs settings and use the dependencies already built
+        // into this sysroot. No Cargo resolution or network access is needed.
+        cmd.env("STD_ENV_ARCH", "x86_64")
+            .args(["--cfg", "backtrace_in_libstd"])
+            .arg("-Zcrate-attr=feature(rustc_private)");
+        for dep in [
+            "alloc",
+            "cfg_if",
+            "hashbrown",
+            "rustc_demangle",
+            "std_detect",
+        ] {
+            cmd.args(["--extern", dep]);
+        }
+    }
+    run(&mut cmd)?;
+    Ok(out.join(format!("{name}.json")))
+}
+
+fn read_doc<T: serde::de::DeserializeOwned>(file: &Path) -> Result<T, String> {
+    let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))
+}
+
 pub(super) fn directory(base: &Path) -> Result<PathBuf, String> {
     let cache = cache_dir().map_err(|e| e.to_string())?;
     // Cargo selects rustc, flags and sysroot with the same project config as the host.
@@ -500,7 +551,8 @@ pub(super) fn directory(base: &Path) -> Result<PathBuf, String> {
     let sysroot = std::str::from_utf8(&bytes)
         .map_err(|e| e.to_string())?
         .trim();
-    let docs = Path::new(sysroot).join("share/doc/rust/json");
+    let sysroot = Path::new(sysroot);
+    let docs = sysroot.join("share/doc/rust/json");
     let mut hash = DefaultHasher::new();
     docs.hash(&mut hash);
     crate::cfg::triple().hash(&mut hash);
@@ -511,8 +563,12 @@ pub(super) fn directory(base: &Path) -> Result<PathBuf, String> {
     include_bytes!("../signature/callbacks.rs").hash(&mut hash);
     include_bytes!("../signature/text.rs").hash(&mut hash);
     include_bytes!("../signature/containers.rs").hash(&mut hash);
-    let files = ["core", "alloc", "std"].map(|name| docs.join(format!("{name}.json")));
-    for file in &files {
+    let intel_mac = crate::cfg::triple() == "x86_64-apple-darwin";
+    if intel_mac && let Ok(meta) = fs::metadata(sysroot.join("bin/rustdoc")) {
+        crate::rust_crates::hash_metadata(&meta, &mut hash);
+    }
+    let files = ["core", "alloc", "std"].map(|name| (name, docs.join(format!("{name}.json"))));
+    for (name, file) in &files {
         let m = fs::metadata(file).map_err(|e| {
             format!(
                 "{}: {e}; install rust-docs-json for the selected Rust toolchain",
@@ -520,6 +576,9 @@ pub(super) fn directory(base: &Path) -> Result<PathBuf, String> {
             )
         })?;
         crate::rust_crates::hash_metadata(&m, &mut hash);
+        if intel_mac && let Ok(meta) = fs::metadata(library_source(sysroot, name)) {
+            crate::rust_crates::hash_metadata(&meta, &mut hash);
+        }
     }
     let dir = cache.join(format!("std-api-{:016x}", hash.finish()));
     if dir.is_dir() {
@@ -530,11 +589,16 @@ pub(super) fn directory(base: &Path) -> Result<PathBuf, String> {
     if !dir.is_dir() {
         let stage = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
         let mut graph = Graph::default();
-        for file in files {
-            let bytes = fs::read(&file).map_err(|e| e.to_string())?;
-            let doc: Json =
-                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-            graph.add(&doc)?;
+        // Skip the large item graph when inspecting a foreign index.
+        #[derive(Deserialize)]
+        struct Header {
+            target: Json,
+        }
+        for (name, mut file) in files {
+            if intel_mac && read_doc::<Header>(&file)?.target["triple"] == "aarch64-apple-darwin" {
+                file = intel_mac_doc(sysroot, name, probe.path())?;
+            }
+            graph.add(&read_doc(&file)?)?;
         }
         graph.publish(stage.path())?;
         if !scope_file(stage.path(), "module:std").is_file() {

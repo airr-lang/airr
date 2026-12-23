@@ -20,11 +20,16 @@ path = "examples/tour.rs"
 # Backend profiles, CLI queries and editor support are independent.
 default = ["core", "lsp", "query"]
 core = ["compiler"]
+galactic = ["query", "dep:rusqlite", "dep:chrono"]
+cpp = ["core", "cpp-codegen"]
+cpp-codegen = ["frontend"]
+web-packages = ["wasm", "ts", "cpp-codegen"]
 ts = ["frontend"]
 wasm = ["frontend", "dep:wasm-bindgen"]
 frontend = [
     "dep:airr-embed", "dep:airr-lexer", "dep:airr-proof-ir", "dep:anyhow",
     "dep:rustc_parse_format", "dep:rustc_lexer", "dep:typed-arena", "dep:winnow",
+    "dep:toml_datetime",
 ]
 compiler = [
     "frontend", "airr-host-std/proof-search", "airr-proof-ir/files", "dep:toml",
@@ -42,6 +47,8 @@ pjrt = ["core", "airr-host-std/pjrt"]
 full = ["mlir", "cuda", "pjrt"]
 
 [dependencies]
+rusqlite = { version = "0.38", features = ["backup", "bundled"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 airr-plugin = { path = "compiler/plugin", optional = true }
 sha2 = { version = "0.10", optional = true }
 tiny_http = { version = "0.12", optional = true }
@@ -73,6 +80,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = { optional = true, version = "3" }
 toml = { optional = true, version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
+toml_datetime = { optional = true, version = "1", default-features = false }
 
 # Generated native programs also use the runtime without any compiler features.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -103,7 +111,7 @@ trim-paths = "all"
 
 [profile.wasm]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 

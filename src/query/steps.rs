@@ -59,9 +59,19 @@ impl Request {
 // swallowing the next step on the same line or an entire induction block.
 fn invocation(text: &str) -> Option<&str> {
     let mut depth = 0;
+    let mut question = None;
     for token in parser::spans(text, 1).take_while(|t| t.range.end <= 2048) {
+        if let Some(end) = question
+            && &text[token.range.clone()] != "("
+        {
+            return Some(&text[..end]);
+        }
         match &text[token.range.clone()] {
-            "(" => depth += 1,
+            "?" if depth == 0 => question = Some(token.range.end),
+            "(" => {
+                question = None;
+                depth += 1;
+            }
             ")" if depth == 1 => return Some(&text[..token.range.end]),
             ")" if depth > 1 => depth -= 1,
             "::" => (),
@@ -69,7 +79,7 @@ fn invocation(text: &str) -> Option<&str> {
             _ => (),
         }
     }
-    None
+    question.map(|end| &text[..end])
 }
 
 #[derive(Default)]
@@ -117,6 +127,42 @@ impl Steps {
 }
 
 impl GoalQuery {
+    // Called between Before and After (or Failed). Do not attach a report
+    // from a dependency, the trial prefix or a truncated child to this row.
+    pub(crate) fn search_report(
+        &self,
+        path: &str,
+        pos: Position,
+        token: usize,
+        search: &airr_proof_ir::SearchReport,
+    ) {
+        let steps = self.steps.borrow();
+        let mut selected = self.selected.borrow_mut();
+        let rows = &mut selected.1.rows;
+        let row = match self.action {
+            Action::Goal => rows.last_mut(),
+            Action::Trace | Action::Try
+                if self.accepts(&steps, path)
+                    && (self.action == Action::Trace || steps.trial == Some(token)) =>
+            {
+                steps
+                    .stack
+                    .last()
+                    .copied()
+                    .flatten()
+                    .and_then(|i| rows.get_mut(i))
+            }
+            _ => None,
+        };
+        if let Some(row) = row
+            && row["line"] == pos.line
+            && row["column"] == pos.column
+            && row["name"] == path.rsplit('.').next().unwrap()
+        {
+            row["proof_search"] = json!(search);
+        }
+    }
+
     pub(crate) fn watches(&self, decl: &ProofDecl<'_>) -> bool {
         if self.action == Action::Goal {
             return decl.pos.line <= self.at.line
@@ -310,7 +356,9 @@ impl GoalQuery {
                 line: row["line"].as_u64().unwrap() as usize,
                 column: row["column"].as_u64().unwrap() as usize,
             };
-            locations.entry(at).or_default().push(i);
+            let original = self.columns.original(at);
+            row["column"] = json!(original.column);
+            locations.entry(original).or_default().push(i);
             if let Some(err) = &error
                 && err.pos == at
                 && row["outcome"] == "closed"
@@ -330,6 +378,11 @@ impl GoalQuery {
                     out.rows[i]["step"] = json!(step);
                 }
             }
+        }
+        if let Some(e) = &mut error
+            && e.file.as_deref().is_none_or(|f| Path::new(f) == doc.path)
+        {
+            e.pos = self.columns.original(e.pos);
         }
         error
     }

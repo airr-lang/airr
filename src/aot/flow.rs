@@ -136,12 +136,16 @@ impl Values<'_> {
     }
 }
 
-pub(super) fn panic_arguments(step: &Step) -> Option<String> {
+pub(super) fn panic_arguments(step: &Step, steps: &[Step]) -> Option<String> {
     match &step.instruction {
         Instruction::Literal(Value::String(_)) => Some(String::new()),
         Instruction::Apply(Operator::Format(plan), ids) => {
             let mut args = format!("{:?}", plan.template());
-            for id in ids {
+            for (spec, &id) in plan.specs().zip(ids) {
+                if spec.diagnostic_value(&steps[id].ty) {
+                    // The host emitter knows how the aggregate is stored.
+                    return None;
+                }
                 write!(args, ", _value{id}").unwrap();
             }
             Some(args)
@@ -210,7 +214,7 @@ pub(super) fn write<E>(
                     let location = step.artifact_location();
                     writeln!(rust, "{indent}__airr_record_panic({location:?});").unwrap();
                 }
-                let args = panic_arguments(step)
+                let args = panic_arguments(step, values.0)
                     .unwrap_or_else(|| format!("{:?}, {}", "{}", values.name(*message)));
                 writeln!(rust, "{indent}panic!({args})").unwrap();
             }

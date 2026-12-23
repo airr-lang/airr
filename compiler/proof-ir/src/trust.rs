@@ -436,3 +436,36 @@ impl ProofConfig {
         Ok(grant.sha256)
     }
 }
+
+#[cfg(feature = "files")]
+impl Pending {
+    /// Discharge a conditional goal in a fresh kernel session. The caller has
+    /// resolved these exact local declarations from a frozen plan. No authority,
+    /// solution, lock entry or certificate can escape this call.
+    pub fn check_conditional(
+        self,
+        root: &str,
+        assumptions: &[String],
+        mut options: crate::ProofOptions,
+    ) -> Result<()> {
+        ensure!(options.policy.is_strict(), "conditional preview requires strict proofs");
+        let source = PackageSource {
+            package: "<plan>".into(), directory: String::new(),
+            version: String::new(), library: String::new(),
+        };
+        let mut grants = BTreeMap::new();
+        for path in assumptions {
+            ensure!(path != root, "cannot assume the target");
+            let node = self.graph().find(path).context("missing local hypothesis")?.transitive;
+            grants.insert(path.clone(), Grant {
+                sha256: fingerprint(&source, path, node),
+                source: source.clone(),
+            });
+        }
+        options.policy.grants = Some(Arc::new(grants));
+        for path in assumptions {
+            self.check_custom_axiom(path, options.policy.clone())?;
+        }
+        self.solve_claim(root, options).map(drop)
+    }
+}

@@ -2,8 +2,8 @@
 use super::*;
 
 impl Sets<'_> {
-    // Infer the type of |x| x from the set. Only reduce |x| f(x) when
-    // f is an outer function and its sole argument is the bound variable.
+    // Infer the type of |x| x from the set. For |x| g(f(x)), work from
+    // the bound variable outwards and check each intermediate type.
     pub(super) fn image_arguments<'t>(
         &mut self,
         input: &mut &'t [ProofPath],
@@ -24,16 +24,43 @@ impl Sets<'_> {
                     value: Value::Identity,
                 }
             }
-            [f, v] if f.arity == 1 && f.text != x && v.arity == 0 && v.text == x => {
-                let (slot, domain) = self.local(&f.text).context("expected a local function")?;
-                Term {
-                    ty: self.data_type(domain, slot, 0)?,
-                    value: Value::Local(slot),
+            [functions @ .., v] if v.arity == 0 && v.text == x => {
+                ensure!(
+                    depth + functions.len() < 32,
+                    "set expression nesting limit exceeded"
+                );
+                let mut chain = None;
+                for f in functions.iter().rev() {
+                    ensure!(
+                        f.arity == 1 && f.text != x,
+                        "expected a unary function of the bound variable"
+                    );
+                    let (slot, domain) =
+                        self.local(&f.text).context("expected a local function")?;
+                    let outer = Term {
+                        ty: self.data_type(domain, slot, 0)?,
+                        value: Value::Local(slot),
+                    };
+                    chain = Some(match chain {
+                        Some(inner) => self.compose_functions(outer, inner)?,
+                        None => outer,
+                    });
                 }
+                chain.context("missing function")?
             }
             _ => anyhow::bail!("expected an identity or function applied to the bound variable"),
         };
         Ok((f, set))
+    }
+
+    pub(super) fn compose_functions<'t>(&mut self, g: Term<'t>, f: Term<'t>) -> Result<Term<'t>> {
+        let (a, b) = self.signature(f.ty)?;
+        let (mid, c) = self.signature(g.ty)?;
+        ensure!(mid == b, "comp requires matching intermediate types");
+        Ok(Term {
+            ty: self.arrow(a, c),
+            value: Value::Composition(Rc::new(g), Rc::new(f)),
+        })
     }
 
     pub(super) fn arrow(&mut self, a: Ty, b: Ty) -> Ty {

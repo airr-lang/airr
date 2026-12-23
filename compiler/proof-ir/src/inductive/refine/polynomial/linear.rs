@@ -66,7 +66,13 @@ impl System {
 }
 
 impl Attempt<'_> {
-    fn affine(&mut self, term: Id, variables: &[Id], depth: usize) -> Result<Option<Vec<i64>>> {
+    fn affine(
+        &mut self,
+        term: Id,
+        variables: &[Id],
+        depth: usize,
+        goal: bool,
+    ) -> Result<Option<Vec<i64>>> {
         self.tick()?;
         if depth >= 64 {
             return Ok(None);
@@ -75,6 +81,11 @@ impl Attempt<'_> {
         let mut row = vec![0; variables.len() + 1];
         if let Some(n) = self.small_literal(term)? {
             if n > MAX_COEFF as u64 {
+                if goal {
+                    bail!(Mismatch(format!(
+                        "literal {n} exceeds the coefficient limit {MAX_COEFF}. Try a Nat parameter with the required bounds in a separate lemma"
+                    )));
+                }
                 return Ok(None);
             }
             row[0] = n as i64;
@@ -85,10 +96,10 @@ impl Attempt<'_> {
             if !product && self.global("Nat.add").ok() != Some(op) {
                 return Ok(None);
             }
-            let Some(mut a) = self.affine(x, variables, depth + 1)? else {
+            let Some(mut a) = self.affine(x, variables, depth + 1, goal)? else {
                 return Ok(None);
             };
-            let Some(mut b) = self.affine(y, variables, depth + 1)? else {
+            let Some(mut b) = self.affine(y, variables, depth + 1, goal)? else {
                 return Ok(None);
             };
             if product {
@@ -109,7 +120,7 @@ impl Attempt<'_> {
         } else if let Some((f, x)) = self.application(term)?
             && self.is_succ(f)?
         {
-            let Some(prior) = self.affine(x, variables, depth + 1)? else {
+            let Some(prior) = self.affine(x, variables, depth + 1, goal)? else {
                 return Ok(None);
             };
             row = prior;
@@ -144,14 +155,14 @@ impl Attempt<'_> {
         Ok(Some((left, right, strict)))
     }
 
-    fn inequality(&mut self, term: Id, variables: &[Id]) -> Result<Option<Row>> {
+    fn inequality(&mut self, term: Id, variables: &[Id], goal: bool) -> Result<Option<Row>> {
         let Some((left, right, strict)) = self.nat_inequality(term)? else {
             return Ok(None);
         };
-        let Some(lhs) = self.affine(left, variables, 0)? else {
+        let Some(lhs) = self.affine(left, variables, 0, goal)? else {
             return Ok(None);
         };
-        let Some(mut coefficients) = self.affine(right, variables, 0)? else {
+        let Some(mut coefficients) = self.affine(right, variables, 0, goal)? else {
             return Ok(None);
         };
         for (c, a) in coefficients.iter_mut().zip(lhs) {
@@ -177,12 +188,14 @@ impl Attempt<'_> {
         if variables.len() > 16 {
             bail!(mismatch("linear search supports at most 16 Nat locals"));
         }
-        let goal = self.inequality(target, &variables)?.ok_or_else(|| {
-            mismatch("expected a linear Nat inequality with coefficients up to 1000000000")
+        let goal = self.inequality(target, &variables, true)?.ok_or_else(|| {
+            Mismatch(format!(
+                "expected a linear Nat inequality with coefficients up to {MAX_COEFF}"
+            ))
         })?;
         let mut premises = vec![];
         for &(ty, proof) in hypotheses {
-            if let Some(row) = self.inequality(ty, &variables)? {
+            if let Some(row) = self.inequality(ty, &variables, false)? {
                 if premises.len() == 12 {
                     bail!(mismatch(
                         "linear search supports at most 12 linear premises"

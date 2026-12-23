@@ -2,6 +2,7 @@ use std::{cell::Cell, time::Instant};
 
 #[derive(Default)]
 pub(super) struct Profile {
+    pub cases: airr_proof_ir::vc::CaseProfile,
     pub start: Option<Instant>,
     pub archive_bytes: u64,
     pub decode: u64,
@@ -45,7 +46,7 @@ impl Profile {
                     "archive_bytes":self.archive_bytes, "session_ns":total, "decode_ns":self.decode,
                     "index_ns":self.index, "host_emit_ns":self.emit, "target_ns":self.target,
                     "validate_ns":self.validate, "lookup_ns":self.lookup, "search_ns":self.search,
-                    "verify_ns":verify, "aux_ns":self.aux, "other_ns":rest
+                    "verify_ns":verify, "aux_ns":self.aux, "other_ns":rest, "cases": self.cases
                 })
             );
         }

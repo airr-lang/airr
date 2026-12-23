@@ -195,7 +195,7 @@ impl Project<'_> {
         Ok(types)
     }
 
-    pub(super) fn symbolic_bounds(
+    pub(crate) fn symbolic_bounds(
         &self,
         owner: usize,
         bounds: &[(&str, TraitRef)],

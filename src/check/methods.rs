@@ -211,6 +211,8 @@ impl Compiler<'_, '_> {
                 .last()
                 .and_then(|frame| frame.function)
                 .is_some_and(|id| self.project.function(id).1.contract.active());
+        #[cfg(feature = "cpp-codegen")]
+        let standard_arithmetic = standard_arithmetic && !(self.project.cfg.cpp && ty == Ty::I64);
         if !field_first
             && !standard_arithmetic
             && ty.integer_bits().is_some()
@@ -646,6 +648,9 @@ impl Compiler<'_, '_> {
         // The verifier modeled these particular standard operations.
         // A user extension with the same spelling must not replace them.
         let standard = match call.name {
+            "push" | "insert" | "pop" if self.vector_update(module, call.pos).is_some() => {
+                Some(["vec", "VecExt"])
+            }
             "push" if self.verified_operator(module, call.pos, &Operator::Append) => {
                 Some(["vec", "VecExt"])
             }
@@ -960,21 +965,69 @@ impl Compiler<'_, '_> {
                 selected_rank = Some(rank);
             }
         }
+        let observed = self
+            .calls
+            .last()
+            .and_then(|frame| frame.function)
+            .and_then(|caller| {
+                project
+                    .contracts
+                    .borrow()
+                    .observed_calls
+                    .get(&(caller, call.pos))
+                    .copied()
+            });
+        if let Some(expected) = observed
+            && selected
+                .map(|(i, slot, _)| project.instance(i).methods[slot])
+                .or(inherent)
+                != Some(expected)
+        {
+            return Err(Diagnostic::new(
+                "VerificationError",
+                call.pos,
+                "read-only method target changed after verification",
+            ));
+        }
+        let promised = self.verified_call(module, call.pos);
+        if let Some(FunctionId::Default(id, slot)) = promised
+            && !selected
+                .is_some_and(|(i, actual, _)| project.instance(i).trait_id == id && actual == slot)
+        {
+            return Err(Diagnostic::new(
+                "VerificationError",
+                call.pos,
+                "trait method target changed after verification",
+            ));
+        }
         // A same-named inherent method cannot stand in for the relation
         // used by the generic proof.
-        let verified_call = matches!(call.name, "le" | "len")
+        let verified_call = observed.is_none()
+            && promised.is_none()
+            && matches!(call.name, "le" | "beq" | "len" | "is_empty")
             && self
                 .calls
                 .last()
                 .and_then(|frame| frame.function)
-                .is_some_and(|id| project.function(id).1.contract.active());
+                .is_some_and(|id| {
+                    let (owner, f) = project.function(id);
+                    let session = project.contracts.borrow();
+                    f.contract.active()
+                        || session.verified(owner, f).is_some()
+                        || session.observations.contains(&(owner, f.pos))
+                });
+        let comparison = match call.name {
+            "le" => Some("TotalPreorder"),
+            "beq" => Some("LawfulEq"),
+            _ => None,
+        };
         if verified_call
-            && call.name == "le"
+            && let Some(relation) = comparison
             && !selected.is_some_and(|(index, slot, _)| {
                 let implementation = project.instance(index);
                 implementation.source.is_some()
                     && project
-                        .std_item(&["cmp", "TotalPreorder", "le"], call.pos)
+                        .std_item(&["cmp", relation, call.name], call.pos)
                         .ok()
                         == Some(Item::TraitMethod(implementation.trait_id, slot))
             })
@@ -982,16 +1035,21 @@ impl Compiler<'_, '_> {
             return Err(Diagnostic::new(
                 "VerificationError",
                 call.pos,
-                "expected the verified std::cmp::TotalPreorder::le implementation",
+                format!(
+                    "expected the verified std::cmp::{relation}::{} implementation",
+                    call.name
+                ),
             ));
         }
         // The sequence model uses the standard length operation. A method
         // with the same spelling cannot supply its proof.
         if verified_call
-            && call.name == "len"
+            && matches!(call.name, "len" | "is_empty")
             && !selected.is_some_and(|(index, slot, _)| {
                 let id = project.instance(index).trait_id;
-                project.std_item(&["vec", "VecExt", "len"], call.pos).ok()
+                project
+                    .std_item(&["vec", "VecExt", call.name], call.pos)
+                    .ok()
                     == Some(Item::TraitMethod(id, slot))
                     && project
                         .is_standard(project.function(project.instance(index).methods[slot]).0)
@@ -1000,7 +1058,11 @@ impl Compiler<'_, '_> {
             return Err(Diagnostic::new(
                 "VerificationError",
                 call.pos,
-                "expected standard vector length",
+                if call.name == "len" {
+                    "expected standard vector length"
+                } else {
+                    "expected standard vector emptiness check"
+                },
             ));
         }
         if selected.is_none() && private {
@@ -1219,6 +1281,10 @@ impl Compiler<'_, '_> {
         names: &mut Locals,
     ) -> Result<usize, Diagnostic> {
         let (owner, f) = self.project.function(definition);
+        #[cfg(feature = "compiler")]
+        if module == 0 && owner == 0 && call.pos != f.pos && self.project.cfg.preview.active {
+            self.project.cfg.preview.record(call.pos, f.name);
+        }
         #[cfg(all(feature = "compiler", feature = "ts"))]
         if self.project.ts_exports.has_constraints()
             && (self.checking_body != Some(definition) || !self.calls.is_empty())
@@ -1472,12 +1538,10 @@ impl Compiler<'_, '_> {
             .unwrap_or(function);
         let params: Vec<_> = declaration.parameters.iter().map(|p| p.name).collect();
         let mut ids = bind_arguments(call.name, &params, call.arguments, &ids, pos)?;
-        if function.contract.active() {
+        let has_contract = function.contract.active() || declaration.contract.active();
+        if has_contract {
             super::contracts::verify(project, owner, function)
                 .map_err(|e| e.in_file(&project.modules[owner].source))?;
-            if self.checking_body != Some(definition) || !self.calls.is_empty() {
-                self.preconditions(owner, module, function, &ids, pos)?;
-            }
         }
         for (p, &id) in function.parameters.iter().zip(&ids) {
             if !p.reference && !p.mutable {
@@ -1679,6 +1743,23 @@ impl Compiler<'_, '_> {
         }
         project.add_implied_bounds(owner, &generics, &bounds, &bindings, &mut type_bounds, pos)?;
         type_bounds.extend(associated.bounds);
+        // A precondition may inspect an operation whose impl depends on
+        // the trait arguments. Use this call's resolved evidence.
+        if has_contract
+            && (self.checking_body != Some(definition) || !self.calls.is_empty())
+            && !(contract.is_some() && self.verified_call(module, pos) == contract)
+        {
+            self.preconditions(
+                owner,
+                module,
+                function,
+                &ids,
+                &type_bounds,
+                &bindings,
+                &const_args,
+                pos,
+            )?;
+        }
         let mut scope = super::bound_scope(&type_bounds);
         let receiver = match definition {
             FunctionId::Override(m, i, _) => {
@@ -2117,6 +2198,17 @@ impl Compiler<'_, '_> {
         let start = self.steps.len();
         let outer_place = std::mem::take(&mut self.want_place);
         let result = (|| {
+            #[cfg(feature = "compiler")]
+            if function.is_generic() && project.cfg.planned(owner, function) {
+                let (tests, miss) = crate::plan::specialize(
+                    project,
+                    owner,
+                    function,
+                    &self.type_arguments,
+                    &locals.const_args,
+                )?;
+                return self.block(owner, tests.into_iter().chain([&miss]), &mut locals);
+            }
             if let Some((last, body)) = function.body.split_last()
                 && !function.return_origins.parameters().is_empty()
             {
@@ -2274,14 +2366,27 @@ impl Compiler<'_, '_> {
             self.require_owner(id, pos, module);
             self.track_temporary(module, id, pos)?;
         }
-        // A slice permits writes but never resizing. Carry the proven length
-        // across the callee's SSA joins without retaining element facts.
+        // Track the length effect on this SSA version only. The method may
+        // contain branches and loops, so the final value can be a join.
         for (p, &input) in function.parameters.iter().zip(&ids) {
-            if p.mutable && function.contract.slices.contains_key(p.name) {
+            if p.mutable && matches!(self.steps[input].ty, Ty::Struct(_)) && p.name != "_" {
+                let output = self.original_id(locals.values[p.name]);
+                if output >= start {
+                    self.track_field_lengths(owner, function, p.name, input, output);
+                }
+            }
+            let change = if p.name == "self" && p.mutable && project.is_standard(owner) {
+                self.vector_update(module, pos)
+            } else if p.mutable && function.contract.slices.contains_key(p.name) {
+                Some(super::contracts::LengthChange::Same)
+            } else {
+                None
+            };
+            if let Some(change) = change {
                 let output = self.original_id(locals.values[p.name]);
                 let input = self.original_id(input);
                 if output > input {
-                    self.slice_lengths.insert(output, input);
+                    self.vector_lengths.insert(output, (input, change));
                 }
             }
         }

@@ -169,6 +169,34 @@ pub mod Nonempty {
         intro(x, hx)
         exact(Exists::intro(x, And::left(hx)))
     }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn preimage<α: Type(_), β: Type(_)>(implicit s: Set<β>, hs: exists |x: β| member(x, s), implicit f: fn(α) -> β)
+        requires hf: (forall |y: β| exists |x: α| f(x) == y)
+        ensures Set::Nonempty(inverse_image(f, s))
+    by {
+        apply(Exists::elim, hs)
+        intro(y, hy)
+        apply(Exists::elim, hf(y))
+        intro(x, e)
+        apply(Exists::intro, x)
+        rw(e)
+        exact(hy)
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub proof fn preimage_prime<α: Type(_), β: Type(_)>(implicit s: Set<β>, hs: exists |x: β| member(x, s), implicit f: fn(α) -> β)
+        requires hf: subset(s, Set::range(f))
+        ensures Set::Nonempty(inverse_image(f, s))
+    by {
+        apply(Exists::elim, hs)
+        intro(y, hy)
+        apply(Exists::elim, hf(y, hy))
+        intro(x, e)
+        apply(Exists::intro, x)
+        rw(e)
+        exact(hy)
+    }
 }
 
 #[cfg(feature = "mathlib")]
@@ -409,4 +437,134 @@ pub proof fn subset_preimage_image<α: Type(_), β: Type(_)>(f: fn(α) -> β, s:
 by {
     intro(x, hx)
     exact(Exists::intro(x, And::intro(hx, Eq::refl(f(x)))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn image_subset_image_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit f: fn(α) -> β)
+    requires hf: (forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y)
+    ensures subset(image(f, s), image(f, t)) <-> subset(s, t)
+by {
+    apply(Iff::intro)
+    intro(h, x, hx)
+    apply(Exists::elim, h(f(x), Exists::intro(x, And::intro(hx, Eq::refl(f(x))))))
+    intro(y, hy)
+    rw(hf(And::right(hy)).symm())
+    exact(And::left(hy))
+    intro(k, z, hz)
+    apply(Exists::elim, hz)
+    intro(w, pair)
+    exact(Exists::intro(w, And::intro(k(w, And::left(pair)), And::right(pair))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn image_subset_preimage_of_inverse<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+    requires I: (forall |x: α| g(f(x)) == x)
+    ensures forall |s: Set<α>| subset(image(f, s), inverse_image(g, s))
+by {
+    intro(s, y, hy)
+    apply(Exists::elim, hy)
+    intro(x, hx)
+    rw(And::right(hx).symm(), I(x))
+    exact(And::left(hx))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn preimage_subset_image_of_inverse<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α)
+    requires I: (forall |x: α| g(f(x)) == x)
+    ensures forall |s: Set<β>| subset(inverse_image(f, s), image(g, s))
+by {
+    intro(s, x, hx)
+    exact(Exists::intro(f(x), And::intro(hx, I(x))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn mem_image_iff_of_inverse<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α, implicit b: β, implicit s: Set<α>)
+    requires h₁: (forall |x: α| g(f(x)) == x)
+    requires h₂: (forall |x: β| f(g(x)) == x)
+    ensures member(b, image(f, s)) <-> member(g(b), s)
+by {
+    apply(Iff::intro)
+    intro(k)
+    apply(Exists::elim, k)
+    intro(x, hx)
+    rw(And::right(hx).symm(), h₁(x))
+    exact(And::left(hx))
+    intro(l)
+    exact(Exists::intro(g(b), And::intro(l, h₂(b))))
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn preimage_subset_preimage_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<α>, implicit f: fn(β) -> α)
+    requires hs: subset(s, Set::range(f))
+    ensures subset(inverse_image(f, s), inverse_image(f, t)) <-> subset(s, t)
+by {
+    apply(Iff::intro)
+    intro(h, y, hy)
+    apply(Exists::elim, hs(y, hy))
+    intro(x, e)
+    rw(e.symm(), at = hy)
+    rw(e.symm())
+    exact(h(x, hy))
+    intro(k, z, hz)
+    exact(k(f(z), hz))
+}
+
+#[cfg(feature = "mathlib")]
+pub mod Function {
+    pub mod LeftInverse {
+        #[cfg(feature = "mathlib")]
+        pub proof fn mem_preimage_iff<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit g: fn(β) -> α, hfg: forall |x: α| g(f(x)) == x, implicit s: Set<α>, implicit x: α)
+            ensures member(f(x), inverse_image(g, s)) <-> member(x, s)
+        by {
+            rw(hfg(x))
+        }
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub mod Injective {
+        #[cfg(feature = "mathlib")]
+        pub proof fn mem_set_image<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, hf: forall |implicit x: α, implicit y: α| f(x) == f(y) -> x == y, implicit s: Set<α>, implicit a: α)
+            ensures member(f(a), image(f, s)) <-> member(a, s)
+        by {
+            apply(Iff::intro)
+            intro(h)
+            apply(Exists::elim, h)
+            intro(y, hy)
+            rw(hf(And::right(hy)).symm())
+            exact(And::left(hy))
+            intro(k)
+            exact(Exists::intro(a, And::intro(k, Eq::refl(f(a)))))
+        }
+    }
+
+    #[cfg(feature = "mathlib")]
+    pub mod Surjective {
+        #[cfg(feature = "mathlib")]
+        pub proof fn preimage_subset_preimage_iff<α: Type(_), β: Type(_)>(implicit f: fn(α) -> β, implicit s: Set<β>, implicit t: Set<β>)
+            requires hf: (forall |y: β| exists |x: α| f(x) == y)
+            ensures subset(inverse_image(f, s), inverse_image(f, t)) <-> subset(s, t)
+        by {
+            apply(Iff::intro)
+            intro(h, y, hy)
+            apply(Exists::elim, hf(y))
+            intro(x, e)
+            rw(e.symm(), at = hy)
+            rw(e.symm())
+            exact(h(x, hy))
+            intro(k, z, hz)
+            exact(k(f(z), hz))
+        }
+    }
+}
+
+#[cfg(feature = "mathlib")]
+pub proof fn preimage_preimage<α: Type(_), β: Type(_), γ: Type(_)>(implicit g: fn(β) -> γ, implicit f: fn(α) -> β, implicit s: Set<γ>)
+    ensures inverse_image(f, inverse_image(g, s)) == inverse_image((|x| g(f(x))), s)
+by { exact(Eq::symm(preimage_comp())) }
+
+#[cfg(feature = "mathlib")]
+pub mod Polymorphic {
+    pub proof fn image_subset_iff<α: Type(_), β: Type(_)>(implicit s: Set<α>, implicit t: Set<β>, implicit f: fn(α) -> β)
+        ensures subset(image(f, s), t) <-> subset(s, inverse_image(f, t))
+    by { exact(super::forall_mem_image()) }
 }

@@ -16,6 +16,7 @@ pub fn max_at_end<T: TotalPreorder>(implicit n: Nat, ref xs: Slice<T>(n)) -> Pro
     forall(i in indices(xs): xs[i].le(xs[n - 1]))
 }
 
+#[aesop]
 pub proof fn extend_max<T: TotalPreorder>(implicit n: Nat, ref xs: Slice<T>(n))
     requires n >= 2
     requires max_at_end(xs[0..n - 1])
@@ -23,6 +24,7 @@ pub proof fn extend_max<T: TotalPreorder>(implicit n: Nat, ref xs: Slice<T>(n))
     ensures max_at_end(xs)
 by { auto() }
 
+#[aesop]
 pub proof fn extend_settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64)
     requires 0 <= end && end < xs.len()
     requires settled(xs, end + 1)
@@ -30,6 +32,7 @@ pub proof fn extend_settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64)
     ensures settled(xs, end)
 by { auto() }
 
+#[aesop]
 pub proof fn sorted_of_settled<T: TotalPreorder>(ref xs: Vec<T>, end: i64)
     requires end <= 1
     requires settled(xs, end)
